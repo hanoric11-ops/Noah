@@ -617,7 +617,8 @@ def test_avatar_py_sitting_perching_actions_and_panel_studio_crlf():
 
     raw_panel = (ROOT / "noah" / "ui" / "panel.py").read_bytes()
     assert b"\r\n" in raw_panel and raw_panel.count(b"\n") == raw_panel.count(b"\r\n")
-    panel_txt = raw_panel.decode("utf-8")
+    from tests.panel_source import panel_implementation_source
+    panel_txt = panel_implementation_source()
     ast.parse(panel_txt)
     for sym in (
         "self.avp_arch_lbl",

@@ -280,7 +280,8 @@ def test_core_bus_support_handlers_and_graceful_stop(isolated_support: Path):
 def test_panel_support_contract_and_frozen_guards(monkeypatch: pytest.MonkeyPatch):
     panel_bytes = (ROOT / "noah" / "ui" / "panel.py").read_bytes()
     assert panel_bytes.replace(b"\r\n", b"").count(b"\n") == 0, "panel.py должен быть строго CRLF"
-    src = panel_bytes.decode("utf-8")
+    from tests.panel_source import panel_implementation_source
+    src = panel_implementation_source()
     assert "PAGE_SUPPORT = 21" in src
     assert '(21, "lifebuoy", "Поддержка")' in src
     assert '21: "nav.support"' in src

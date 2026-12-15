@@ -1,15 +1,127 @@
 """Window geometry and responsive home-layout mixin for the desktop panel."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QPoint, QRect
-from PySide6.QtWidgets import QBoxLayout, QGridLayout
+import time
+
+from PySide6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QBoxLayout, QGridLayout,
+    QTextBrowser, QLineEdit, QPushButton, QLabel, QCheckBox, QProgressBar,
+    QComboBox, QCompleter, QFormLayout, QMessageBox, QPlainTextEdit, QGroupBox,
+    QSystemTrayIcon, QMenu, QStackedWidget, QFrame, QListWidget,
+    QListWidgetItem, QScrollArea, QSizeGrip, QInputDialog, QDialog,
+    QFileDialog, QTreeView, QFileSystemModel, QSplitter, QHeaderView, QLayout,
+    QSizePolicy, QSlider, QSpinBox, QTabWidget,
+)
+
+from PySide6.QtCore import (Qt, Signal, QObject, QTimer, QPoint, QEvent, QUrl,
+                            QDir, QRect, QPointF, QRectF, QSize, QStandardPaths)
 
 from noah import config as cfgmod
 from noah.ui.panel_helpers import _edge_flags, _ht_code
 
-
 class _PanelWindowMixin:
     """Window events, resize affordances, geometry persistence and home reflow."""
+
+    def nativeEvent(self, eventType, message):  # noqa: N802
+        """Windows: края окна тянутся мышью, шапка — за пустое место (HT-коды)."""
+        if self._frameless and str(eventType) == "windows_generic_MSG":
+            try:
+                import ctypes  # noqa: F401  ФИКС: c_short звался без ctypes
+                import ctypes.wintypes as wt
+                msg = wt.MSG.from_address(int(message))
+                if msg.message == 0x0084:  # WM_NCHITTEST
+                    x = ctypes.c_short(msg.lParam & 0xFFFF).value
+                    y = ctypes.c_short((msg.lParam >> 16) & 0xFFFF).value
+                    pos = self.mapFromGlobal(QPoint(x, y))
+                    code = _ht_code(pos, self.width(), self.height(), self.isMaximized())
+                    if code:
+                        return True, code
+                    if pos.y() <= self.titlebar.height():
+                        child = self.titlebar.childAt(self.titlebar.mapFrom(self, pos))
+                        if child is None:
+                            return True, 2  # HTCAPTION — тянуть окно
+            except Exception:
+                pass
+        return super().nativeEvent(eventType, message)
+
+    # ---------- v0.9.1: запасной ресайз мышью за края и углы ----------
+    # Хозяин: «изменить его, потянув мышью за уголки или края интерфейса».
+    # На Windows края тянет HT-путь выше. Этот фильтр — страховка: если
+    # событие пришло как ОБЫЧНЫЙ щелчок (HT-путь не сработал), тянем сами.
+    # Конфликта нет по построению: при работающем HT-пути до Qt они не доходят.
+    _EDGE_CURSORS = {
+        "l": Qt.SizeHorCursor, "r": Qt.SizeHorCursor,
+        "t": Qt.SizeVerCursor, "b": Qt.SizeVerCursor,
+        "lt": Qt.SizeFDiagCursor, "rb": Qt.SizeFDiagCursor,
+        "tr": Qt.SizeBDiagCursor, "lb": Qt.SizeBDiagCursor,
+    }
+
+
+    def eventFilter(self, obj, ev) -> bool:  # noqa: N802
+        if obj in (getattr(self, "chat_view", None), getattr(self, "input", None), getattr(self, "_chat_panel", None)):
+            et = ev.type()
+            if et in (QEvent.DragEnter, QEvent.DragMove):
+                md = ev.mimeData() if hasattr(ev, "mimeData") else None
+                if md is not None and md.hasUrls():
+                    ev.acceptProposedAction()
+                    return True
+            elif et == QEvent.Drop:
+                md = ev.mimeData() if hasattr(ev, "mimeData") else None
+                if md is not None and md.hasUrls():
+                    paths = [u.toLocalFile() for u in md.urls() if u.isLocalFile() and u.toLocalFile()]
+                    if paths:
+                        self._add_attachments(paths)
+                    ev.acceptProposedAction()
+                    return True
+            elif et == QEvent.KeyPress and obj is getattr(self, "input", None):
+                if (ev.modifiers() & Qt.ControlModifier) and ev.key() == Qt.Key_V:
+                    try:
+                        cb = QApplication.clipboard()
+                        md = cb.mimeData() if cb is not None else None
+                        if md is not None and md.hasImage() and not md.hasText():
+                            img = cb.image()
+                            if not img.isNull():
+                                from noah.paths import app_data_dir
+                                att_dir = app_data_dir() / "attachments"
+                                att_dir.mkdir(parents=True, exist_ok=True)
+                                fpath = att_dir / f"paste_{int(time.time() * 1000)}.png"
+                                if img.save(str(fpath), "PNG"):
+                                    self._add_attachments([str(fpath)])
+                                    return True
+                        if md is not None and md.hasUrls() and not md.hasText():
+                            paths = [u.toLocalFile() for u in md.urls() if u.isLocalFile() and u.toLocalFile()]
+                            if paths:
+                                self._add_attachments(paths)
+                                return True
+                    except Exception:
+                        pass
+        if (self._frameless and not self.isMaximized()
+                and obj in (self.centralWidget(), getattr(self, "titlebar", None))):
+            t = ev.type()
+            if t == QEvent.MouseMove:
+                if self._resize_edges:
+                    self._apply_resize(ev.globalPosition().toPoint())
+                    return True
+                e = _edge_flags(ev.position().toPoint(), obj.width(), obj.height())
+                obj.setCursor(self._EDGE_CURSORS.get(e, Qt.ArrowCursor))
+                return False
+            if t == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton:
+                e = _edge_flags(ev.position().toPoint(), obj.width(), obj.height())
+                if e:
+                    self._resize_edges = e
+                    self._resize_geo = self.geometry()
+                    self._resize_start = ev.globalPosition().toPoint()
+                    return True
+            if t == QEvent.MouseButtonRelease and self._resize_edges:
+                self._resize_edges = ""
+                self._resize_geo = None
+                obj.setCursor(Qt.ArrowCursor)
+                return True
+            if t == QEvent.Leave and not self._resize_edges:
+                obj.setCursor(Qt.ArrowCursor)
+                return False
+        return super().eventFilter(obj, ev)
+
 
     def _install_resize_fallback(self, obj) -> None:
         obj.setMouseTracking(True)

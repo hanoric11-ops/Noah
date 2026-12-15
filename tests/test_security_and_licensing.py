@@ -272,7 +272,8 @@ def test_optional_vroid_avatars_downloaded_only_on_user_choice(tmp_path, monkeyp
     assert alib.active_style() == "anime-girl"
 
     # Extract and execute real ControlPanel._avatar_install without needing libGL.so.1
-    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    from tests.panel_source import panel_implementation_source
+    panel_src = panel_implementation_source()
     tree = ast.parse(panel_src)
     fn_node = None
     for node in ast.walk(tree):

@@ -35,7 +35,8 @@ def test_kokoro_removed_from_voice_engine():
 
 
 def test_kokoro_removed_from_panel_and_config():
-    panel = _read("noah/ui/panel.py")
+    from tests.panel_source import panel_implementation_source
+    panel = panel_implementation_source()
     assert "KokoroMouth" not in panel
     assert "KOKORO_VOICES" not in panel
     # выбора движка больше нет — только честная надпись

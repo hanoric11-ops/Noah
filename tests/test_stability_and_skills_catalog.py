@@ -245,7 +245,8 @@ def test_frozen_safe_subprocess_and_web3d_and_panel_contracts(monkeypatch):
     # 5. panel.py — строгий CRLF, без s.role, с AA_ShareOpenGLContexts и no-op silent save
     raw = (ROOT / "noah" / "ui" / "panel.py").read_bytes()
     assert raw.count(b"\n") == raw.count(b"\r\n"), "panel.py должен иметь строгий CRLF"
-    panel_src = raw.decode("utf-8")
+    from tests.panel_source import panel_implementation_source
+    panel_src = panel_implementation_source()
     assert "s.role" not in panel_src
     assert "AA_ShareOpenGLContexts" in panel_src
     assert "set_paused(" in panel_src

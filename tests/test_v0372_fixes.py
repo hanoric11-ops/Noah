@@ -198,7 +198,8 @@ def test_swarm_unlimited_and_attachments_and_panel_markers(tmp_path):
     # Проверка панельных маркеров и отсутствия Voicebox
     panel_src = Path("noah/ui/panel.py").read_bytes()
     assert panel_src.count(b"\n") == panel_src.count(b"\r\n")
-    ptxt = panel_src.decode("utf-8")
+    from tests.panel_source import panel_implementation_source
+    ptxt = panel_implementation_source()
     assert "Whisper в Voicebox" not in ptxt
     assert "голосом Voicebox" not in ptxt
     assert "Chatterbox —" not in ptxt

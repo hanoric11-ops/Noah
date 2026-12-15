@@ -364,7 +364,8 @@ def test_remote_pwa_proactive_endpoints_and_ui(tmp_path):
 
 
 def test_panel_proactive_widgets_and_handlers_present():
-    src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    from tests.panel_source import panel_implementation_source
+    src = panel_implementation_source()
     for needle in (
         "proactiveCard",
         "self.proactive_mood_chip",
@@ -536,7 +537,9 @@ def test_quick_palette_has_proactive_command_and_panel_nav_bug_fixed():
     hits = search_palette_commands("проактивный совет")
     assert any((c.get("id") if isinstance(c, dict) else getattr(c, "id", None)) == "life.pulse_now" for c in hits)
 
-    src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    from tests.panel_source import panel_implementation_source
+
+    src = panel_implementation_source()
     assert "self._nav(" not in src
     assert 'if path in page_map and hasattr(self, "_switch_page"):' in src
     assert 'msg.get("action") in ("resume_task", "resume_parked")' in src
@@ -732,7 +735,9 @@ def test_island_pomodoro_finish_urgent_and_panel_proactive_controls(tmp_path, mo
     assert code == 200 and res["ok"] is True
     assert res["event"]["kind"] == "reminder_soon"
 
-    src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    from tests.panel_source import panel_implementation_source
+
+    src = panel_implementation_source()
     assert "proactive_dismiss_btn" in src
     assert "proactive_budget_chip" in src
     assert "_on_proactive_dnd_clicked" in src

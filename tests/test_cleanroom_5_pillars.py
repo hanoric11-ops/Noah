@@ -367,7 +367,8 @@ def test_panel_palette_and_core_tool_selection_for_5_pillars() -> None:
     root = Path(__file__).resolve().parent.parent
     panel_raw = (root / "noah" / "ui" / "panel.py").read_bytes()
     assert panel_raw.replace(b"\r\n", b"").count(b"\n") == 0
-    panel_txt = panel_raw.decode("utf-8")
+    from tests.panel_source import panel_implementation_source
+    panel_txt = panel_implementation_source()
     for tok in ("cb_island_pet", "_on_island_confirm_decision", "confirm_decision_requested", "island_pet"):
         assert tok in panel_txt
 

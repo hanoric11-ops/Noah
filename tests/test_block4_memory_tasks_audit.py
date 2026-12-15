@@ -247,7 +247,8 @@ def test_reminders_midnight_phrase_and_colon_cleanup():
 
 def test_panel_memory_remind_contacts_handlers_headless():
     """Проверка UI-логики panel.py через AST-извлечение методов без libGL."""
-    src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    from tests.panel_source import panel_implementation_source
+    src = panel_implementation_source()
     tree = ast.parse(src)
 
     # Проверяем наличие returnPressed на строке ввода напоминания
@@ -255,14 +256,11 @@ def test_panel_memory_remind_contacts_handlers_headless():
     assert 'b_add = QPushButton("Добавить / сохранить")' in src
 
     # Извлекаем _switch_page, _contact_edit, _contact_add_clicked, _contact_delete
-    panel_cls = next(
-        n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Panel"
-    )
+    panel_classes = [n for n in tree.body if isinstance(n, ast.ClassDef)
+                     and (n.name == "Panel" or n.name.endswith("Mixin"))]
     wanted = {"_switch_page", "_contact_edit", "_contact_add_clicked", "_contact_delete"}
-    fn_nodes = [
-        n for n in panel_cls.body
-        if isinstance(n, ast.FunctionDef) and n.name in wanted
-    ]
+    fn_nodes = [n for cls in panel_classes for n in cls.body
+                if isinstance(n, ast.FunctionDef) and n.name in wanted]
     mod = ast.Module(body=fn_nodes, type_ignores=[])
     ast.fix_missing_locations(mod)
     ns: dict = {"ui_tooltips": types.SimpleNamespace(apply_tooltips_to_tree=lambda *a, **k: None)}

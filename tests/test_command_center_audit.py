@@ -94,7 +94,9 @@ def test_quick_palette_all_commands_and_7lang_i18n():
     from noah.quick_palette import BUILTIN_PALETTE_COMMANDS, search_palette_commands
     from noah.teach_overlay import BUILTIN_TEACH_RECIPES
 
-    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    from tests.panel_source import panel_implementation_source
+
+    panel_src = panel_implementation_source()
     page_attrs = set(re.findall(r"\b(PAGE_[A-Z0-9_]+)\b", panel_src))
     ui_cmds_handled = set(re.findall(r'uc\s*==\s*"([a-z_]+)"', panel_src))
 
@@ -132,7 +134,8 @@ def test_panel_home_wiring_static_and_crlf():
     panel_path = ROOT / "noah" / "ui" / "panel.py"
     raw = panel_path.read_bytes()
     assert raw.replace(b"\r\n", b"").count(b"\n") == 0, "noah/ui/panel.py должен сохранять строгий CRLF"
-    src = raw.decode("utf-8")
+    from tests.panel_source import panel_implementation_source
+    src = panel_implementation_source()
     tree = ast.parse(src, filename=str(panel_path))
     assert tree is not None
 
@@ -196,7 +199,8 @@ def test_command_center_quick_palette_metrics_and_wiring_fixes(tmp_path: Path):
         assert "collect_system_metrics(ddir)" not in src_c
 
     # 4. Проверка фиксов Командного центра и Палитры в panel.py
-    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    from tests.panel_source import panel_implementation_source
+    panel_src = panel_implementation_source()
     assert 'lambda: self._translate_screen_clicked(getattr(self, "_ui_lang", "ru"))' in panel_src
     assert 'self._translate_screen_clicked("ru")' not in panel_src
     assert 'if bmsg.get("type") == "teach.action" and not bmsg.get("lang"):' in panel_src
@@ -592,7 +596,8 @@ def test_command_center_audit_round3_regressions(tmp_path: Path, monkeypatch: py
     assert c_fb == 200 and r_fb["ok"] is True
 
     # 6. Panel.py + home-island runtime: сохранение Companion Life и закрытие ClipStore
-    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    from tests.panel_source import panel_implementation_source
+    panel_src = panel_implementation_source()
     for marker in (
         "self.cb_companion_life",
         "self.cb_proactive_followups",
@@ -662,7 +667,8 @@ def test_command_center_audit_round4_regressions(tmp_path: Path, monkeypatch: py
     assert seen_regions == [None] and sent_msgs[-1]["type"] == "translator.result"
 
     # 4. Контракты panel.py и remote/__init__.py
-    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    from tests.panel_source import panel_implementation_source
+    panel_src = panel_implementation_source()
     for marker in (
         'QTimer.singleShot(450, lambda: self.setWindowOpacity(1.0))',
         'not getattr(self.island, "_user_hidden", False)',

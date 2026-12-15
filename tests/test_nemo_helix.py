@@ -438,7 +438,8 @@ def test_noah_helix_wiring_actions_and_panel_contract(tmp_path, monkeypatch):
 
     # 8.8 panel.py <-> core.py интеграция и build_exe.py
     root = Path(__file__).resolve().parent.parent
-    panel_src = (root / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    from tests.panel_source import panel_implementation_source
+    panel_src = panel_implementation_source()
     assert "helix.action" in panel_src and 'mtype == "helix.result"' in panel_src
     assert "cmb_helix_guardrails" in panel_src and "cmb_helix_switchyard" in panel_src
     assert '"noah.helix"' in (root / "scripts" / "build_exe.py").read_text(encoding="utf-8")

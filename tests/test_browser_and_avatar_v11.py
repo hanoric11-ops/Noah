@@ -282,7 +282,8 @@ def test_avatar_roaming_actions_and_2d_paint():
     ):
         assert sym in av_src
 
-    p_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    from tests.panel_source import panel_implementation_source
+    p_src = panel_implementation_source()
     for sym in (
         "avp_cb_roam",
         "_on_avatar_roaming_toggled",

@@ -105,7 +105,8 @@ def test_qss_icons_and_adaptive_panel_contracts(monkeypatch, tmp_path):
     lf_only = raw_panel.count(b"\n") - raw_panel.count(b"\r\n")
     assert lf_only == 0, f"panel.py должен оставаться в CRLF (найдено {lf_only} bare LF)"
 
-    src = raw_panel.decode("utf-8")
+    from tests.panel_source import panel_implementation_source
+    src = panel_implementation_source()
     for sym in (
         "class _AdaptiveScrollArea",
         "def _relayout_avatar_page",

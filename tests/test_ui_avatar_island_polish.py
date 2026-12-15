@@ -355,7 +355,8 @@ console.log(JSON.stringify(ctx.__RES));
 def test_panel_ui_polish_markers_and_strict_crlf():
     raw = (ROOT / "noah/ui/panel.py").read_bytes()
     assert raw.replace(b"\r\n", b"").count(b"\n") == 0, "noah/ui/panel.py должен сохранять строгий CRLF"
-    txt = raw.decode("utf-8")
+    from tests.panel_source import panel_implementation_source
+    txt = panel_implementation_source()
     for marker in (
         "headerStatusPill",
         "heroChipBtn",

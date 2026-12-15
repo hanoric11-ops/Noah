@@ -132,7 +132,8 @@ def test_panel_crlf_and_ui_fixes_markers():
     p = Path("noah/ui/panel.py")
     raw = p.read_bytes()
     assert raw.count(b"\n") == raw.count(b"\r\n"), "panel.py должен сохранять строгий CRLF"
-    text = raw.decode("utf-8")
+    from tests.panel_source import panel_implementation_source
+    text = panel_implementation_source()
     assert "avatar_install_done = Signal(object)" in text
     assert "def _avatar_install_done_ui(" in text
     assert "def _refresh_avatar_combo(" in text

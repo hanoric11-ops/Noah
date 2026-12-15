@@ -358,14 +358,16 @@ def test_panel_clip_debounce_and_lazy_telemetry():
     """Panel использует debounce + hasText() для буфера и не опрашивает GPU когда Островок свёрнут."""
     import ast
 
-    src = Path("noah/ui/panel.py").read_text(encoding="utf-8")
+    from tests.panel_source import panel_implementation_source
+
+    src = panel_implementation_source()
     assert "_clip_debounce" in src and "_flush_clip_event" in src
 
     tree = ast.parse(src)
-    panel_cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Panel")
+    panel_cls = tree
     ns: dict = {}
     for fn_name in ("_on_clip", "_flush_clip_event"):
-        fn_node = next(m for m in panel_cls.body if isinstance(m, ast.FunctionDef) and m.name == fn_name)
+        fn_node = next(m for cls in panel_cls.body if isinstance(cls, ast.ClassDef) for m in cls.body if isinstance(m, ast.FunctionDef) and m.name == fn_name)
         mod = ast.Module(body=[fn_node], type_ignores=[])
         ast.fix_missing_locations(mod)
         exec(compile(mod, "noah/ui/panel.py", "exec"), ns)
@@ -426,7 +428,7 @@ def test_panel_clip_debounce_and_lazy_telemetry():
     assert bus_msgs == [{"type": "clip.copied", "text": "hello clip"}]
 
     # 4. _update_sensors не дёргает get_telemetry_sampler() пока Островок свёрнут
-    upd_node = next(m for m in panel_cls.body if isinstance(m, ast.FunctionDef) and m.name == "_update_sensors")
+    upd_node = next(m for cls in panel_cls.body if isinstance(cls, ast.ClassDef) for m in cls.body if isinstance(m, ast.FunctionDef) and m.name == "_update_sensors")
     upd_src = ast.get_source_segment(src, upd_node) or ""
     assert 'getattr(self.island, "_expanded", False)' in upd_src
     assert 'active_tab' in upd_src

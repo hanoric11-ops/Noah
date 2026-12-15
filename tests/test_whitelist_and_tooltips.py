@@ -160,7 +160,8 @@ def test_ui_tooltips_coverage_and_panel_markers():
     # Проверка маркеров в panel.py и строгого CRLF
     panel_bytes = (ROOT / "noah" / "ui" / "panel.py").read_bytes()
     assert panel_bytes.count(b"\r\n") == panel_bytes.count(b"\n"), "panel.py должен иметь строгий CRLF"
-    panel_src = panel_bytes.decode("utf-8")
+    from tests.panel_source import panel_implementation_source
+    panel_src = panel_implementation_source()
     for marker in (
         "ui_tooltips.apply_panel_tooltips",
         "ui_tooltips.apply_tooltips_to_tree",

@@ -303,7 +303,8 @@ def test_remote_whitelist_endpoints_roundtrip():
 def test_desktop_and_remote_ui_whitelist_markers_and_crlf():
     panel_bytes = (ROOT / "noah" / "ui" / "panel.py").read_bytes()
     assert panel_bytes.count(b"\r\n") == panel_bytes.count(b"\n"), "noah/ui/panel.py должен сохранять строгий CRLF"
-    panel_src = panel_bytes.decode("utf-8")
+    from tests.panel_source import panel_implementation_source
+    panel_src = panel_implementation_source()
     assert "нечитаемый" not in panel_src
     for marker in ("cb_auto_adapt", "cb_sec_auto_adapt", "ed_host_filter", "guard_btn", "_adapt_hosts_clicked"):
         assert marker in panel_src, f"отсутствует маркер UI: {marker}"

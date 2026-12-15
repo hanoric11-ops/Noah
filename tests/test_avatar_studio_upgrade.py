@@ -329,7 +329,8 @@ def test_avatar_lib_glb_skeleton_detection_and_rigged_upgrade(monkeypatch, tmp_p
     assert calls[0][1].endswith("/cyborg-rigged.glb")
     assert calls[0][2] is True
 
-    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    from tests.panel_source import panel_implementation_source
+    panel_src = panel_implementation_source()
     assert '("rigged", "light", "glb")' in panel_src
     assert "glb_has_skeleton" in panel_src or "model_has_skeleton" in panel_src
     assert "Кибер-Андроид" in panel_src
@@ -565,7 +566,8 @@ def test_panel_avatar_studio_page_and_config_crlf():
 
     raw = (ROOT / "noah" / "ui" / "panel.py").read_bytes()
     assert b"\r\n" in raw and raw.count(b"\n") == raw.count(b"\r\n")
-    text = raw.decode("utf-8")
+    from tests.panel_source import panel_implementation_source
+    text = panel_implementation_source()
     ast.parse(text)
     for marker in (
         "PAGE_AVATAR",

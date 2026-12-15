@@ -101,7 +101,9 @@ def test_wave1_foundation_native_i18n_icons_and_mind_db(tmp_path, monkeypatch):
 def test_wave4_ui_22pages_bus_quick_palette_and_web3d(tmp_path):
     from noah.quick_palette import safe_calc_expression, search_palette_commands
 
-    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    from tests.panel_source import panel_implementation_source
+
+    panel_src = panel_implementation_source()
     core_src = (ROOT / "noah" / "core.py").read_text(encoding="utf-8")
     bus_src = (ROOT / "noah" / "core_bus.py").read_text(encoding="utf-8")
     handler_src = "\n".join(

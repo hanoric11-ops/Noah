@@ -10,7 +10,11 @@ CORE = "noah/core.py"
 
 def _read(path):
     with open(path, encoding="utf-8") as f:
-        return f.read()
+        text = f.read()
+    if path == PANEL:
+        from tests.panel_source import panel_implementation_source
+        text = panel_implementation_source()
+    return text
 
 
 def test_panel_has_mind_page():

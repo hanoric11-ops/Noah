@@ -616,7 +616,8 @@ def test_panel_and_core_island_static_contracts():
     panel_path = ROOT / "noah" / "ui" / "panel.py"
     raw = panel_path.read_bytes()
     assert raw.replace(b"\r\n", b"").count(b"\n") == 0, "panel.py должен сохранять строгий CRLF"
-    src = raw.decode("utf-8")
+    from tests.panel_source import panel_implementation_source
+    src = panel_implementation_source()
     assert ast.parse(src, filename=str(panel_path)) is not None
 
     # Удалённые несуществующие вызовы не должны вернуться
@@ -1224,7 +1225,8 @@ def test_island_audit_round3_regressions(tmp_path: Path, monkeypatch):
                 sys.modules[k] = v
 
     # 6. Контракты panel.py: настройки Островка подключены к автосохранению и немедленно скрываются
-    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    from tests.panel_source import panel_implementation_source
+    panel_src = panel_implementation_source()
     for marker in (
         "self.cb_island_minimal",
         "self.cb_island_pet",

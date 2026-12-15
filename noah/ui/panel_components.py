@@ -1,0 +1,681 @@
+"""Reusable Qt widgets and workers used by the desktop panel."""
+from __future__ import annotations
+
+import html
+
+import json
+
+import logging
+
+import os
+
+import re
+
+import sys
+
+import threading
+
+import time
+
+from pathlib import Path
+
+from PySide6.QtCore import (Qt, Signal, QObject, QTimer, QPoint, QEvent, QUrl,
+                            QDir, QRect, QPointF, QRectF, QSize, QStandardPaths)
+
+from PySide6.QtGui import (
+    QFont, QIcon, QPixmap, QPainter, QColor, QRadialGradient, QShortcut,
+    QKeySequence, QDesktopServices, QCursor, QPainterPath, QPen,
+)
+
+from PySide6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QBoxLayout, QGridLayout,
+    QTextBrowser, QLineEdit, QPushButton, QLabel, QCheckBox, QProgressBar,
+    QComboBox, QCompleter, QFormLayout, QMessageBox, QPlainTextEdit, QGroupBox,
+    QSystemTrayIcon, QMenu, QStackedWidget, QFrame, QListWidget,
+    QListWidgetItem, QScrollArea, QSizeGrip, QInputDialog, QDialog,
+    QFileDialog, QTreeView, QFileSystemModel, QSplitter, QHeaderView, QLayout,
+    QSizePolicy, QSlider, QSpinBox, QTabWidget,
+)
+
+from noah.ui import icons as _icons
+
+from noah.ui import tooltips as ui_tooltips
+
+import psutil
+
+from noah import APP_NAME, BASE_DIR, RESOURCE_DIR, __version__
+
+from noah import config as cfgmod
+
+from noah import backup as backupmod
+
+from noah import i18n as i18nmod
+
+from noah import ipc as ipcmod
+
+from noah import voice as voicemod
+
+from noah import voice_engine as ve  # noqa: E402  — свой движок речи (v0.20.0)
+
+from noah import hardware as hwmod
+
+from noah import journal  # v0.9.17: чёрный ящик — панель тоже пишет шаги
+
+from noah import support as supportmod  # поддержка ПО и отчёты разработчику
+
+from noah import supervisor as supervisor_mod  # v0.33: белый список host в настройках
+
+from noah.supervisor import ALLOWED_HOSTS
+
+from noah.bus import BusClient
+
+from noah.personal import PREF_CATEGORIES, WIZARD_STEPS
+
+from .avatar import Avatar
+
+from . import avatar_lib as alib
+
+from noah.ui.theme import (
+    ACCENT,
+    ACCENT_2,
+    ACCENT_LIGHT,
+    ACCENT_TEXT,
+    BG0,
+    BG1,
+    BG2,
+    BG3,
+    BORDER,
+    BORDER_STRONG,
+    ERR_RED,
+    OK_GREEN,
+    QSS,
+    TEXT0,
+    TEXT1,
+    TEXT2,
+    WARN_AMBER,
+    _QSS_TEMPLATE,
+    make_qss,
+)
+
+from noah.ui.panel_helpers import (
+    _EDGE_M, _edge_flags, _ht_code, greet_word, make_tray_icon, sphere_pixmap,
+    FlowLayout, _qicon, _WheelGuard, _fit_combo_popup, _no_wheel,
+)
+from noah.ui.panel_helpers import (
+    _qicon, sphere_pixmap, _ht_code, _edge_flags, STATE_LABELS, RISK_LABELS,
+)
+import logging
+log = logging.getLogger("noah.ui.panel")
+
+class _AdaptiveScrollArea(QScrollArea):
+    """QScrollArea, прижимающий ширину контента к ширине viewport без обрезки справа."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+
+    def _fit_content_width(self) -> None:
+        try:
+            w = self.widget()
+            vp = self.viewport()
+            if w is None or vp is None:
+                return
+            vw = vp.width()
+            if vw > 40:
+                w.setMinimumWidth(vw)
+                w.setMaximumWidth(vw)
+                lay = w.layout()
+                if lay is not None:
+                    lay.invalidate()
+                    lay.activate()
+                w.updateGeometry()
+                need_h = max(
+                    vp.height(),
+                    lay.heightForWidth(vw) if (lay is not None and lay.hasHeightForWidth()) else 0,
+                    w.minimumSizeHint().height(),
+                )
+                if w.width() != vw or w.height() < need_h:
+                    w.resize(vw, need_h)
+        except RuntimeError:
+            pass
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._fit_content_width()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        QTimer.singleShot(0, self._fit_content_width)
+
+class Backdrop(QWidget):
+    """Фон окна: глубокий космический обсидиан + тонкое циан-индиговое северное сияние."""
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        p = QPainter(self)
+        r = self.rect()
+        p.fillRect(r, QColor(BG1))
+        g1 = QRadialGradient(QPoint(int(r.width() * 0.82), int(r.height() * 0.04)),
+                             max(240, int(r.width() * 0.58)))
+        g1.setColorAt(0.0, QColor(6, 182, 212, 34))
+        g1.setColorAt(1.0, QColor(6, 182, 212, 0))
+        p.fillRect(r, g1)
+        g2 = QRadialGradient(QPoint(int(r.width() * 0.08), int(r.height() * 0.96)),
+                             max(200, int(r.width() * 0.48)))
+        g2.setColorAt(0.0, QColor(79, 70, 229, 38))
+        g2.setColorAt(1.0, QColor(79, 70, 229, 0))
+        p.fillRect(r, g2)
+        p.end()
+
+class CursorGlow(QWidget):
+    """Мягкий фоновый отсвет рядом с курсором в циан-индиговой палитре Ной."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self._d = 320
+        self.setFixedSize(self._d, self._d)
+        self._target = QPoint(0, 0)
+        self._has_target = False
+        self._timer = QTimer(self)
+        self._timer.setInterval(16)
+        self._timer.timeout.connect(self._tick)
+
+    def retarget(self, gpos: QPoint) -> None:
+        p = self.parentWidget().mapFromGlobal(gpos)
+        self._target = QPoint(p.x() - self._d // 2, p.y() - self._d // 2)
+        if not self._has_target:
+            self._has_target = True
+            self.move(self._target)
+            self.show()
+            self.raise_()
+        if not self._timer.isActive():
+            self._timer.start()
+
+    def _tick(self) -> None:
+        cur = self.pos()
+        nxt = cur + (self._target - cur) * 0.3
+        if (nxt - self._target).manhattanLength() <= 2:
+            nxt = self._target
+            self._timer.stop()
+        self.move(nxt)
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        g = QRadialGradient(QPoint(self._d // 2, self._d // 2), self._d // 2)
+        g.setColorAt(0.0, QColor(34, 211, 238, 28))
+        g.setColorAt(0.45, QColor(79, 70, 229, 14))
+        g.setColorAt(1.0, QColor(79, 70, 229, 0))
+        p.fillRect(self.rect(), g)
+        p.end()
+
+class NotificationBubble(QWidget):
+    """v0.9.2 «облачко у аватара» — разговорное уведомление (просьба хозяина).
+
+    • всплывает У АВАТАРА, как облачко в комиксе, и ВИСИТ, пока сам не
+      закроешь крестиком на краю облачка (никаких авто-скрытий);
+    • живёт ОТДЕЛЬНЫМ окном: панель может быть свёрнута в трей — облачко
+      всё равно на экране (раньше напоминание «просто пропадало»);
+    • несколько уведомлений собираются стопкой (максимум 4, старые уходят);
+    • облачко можно перетащить мышью, если оно заслоняет что-то важное;
+    • v0.9.4: напоминание ОЗВУЧИВАЕТСЯ голосом (Speaker), а закрывается
+      крестиком ИЛИ фразой «закрой напоминание» (голосом/в чате — ядро
+      шлёт notify.close_all, панель тут же убирает облачка).
+    """
+
+    MAX_BUBBLES = 4
+    _stack: list["NotificationBubble"] = []   # живые облачка (снизу вверх)
+
+    def __init__(self, title: str, text: str, anchor: QPoint | None = None):
+        super().__init__(None)     # топ-уровень: не прячется вместе с панелью
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
+                            | Qt.Tool)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self._anchor = QPoint(anchor) if anchor is not None else None
+        self._w = 330
+        self._drag_off: QPoint | None = None
+
+        body = QWidget(self)
+        body.setObjectName("bubbleBody")
+        bv = QVBoxLayout(body)
+        bv.setContentsMargins(16, 12, 40, 26)   # справа место под крестик, снизу под хвостик
+        bv.setSpacing(4)
+        self.lab_title = QLabel(str(title or "").strip())
+        self.lab_title.setStyleSheet(
+            "color:#e9e4ff; font-weight:700; font-size:14px; background:transparent;")
+        self.lab_title.setWordWrap(True)
+        self.lab_text = QLabel(text)
+        self.lab_text.setStyleSheet(
+            f"color:{TEXT1}; font-size:13px; background:transparent;")
+        self.lab_text.setWordWrap(True)
+        bv.addWidget(self.lab_title)
+        if text and text != title:
+            bv.addWidget(self.lab_text)
+
+        self.btn_close = QPushButton("✕", body)
+        self.btn_close.setCursor(Qt.PointingHandCursor)
+        self.btn_close.setFixedSize(26, 26)
+        self.btn_close.setToolTip("Закрыть (облачко висит, пока сам не закроешь)")
+        self.btn_close.setStyleSheet(
+            "QPushButton { color:#a5f3fc; background:rgba(6,182,212,0.16); "
+            "border:1px solid rgba(56,189,248,0.38); border-radius:13px; font-size:12px; }"
+            "QPushButton:hover { background:rgba(6,182,212,0.40); color:#ffffff; }")
+        self.btn_close.clicked.connect(self.close)
+
+        self.setFixedWidth(self._w)
+        body.setFixedWidth(self._w)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(body)
+        self.body = body
+
+    # ---------------------------------------------------------------- показ
+    @classmethod
+    def show_notification(cls, title: str, text: str,
+                          anchor: QPoint | None = None) -> "NotificationBubble":
+        b = cls(title, text, anchor)
+        cls._stack.append(b)
+        # стопка: максимум MAX_BUBBLES, лишние (старые) закрываем
+        while len(cls._stack) > cls.MAX_BUBBLES:
+            old = cls._stack.pop(0)
+            try:
+                old.close()
+            except Exception:
+                pass
+        b.show()                       # позиция — в showEvent (нужен размер)
+        return b
+
+    @classmethod
+    def close_all(cls) -> None:
+        for b in list(cls._stack):
+            try:
+                b.close()
+            except Exception:
+                pass
+        cls._stack.clear()
+
+    @classmethod
+    def bubbles(cls) -> list["NotificationBubble"]:
+        return list(cls._stack)
+
+    # ------------------------------------------------------------ геометрия
+    def _tail_point(self) -> QPoint:
+        """Точка экрана, к которой тянется хвостик (аватар или угол)."""
+        return self._anchor
+
+    def _place(self) -> None:
+        h = self.sizeHint().height()
+        self.resize(self._w, max(84, h))
+        scr = None
+        try:
+            from PySide6.QtWidgets import QApplication
+            scr = QApplication.screenAt(self._anchor) if self._anchor else None
+            if scr is None:
+                scr = QApplication.primaryScreen()
+            geo = scr.availableGeometry()
+        except Exception:
+            geo = None
+        # стопка: каждое следующее облачко — НАД предыдущим (не перекрываются)
+        try:
+            idx = NotificationBubble._stack.index(self)
+        except ValueError:
+            idx = 0
+        shift = idx * (self.height() + 8)
+        if self._anchor is not None and geo is not None:
+            # облачко слева от аватара, хвостик — к его верхней части
+            x = self._anchor.x() - self._w - 14
+            y = self._anchor.y() + 26 - shift
+            x = max(geo.left() + 8, min(x, geo.right() - self._w - 8))
+            y = max(geo.top() + 8, min(y, geo.bottom() - self.height() - 8))
+        elif geo is not None:
+            x = geo.right() - self._w - 20
+            y = geo.bottom() - self.height() - 48 - shift
+            y = max(geo.top() + 8, y)
+        else:
+            x, y = 100, 100
+        self.move(x, y)
+        self.btn_close.move(self._w - 32, 8)
+        self.raise_()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        self._place()
+        super().showEvent(event)
+
+    def _restack(self) -> None:
+        """После закрытия одного облачка остальные уплотняются вниз."""
+        for b in self._stack:
+            b._place()
+
+    # ------------------------------------------------------------ поведение
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            self._drag_off = event.globalPosition().toPoint() - self.pos()
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._drag_off is not None:
+            self.move(event.globalPosition().toPoint() - self._drag_off)
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._drag_off = None
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        if self in NotificationBubble._stack:
+            NotificationBubble._stack.remove(self)
+            self._restack()
+        super().closeEvent(event)
+
+    # ------------------------------------------------------------ отрисовка
+    def paintEvent(self, event) -> None:  # noqa: N802
+        """Скруглённое облачко с хвостиком к аватару — Spatial Obsidian & Cyan."""
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        body = QRectF(0.5, 0.5, self._w - 1, self.height() - 22)
+        path = QPainterPath()
+        path.addRoundedRect(body, 14, 14)
+        # хвостик вправо-вниз — к аватару (или просто вниз, если якоря нет)
+        tip_x, tip_y = self._w - 46, self.height() - 2
+        tail = QPainterPath()
+        tail.moveTo(self._w - 78, self.height() - 24)
+        tail.lineTo(tip_x, tip_y)
+        tail.lineTo(self._w - 40, self.height() - 20)
+        tail.closeSubpath()
+        for pp in (path, tail):
+            p.fillPath(pp, QColor(BG2))
+        p.setPen(QPen(QColor(34, 211, 238, 96), 1.2))
+        p.drawPath(path)
+        p.drawLine(QPointF(self._w - 78, self.height() - 24),
+                   QPointF(tip_x, tip_y))
+        p.drawLine(QPointF(tip_x, tip_y),
+                   QPointF(self._w - 40, self.height() - 20))
+        p.end()
+
+class TitleBar(QFrame):
+    """Шапка окна Spatial Shell: эмблема-сфера, центрированный глобальный поиск, Страж, окна."""
+
+    def __init__(self, panel: "Panel"):
+        super().__init__(panel)
+        self.setObjectName("titlebar")
+        self.setFixedHeight(52)
+        self.panel = panel
+
+        h = QHBoxLayout(self)
+        h.setContentsMargins(16, 8, 12, 8)
+        h.setSpacing(12)
+
+        logo = QLabel()
+        logo.setPixmap(sphere_pixmap(26))
+        logo.setFixedSize(26, 26)
+        h.addWidget(logo)
+        brand = QLabel(APP_NAME.upper())
+        brand.setObjectName("brand")
+        h.addWidget(brand)
+        sub = QLabel("AI OS")
+        sub.setObjectName("brandSub")
+        self.sub = sub
+        h.addWidget(sub)
+        h.addStretch(1)
+
+        self.search = QLineEdit()
+        self.search.setObjectName("search")
+        self.search.setPlaceholderText("⌘  Быстрый поиск по Ною…      Ctrl+K")
+        self.search.setMinimumWidth(180)
+        self.search.setMaximumWidth(440)
+        self.search.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self._on_search)
+        self.search.returnPressed.connect(self._on_search_go)
+        self.search.installEventFilter(self)
+        h.addWidget(self.search, 1)
+
+        try:
+            _n_hosts = len(supervisor_mod.get_allowed_hosts())
+        except Exception:
+            _n_hosts = 0
+        self.status_pill = QPushButton("● Готов")
+        self.status_pill.setObjectName("headerStatusPill")
+        self.status_pill.setCursor(Qt.PointingHandCursor)
+        self.status_pill.setToolTip("Текущее состояние Ноя (клик откроет Диалог)")
+        self.status_pill.clicked.connect(lambda: panel._switch_page(panel.PAGE_CHAT))
+        h.addWidget(self.status_pill)
+
+        self.guard_btn = QPushButton(f"Страж: {_n_hosts}")
+        self.guard_btn.setObjectName("guardBadge")
+        _g_ic = _qicon("shield")
+        if _g_ic is not None:
+            self.guard_btn.setIcon(_g_ic)
+            self.guard_btn.setIconSize(QSize(14, 14))
+        self.guard_btn.setCursor(Qt.PointingHandCursor)
+        self.guard_btn.setToolTip("Открыть раздел «Безопасность» и белые списки Стража")
+        self.guard_btn.clicked.connect(lambda: panel._switch_page(panel.PAGE_SECURITY))
+        h.addWidget(self.guard_btn)
+
+        self.viewer_btn = QPushButton("")
+        self.viewer_btn.setObjectName("viewer_open_btn")
+        _v_ic = _qicon("eye")
+        if _v_ic is not None:
+            self.viewer_btn.setIcon(_v_ic)
+            self.viewer_btn.setIconSize(QSize(15, 15))
+        else:
+            self.viewer_btn.setText("👁")
+        self.viewer_btn.setCursor(Qt.PointingHandCursor)
+        self.viewer_btn.setFixedSize(34, 30)
+        self.viewer_btn.setToolTip(
+            "Интерактивный просмотр отчётов, Diff и визуальная разметка скриншота (Ctrl+Shift+V)"
+        )
+        self.viewer_btn.clicked.connect(lambda: panel._open_review_viewer())
+        h.addWidget(self.viewer_btn)
+
+        self.help_btn = QPushButton("?")
+        self.help_btn.setObjectName("help_mode_btn")
+        self.help_btn.setCheckable(True)
+        self.help_btn.setCursor(Qt.PointingHandCursor)
+        self.help_btn.setFixedSize(32, 30)
+        self.help_btn.setToolTip(
+            "Режим подсказок по экрану: клик по любой кнопке объяснит её (Ctrl+Shift+/)"
+        )
+        self.help_btn.clicked.connect(panel._toggle_help_mode)
+        h.addWidget(self.help_btn)
+
+        h.addStretch(1)
+
+        for text, cb, name in (("—", panel.showMinimized, "wbtn"),
+                               ("□", panel._toggle_maximize, "wbtn"),
+                               ("✕", panel._on_title_close, "wbtnClose")):
+            b = QPushButton(text)
+            b.setObjectName(name)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFixedSize(36, 30)
+            b.clicked.connect(cb)
+            h.addWidget(b)
+
+        self.popup = QListWidget(self)
+        self.popup.setObjectName("searchPop")
+        self.popup.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        self.popup.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.popup.setFocusPolicy(Qt.NoFocus)
+        self.popup.hide()
+        self.popup.itemClicked.connect(self._on_pick)
+
+    # ---- ресайз-края: курсор и перетаскивание окна за шапку
+    def eventFilter(self, obj, ev) -> bool:  # noqa: N802
+        if obj is self.search and ev.type() == ev.Type.FocusOut:
+            QTimer.singleShot(220, self.popup.hide)
+        return super().eventFilter(obj, ev)
+
+    def mousePressEvent(self, ev) -> None:  # noqa: N802
+        if ev.button() == Qt.LeftButton:
+            handle = self.window().windowHandle()
+            if handle is not None:
+                handle.startSystemMove()
+        super().mousePressEvent(ev)
+
+    def mouseDoubleClickEvent(self, ev) -> None:  # noqa: N802
+        self.panel._toggle_maximize()
+
+    def resizeEvent(self, ev) -> None:  # noqa: N802
+        super().resizeEvent(ev)
+        if getattr(self, "sub", None) is not None:
+            self.sub.setVisible(self.width() >= 900)
+
+    # ---- поиск
+    def _matches(self, query: str) -> list[tuple[str, str, object]]:
+        q = query.strip().lower()
+        out: list[tuple[str, str, object]] = []
+        if not q:
+            return out
+        p = self.panel
+        seen: set[str] = set()
+
+        def add(kind: str, title: str, data: object) -> None:
+            key = kind + str(data)
+            if key in seen:
+                return
+            seen.add(key)
+            icons = {"Диалог": "chat", "Действие": "zap", "Раздел": "list"}
+            out.append((f"{kind}: {title}", icons.get(kind, "info"), (kind, data)))
+
+        for sid, it in p._sessions.items():
+            title = it.get("title", "Диалог")
+            if q in title.lower():
+                add("Диалог", title, sid)
+        for a in p._actions_cache:
+            name = a.get("name", "")
+            if q in name.lower() or q in a.get("description", "").lower():
+                add("Действие", f"{name} — {a.get('description', '')[:40]}", name)
+        for idx, label in p.PAGE_LABELS:
+            if q in label.lower():
+                add("Раздел", label, idx)
+        return out[:8]
+
+    def _on_search(self, text: str) -> None:
+        found = self._matches(text)
+        if not found:
+            self.popup.clear()
+            self.popup.hide()
+            return
+        self.popup.clear()
+        for title, icon_name, payload in found:
+            ic = _qicon(icon_name)
+            row = QListWidgetItem(ic, title) if ic is not None else QListWidgetItem(title)
+            row.setData(Qt.UserRole, payload)
+            self.popup.addItem(row)
+        self.popup.setFixedWidth(460)
+        self.popup.setFixedHeight(min(8, self.popup.count()) * 38 + 14)
+        pos = self.search.mapToGlobal(QPoint(0, self.search.height() + 6))
+        self.popup.move(pos)
+        self.popup.show()
+
+    def _on_search_go(self) -> None:
+        if self.popup.count() > 0:
+            self._pick(self.popup.item(0))
+        else:
+            text = self.search.text().strip()
+            if text:  # не нашли — спросим Ной прямо
+                self.search.clear()
+                self.popup.hide()
+                self.panel._ask_from_search(text)
+
+    def _on_pick(self, item: QListWidgetItem) -> None:
+        self._pick(item)
+
+    def _pick(self, item: QListWidgetItem) -> None:
+        kind, data = item.data(Qt.UserRole)
+        self.search.clear()
+        self.popup.hide()
+        p = self.panel
+        if kind == "Диалог":
+            p._open_session_by_id(data)
+        elif kind == "Действие":
+            p._switch_page(p.PAGE_ACTIONS)
+        else:
+            p._switch_page(int(data))
+
+class _KeyTestWorker(QObject):
+    """Фоновая проверка API-ключа (кнопка «Проверить» в настройках).
+
+    Работает в обычном потоке Python, результат возвращает сигналом —
+    QMessageBox показывается только в GUI-потоке. Если Ной сам опознал
+    платформу/модель и починил поля — в третьей части отчёта приходит fix.
+    """
+    done = Signal(str, str)  # tag, "kind|отчёт|fix_json"
+
+    def __init__(self, tag: str, provider: str, api_key: str,
+                 model: str = "", base_url: str = ""):
+        super().__init__()
+        self.tag, self.provider = tag, provider
+        self.api_key, self.model, self.base_url = api_key, model, base_url
+
+    def run(self) -> None:
+        if str(self.provider or "").strip().lower() == "llamacpp":
+            try:
+                from noah import llama_server
+                from noah.brains.llamacpp import LlamaCppProvider
+                base = (self.base_url or "").strip() or f"http://127.0.0.1:{llama_server.DEFAULT_SELFDEV_PORT}"
+                p = LlamaCppProvider(base_url=base, model=self.model or "auto", role=self.tag or "main")
+                models = p._get_available_models()
+                b = llama_server.find_server_binary()
+                if models:
+                    self.done.emit(self.tag, f"ok|Локальный llama-server на {base} доступен. Модели: {', '.join(models[:4])}|{{}}")
+                elif b is not None:
+                    fl = llama_server.detect_flavor(b)
+                    self.done.emit(self.tag, f"ok|Бинарник llama-server найден ({fl}: {b.name}). Сервер запустится автоматически при обращении роли «{self.tag}».|{{}}")
+                else:
+                    self.done.emit(self.tag, "warn|llama-server не скачан. Нажмите «Скачать PrismML» в разделе «Локальный мозг» или используйте Ollama.|{}")
+            except Exception as exc:
+                self.done.emit(self.tag, f"err|Ошибка проверки llama.cpp: {exc}|{{}}")
+            return
+        from noah.brains.openai_cloud import test_connection
+        kind, msg, fix = test_connection(self.provider, self.api_key,
+                                         self.model, self.base_url)
+        try:
+            fix_s = json.dumps(fix or {}, ensure_ascii=False)
+        except Exception:
+            fix_s = "{}"
+        self.done.emit(self.tag, f"{kind}|{msg}|{fix_s}")
+
+class _ModelPickWorker(QObject):
+    """Фоновый подбор модели: спрашивает у API список моделей (GET /models)
+    и подставляет бесплатную (flash / :free / llama). Кнопка «Подобрать»."""
+    done = Signal(str, str)  # tag, "kind|модель|инфо"
+
+    def __init__(self, tag: str, provider: str, api_key: str, base_url: str = ""):
+        super().__init__()
+        self.tag, self.provider = tag, provider
+        self.api_key, self.base_url = api_key, base_url
+
+    def run(self) -> None:
+        if str(self.provider or "").strip().lower() == "llamacpp":
+            try:
+                from noah import modelstore
+                inst = modelstore.installed_models()
+                if inst:
+                    m = inst[0].model_id
+                    self.done.emit(self.tag, f"ok|{m}|установлена локальная GGUF-модель ({len(inst)} шт.)")
+                    return
+                rec = modelstore.recommend()
+                m = rec[0][0].id if rec else "bonsai-2.5-27b-q2"
+                self.done.emit(self.tag, f"ok|{m}|рекомендованная GGUF-модель (до 8 ГБ VRAM / RAM offload)")
+            except Exception as exc:
+                self.done.emit(self.tag, f"warn|bonsai-2.5-27b-q2|локальный подбор ({exc})")
+            return
+        from noah.brains.openai_cloud import (fetch_models, pick_free_model,
+                                              PRESETS, FREE_MODEL_CHAINS)
+        ids, err = fetch_models(self.provider, self.api_key, self.base_url)
+        if ids:
+            m = pick_free_model(ids, self.provider) or ""
+            self.done.emit(self.tag, f"ok|{m}|в списке API — {len(ids)} моделей")
+            return
+        m = (FREE_MODEL_CHAINS.get(self.provider)
+             or [PRESETS.get(self.provider, {}).get("default_model", "")])[0]
+        self.done.emit(self.tag,
+                       f"warn|{m}|список моделей получить не удалось ({err}); "
+                       "подставил бесплатную из встроенного списка")
+
+class BusBridge(QObject):
+    got = Signal(object)
