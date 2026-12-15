@@ -26,6 +26,18 @@ _APPGEN_ACTION_TERMS = (
     "style", "обнов", "update", "исправ", "fix", "inspect", "проверь",
     "status", "статус", "deploy", "опубликуй",
 )
+_STUDIO_DOMAIN_TERMS = ("studio", "comfyui", "comfy", "студия", "студию", "студии", "студий")
+_STUDIO_ACTION_TERMS = (
+    "status", "статус", "gallery", "галере", "history", "истори", "style",
+    "стил", "engine", "движок", "generate", "генер", "create", "созда",
+    "make", "сдела", "save", "сохрани", "delete", "удали", "list", "список",
+    "покажи", "show", "open", "открой", "render", "рендер",
+)
+_GENERIC_CODE_QUESTIONS = frozenset({
+    "what is code", "what is python", "what is programming", "what is a function",
+    "what is a script", "что такое код", "что такое python", "что такое питон",
+    "что такое программирование", "что такое функция", "что такое скрипт",
+})
 _CREATIVE_OUTPUT_TERMS = (
     "картинк", "изображен", "иллюстрац", "логотип", "обложк", "видео",
     "ролик", "музык", "песн", "трек", "рассказ", "комикс", "нарисуй",
@@ -38,6 +50,19 @@ def _is_creation_request(text: str, targets: tuple[str, ...]) -> bool:
     return any(verb in text for verb in _CREATE_VERBS) and any(
         target in text for target in targets
     )
+
+
+def _is_studio_operation(text: str) -> bool:
+    """Match an operation on Studio without treating product mentions as commands."""
+    return any(term in text for term in _STUDIO_DOMAIN_TERMS) and any(
+        term in text for term in _STUDIO_ACTION_TERMS
+    )
+
+
+def _is_generic_code_question(text: str) -> bool:
+    """Keep short concept questions out of programming-tool routing."""
+    normalized = str(text or "").lower().replace("ё", "е").strip().rstrip("?!. ")
+    return normalized in _GENERIC_CODE_QUESTIONS
 
 
 def select_tools_for_query(
@@ -119,7 +144,19 @@ def select_tools_for_query(
             "utility", "calculator", "software", "app",
         )
     )
-    if task_profile == "code" or (_prog_create and not app_build_request) or any(k in low for k in ("код", "скрипт", "python", "питон", "провер", "вирус", "ссылк", "url", "безопас", "песочниц", "навык", "skill", "mcp", "cli", "наук", "научн", "пакет", "библиотек", "аудит", "надзирател", "страж", "guard", "whitelist", "белый спис", "белые спис", "белых спис", "белом спис", "белым спис", "ревью", "gate", "архитект", "карта", "баг", "охот", "подбер", "установ", "code", "script", "function", "bug", "error", "refactor")):
+    if not _is_generic_code_question(low) and (
+        task_profile == "code"
+        or (_prog_create and not app_build_request)
+        or any(k in low for k in (
+            "код", "скрипт", "python", "питон", "провер", "вирус", "ссылк",
+            "url", "безопас", "песочниц", "навык", "skill", "mcp", "cli",
+            "наук", "научн", "пакет", "библиотек", "аудит", "надзирател",
+            "страж", "guard", "whitelist", "белый спис", "белые спис",
+            "белых спис", "белом спис", "белым спис", "ревью", "gate",
+            "архитект", "карта", "баг", "охот", "подбер", "установ",
+            "code", "script", "function", "bug", "error", "refactor",
+        ))
+    ):
         keep.update({"analyze_code", "bug_hunters", "code_review_gate", "code_action", "code_agent", "sandbox_run", "sandbox_python", "sandbox_list", "sandbox_files", "sandbox_status", "sandbox_verify_patch", "check_url", "reverse_audit", "codebase_security_audit", "supervisor_guard_status", "supervisor_adapt_whitelist", "list_skills", "skill_forge", "mcp_bridge", "cli_hands", "sci_packages", "archmap_status", "archmap_generate", "helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_harden_audit", "vault_secrets"})
     if any(k in low for k in ("helix", "хеликс", "немо", "nemo", "compass", "компас", "eval", "оцен", "метрик", "harden", "редтим", "redteam", "war-game", "джейлбрейк", "jailbreak", "инъекц", "промпт", "prompt", "pii", "утечк", "секрет", "сейф", "env", ".env", "парол", "токен", "ключ", "vault", "аноним", "обезлич", "трейс", "trace", "синтез", "датасет", "switchyard", "гардрейл", "guardrail", "bleu", "f1")):
         keep.update({"helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_compass_analyze", "helix_eval_run", "helix_harden_audit", "helix_prompt_master", "helix_synth_dataset", "vault_secrets"})
@@ -135,7 +172,7 @@ def select_tools_for_query(
         ))
     ):
         keep.update({"ui_ux_design", "design_unslop", "appgen_generate", "appgen_list", "appgen_status", "appgen_autofix", "appgen_branch", "appgen_files", "appgen_inspect", "appgen_iterate", "appgen_logs", "appgen_open", "appgen_payment_snippet", "appgen_rollback", "appgen_stop", "appgen_style"})
-    if creative_output_request or any(k in low for k in ("картинк", "рису", "изображ", "фото", "видео", "ролик", "музык", "книг", "рассказ", "галере", "истори", "стил", "голос", "озвуч", "студ", "comfy", "moneyprinter", "tts", "клон", "трек", "плеер", "песн", "диктов", "draw", "image", "picture", "video", "music", "song")):
+    if creative_output_request or _is_studio_operation(low) or any(k in low for k in ("картинк", "рису", "изображ", "фото", "видео", "ролик", "музык", "книг", "рассказ", "галере", "истори", "стил", "голос", "озвуч", "moneyprinter", "tts", "клон", "трек", "плеер", "песн", "диктов", "draw", "image", "picture", "video", "music", "song")):
         keep.update({"studio_generate_image", "studio_text", "studio_video", "studio_movie", "studio_status", "studio_book", "studio_engine", "studio_gallery", "studio_history", "studio_style_list", "studio_style_delete", "studio_style_save", "voice_studio", "music_now_playing", "music_control", "music_search_play", "voice_dictation", "app_volume_mixer"})
     if any(k in low for k in ("аватар", "3d", "vrm", "glb", "gltf", "stl", "obj", "cad", "чертёж", "чертеж", "фланец", "шестерн", "болт", "корпус", "кружк", "печат", "спрайт", "рендер", "персонаж", "личност", "роль", "персон", "импорт")):
         keep.update({"avatar_list", "avatar_select", "avatar_add_file", "avatar_add_folder", "avatar_remove", "avatar_render", "cad_model_3d", "persona_list", "persona_set", "persona_off", "persona_import", "persona_delete"})
@@ -169,17 +206,29 @@ def detect_task_profile(text: str) -> str:
     )
     if app_creation or app_operation:
         return "appgen"
-    if _is_creation_request(low, _CREATIVE_OUTPUT_TERMS) or any(
-        k in low for k in ("картинк", "нарисуй", "сгенерируй видео", "книг", "комикс", "studio", "comfyui")
+    if _is_creation_request(low, _CREATIVE_OUTPUT_TERMS) or _is_studio_operation(low) or any(
+        k in low for k in ("картинк", "нарисуй", "сгенерируй видео", "книг", "комикс")
     ):
         return "studio"
     if any(k in low for k in ("документ", "pdf", "docx", "поиск по файлам", "rag", "таблиц")):
         return "rag"
     if any(k in low for k in ("план", "декомпоз", "архитектур", "агент", "схема")):
         return "planner"
-    if any(k in low for k in ("код", "python", "скрипт", "функци", "баг", "ошибк", "рефактор", "review", "code", "script", "function", "bug", "error", "refactor")) or (
-        any(v in low for v in ("созда", "напиш", "сдела", "разработ", "собер", "генерир", "create", "write", "build"))
-        and any(t in low for t in ("програм", "утилит", "калькулятор", "трекер", "бот", "парсер", "program", "utility", "calculator", "app"))
+    if not _is_generic_code_question(low) and (
+        any(k in low for k in (
+            "код", "python", "скрипт", "функци", "баг", "ошибк", "рефактор",
+            "review", "code", "script", "function", "bug", "error", "refactor",
+        ))
+        or (
+            any(v in low for v in (
+                "созда", "напиш", "сдела", "разработ", "собер", "генерир",
+                "create", "write", "build",
+            ))
+            and any(t in low for t in (
+                "програм", "утилит", "калькулятор", "трекер", "бот", "парсер",
+                "program", "utility", "calculator", "app",
+            ))
+        )
     ):
         return "code"
     return "chat"
@@ -193,17 +242,14 @@ def task_profile_guidance(profile: str, language: str = "ru") -> str:
     is_ru = str(language or "ru").lower().startswith("ru")
     guidance = {
         "appgen": (
-            "Для создания приложения: если цель понятна, кратко обозначь тип/шаблон и "
-            "состав результата; если не хватает критичного требования — задай один "
-            "уточняющий вопрос. Используй appgen-инструменты, не отправляй пользователя "
-            "в отдельный раздел. Перед созданием, правкой, откатом или запуском дождись "
-            "подтверждения в системном диалоге; не утверждай, что действие выполнено до результата."
+            "Создание приложений: обозначь шаблон и объём, спроси только о критически "
+            "недостающих деталях. Работай через Appgen в чате; создание, правка, откат "
+            "и запуск — лишь после системного подтверждения. Не заявляй результат до "
+            "ответа инструмента."
             if is_ru else
-            "For app creation: when the goal is clear, briefly state the app type/template "
-            "and intended scope; ask one clarifying question only if a critical requirement "
-            "is missing. Use appgen tools instead of sending the user to a separate page. "
-            "Wait for the system confirmation before creating, editing, rolling back, or "
-            "launching; never claim completion before the tool result."
+            "For app creation, state template and scope briefly; ask only for critical "
+            "missing details. Use Appgen in chat; create, edit, roll back, or launch only "
+            "after system approval. Claim success only after the tool result."
         ),
         "studio": (
             "Для творческой задачи используй подходящий инструмент Studio прямо из чата. "
@@ -215,15 +261,14 @@ def task_profile_guidance(profile: str, language: str = "ru") -> str:
             "and the tool result before claiming an artifact is ready."
         ),
         "code": (
-            "Для программирования сначала уточни целевую папку, если она не ясна; при "
-            "необходимости предложи план через code_agent. Не заявляй, что файлы проекта "
-            "изменены, если инструмент вернул только план/проверку. Выполняй код или команды "
-            "только через соответствующий инструмент с подтверждением и показанной областью действия."
+            "Для программирования уточни рабочую папку, если она не ясна; при необходимости "
+            "сначала предложи план через code_agent. Не выдавай план или проверку за изменение "
+            "файлов. Код и команды выполняй только доступным инструментом и после обязательного "
+            "подтверждения."
             if is_ru else
-            "For programming, clarify the target workspace if it is ambiguous; use code_agent "
-            "to propose a plan when useful. Do not claim project files were changed when a tool "
-            "only planned or checked them. Run code or commands only through the relevant "
-            "confirmation-gated tool with its scope shown."
+            "For programming, clarify the workspace if unclear; use code_agent for a plan when "
+            "useful. Never present a plan or check as a file change. Execute code or commands "
+            "only through available tools and required approval."
         ),
     }
     return guidance[profile]
