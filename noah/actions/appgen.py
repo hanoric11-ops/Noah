@@ -1097,6 +1097,34 @@ def _appgen_open_confirm_details(args: dict) -> list[str]:
     ]
 
 
+def _appgen_rollback_confirm_details(args: dict) -> list[str]:
+    args = args or {}
+    slug = _slug(str(args.get("slug") or ""))
+    try:
+        version = int(args.get("version") or 0)
+    except (TypeError, ValueError):
+        version = 0
+    target = f"v{version}" if version > 0 else "последняя сохранённая"
+    return [
+        f"План: восстановить файлы проекта «{slug}» из ревизии {target}.",
+        "Текущие файлы проекта будут заменены содержимым выбранной ревизии.",
+    ]
+
+
+def _appgen_style_confirm_details(args: dict) -> list[str]:
+    args = args or {}
+    slug = _slug(str(args.get("slug") or ""))
+    changes = []
+    for field in ("theme", "accent", "bg", "fg", "card", "radius", "selector", "text", "design_query"):
+        value = str(args.get(field) or "").strip()
+        if value:
+            changes.append(f"{field}: {value[:120]}")
+    return [
+        f"План: изменить оформление проекта «{slug}»; перед записью создаётся ревизия.",
+        *(changes or ["Параметры оформления не указаны; действие может не внести изменений."]),
+    ]
+
+
 register(Action(
     name="appgen_generate",
     description="Создать приложение по описанию и шаблону (требует подтверждения).",
@@ -1169,6 +1197,7 @@ register(Action(
     },
     risk="confirm",
     func=appgen_rollback,
+    details_fn=_appgen_rollback_confirm_details,
 ))
 
 register(Action(
@@ -1204,6 +1233,7 @@ register(Action(
     },
     risk="confirm",
     func=appgen_style,
+    details_fn=_appgen_style_confirm_details,
 ))
 
 register(Action(
