@@ -1,0 +1,39 @@
+from __future__ import annotations
+
+from noah.core_chat_routing import detect_task_profile, select_tools_for_query
+
+
+def _tools(*names: str) -> list[dict]:
+    all_names = list(names) + [f"unrelated_{i}" for i in range(30)]
+    return [{"function": {"name": name}} for name in all_names]
+
+
+def _selected(query: str, names: tuple[str, ...]) -> set[str]:
+    result = select_tools_for_query(_tools(*names), query)
+    return {item["function"]["name"] for item in result or []}
+
+
+def test_natural_app_requests_select_appgen_profile_and_tools():
+    query = "Собери мне сайт-визитку для мастерской"
+    names = ("appgen_generate", "appgen_iterate", "studio_generate_image", "code_agent")
+    assert detect_task_profile(query) == "appgen"
+    assert "appgen_generate" in _selected(query, names)
+
+
+def test_natural_creative_requests_select_studio_profile_and_tools():
+    query = "Сделай логотип для кофейни в спокойном стиле"
+    names = ("studio_generate_image", "studio_style_save", "appgen_generate", "code_agent")
+    assert detect_task_profile(query) == "studio"
+    assert "studio_generate_image" in _selected(query, names)
+
+
+def test_natural_coding_requests_select_code_profile_and_tools():
+    query = "Напиши Python-скрипт, который переименует фотографии по дате"
+    names = ("code_agent", "sandbox_python", "appgen_generate", "studio_generate_image")
+    assert detect_task_profile(query) == "code"
+    assert {"code_agent", "sandbox_python"}.issubset(_selected(query, names))
+
+
+def test_questions_about_apps_do_not_become_creation_tasks():
+    assert detect_task_profile("Объясни, как устроены сайты-визитки") == "chat"
+    assert detect_task_profile("Что такое логотип и зачем он нужен?") == "chat"

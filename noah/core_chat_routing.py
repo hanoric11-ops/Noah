@@ -10,6 +10,25 @@ BASE_TOOLS = frozenset({
     "set_volume", "clipboard", "agent_plan",
 })
 
+_CREATE_VERBS = (
+    "созда", "сдела", "собер", "разработ", "постро", "напиш", "сгенер",
+    "наброс", "create", "make", "build", "develop", "generate", "write",
+)
+_APP_BUILD_TERMS = (
+    "приложен", "веб-прилож", "веб приложен", "сайт", "лендинг", "веб-сервис",
+    "web app", "webapp", "website", "landing page", "fullstack", "appgen",
+)
+_CREATIVE_OUTPUT_TERMS = (
+    "картинк", "изображен", "иллюстрац", "логотип", "обложк", "видео",
+    "ролик", "музык", "песн", "трек", "рассказ", "комикс", "нарисуй",
+)
+
+
+def _is_creation_request(text: str, targets: tuple[str, ...]) -> bool:
+    return any(verb in text for verb in _CREATE_VERBS) and any(
+        target in text for target in targets
+    )
+
 
 def select_tools_for_query(
     tools: list[dict] | None,
@@ -29,6 +48,8 @@ def select_tools_for_query(
     if len(raw_q) > 1600:
         raw_q = raw_q[:1200] + "\n" + raw_q[-400:]
     low = raw_q.lower().replace("ё", "е")
+    app_build_request = _is_creation_request(low, _APP_BUILD_TERMS)
+    creative_output_request = _is_creation_request(low, _CREATIVE_OUTPUT_TERMS)
     is_game = any(k in low for k in ("игр", "майнкрафт", "minecraft", "game", "игровой мост"))
     game_tools = {"game_connect", "game_command", "game_status", "game_disconnect"}
     filtered = tools if is_game else [
@@ -85,9 +106,9 @@ def select_tools_for_query(
         keep.update({"analyze_code", "bug_hunters", "code_review_gate", "code_action", "code_agent", "sandbox_run", "sandbox_python", "sandbox_list", "sandbox_files", "sandbox_status", "sandbox_verify_patch", "check_url", "reverse_audit", "codebase_security_audit", "supervisor_guard_status", "supervisor_adapt_whitelist", "list_skills", "skill_forge", "mcp_bridge", "cli_hands", "sci_packages", "archmap_status", "archmap_generate", "helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_harden_audit", "vault_secrets"})
     if any(k in low for k in ("helix", "хеликс", "немо", "nemo", "compass", "компас", "eval", "оцен", "метрик", "harden", "редтим", "redteam", "war-game", "джейлбрейк", "jailbreak", "инъекц", "промпт", "prompt", "pii", "утечк", "секрет", "сейф", "env", ".env", "парол", "токен", "ключ", "vault", "аноним", "обезлич", "трейс", "trace", "синтез", "датасет", "switchyard", "гардрейл", "guardrail", "bleu", "f1")):
         keep.update({"helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_compass_analyze", "helix_eval_run", "helix_harden_audit", "helix_prompt_master", "helix_synth_dataset", "vault_secrets"})
-    if _prog_create or any(k in low for k in ("приложен", "сайт", "веб", "витрин", "дизайн", "интерфейс", "ui_ux", "ui/ux", "appgen", "верст", "макет", "платеж", "оплат", "фикс", "исправ", "логи", "журнал", "штамп", "slop", "unslop", "красив")):
+    if app_build_request or _prog_create or any(k in low for k in ("приложен", "сайт", "веб", "витрин", "дизайн", "интерфейс", "ui_ux", "ui/ux", "appgen", "верст", "макет", "платеж", "оплат", "фикс", "исправ", "логи", "журнал", "штамп", "slop", "unslop", "красив")):
         keep.update({"ui_ux_design", "design_unslop", "appgen_generate", "appgen_list", "appgen_status", "appgen_autofix", "appgen_branch", "appgen_files", "appgen_inspect", "appgen_iterate", "appgen_logs", "appgen_open", "appgen_payment_snippet", "appgen_rollback", "appgen_stop", "appgen_style"})
-    if any(k in low for k in ("картинк", "рису", "изображ", "фото", "видео", "ролик", "музык", "книг", "рассказ", "галере", "истори", "стил", "голос", "озвуч", "студ", "comfy", "moneyprinter", "tts", "клон", "трек", "плеер", "песн", "диктов", "draw", "image", "picture", "video", "music", "song")):
+    if creative_output_request or any(k in low for k in ("картинк", "рису", "изображ", "фото", "видео", "ролик", "музык", "книг", "рассказ", "галере", "истори", "стил", "голос", "озвуч", "студ", "comfy", "moneyprinter", "tts", "клон", "трек", "плеер", "песн", "диктов", "draw", "image", "picture", "video", "music", "song")):
         keep.update({"studio_generate_image", "studio_text", "studio_video", "studio_movie", "studio_status", "studio_book", "studio_engine", "studio_gallery", "studio_history", "studio_style_list", "studio_style_delete", "studio_style_save", "voice_studio", "music_now_playing", "music_control", "music_search_play", "voice_dictation", "app_volume_mixer"})
     if any(k in low for k in ("аватар", "3d", "vrm", "glb", "gltf", "stl", "obj", "cad", "чертёж", "чертеж", "фланец", "шестерн", "болт", "корпус", "кружк", "печат", "спрайт", "рендер", "персонаж", "личност", "роль", "персон", "импорт")):
         keep.update({"avatar_list", "avatar_select", "avatar_add_file", "avatar_add_folder", "avatar_remove", "avatar_render", "cad_model_3d", "persona_list", "persona_set", "persona_off", "persona_import", "persona_delete"})
@@ -114,9 +135,13 @@ def detect_task_profile(text: str) -> str:
     if len(raw_t) > 1800:
         raw_t = raw_t[:1400] + "\n" + raw_t[-400:]
     low = raw_t.lower().replace("ё", "е")
-    if any(k in low for k in ("приложен", "fullstack", "веб-сайт", "appgen", "лендинг")):
+    if _is_creation_request(low, _APP_BUILD_TERMS) or any(
+        k in low for k in ("приложен", "fullstack", "веб-сайт", "appgen", "лендинг")
+    ):
         return "appgen"
-    if any(k in low for k in ("картинк", "нарисуй", "сгенерируй видео", "книг", "комикс", "studio", "comfyui")):
+    if _is_creation_request(low, _CREATIVE_OUTPUT_TERMS) or any(
+        k in low for k in ("картинк", "нарисуй", "сгенерируй видео", "книг", "комикс", "studio", "comfyui")
+    ):
         return "studio"
     if any(k in low for k in ("документ", "pdf", "docx", "поиск по файлам", "rag", "таблиц")):
         return "rag"
