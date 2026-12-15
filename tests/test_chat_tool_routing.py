@@ -38,6 +38,13 @@ def test_natural_coding_requests_select_code_profile_and_tools():
     assert {"code_agent", "sandbox_python"}.issubset(_selected(query, names))
 
 
+def test_english_bug_fixes_select_programming_tools():
+    query = "Fix this bug in my code"
+    names = ("code_agent", "sandbox_python", "appgen_generate", "studio_generate_image")
+    assert detect_task_profile(query) == "code"
+    assert {"code_agent", "sandbox_python"}.issubset(_selected(query, names))
+
+
 def test_questions_about_apps_do_not_become_creation_tasks():
     assert detect_task_profile("Объясни, как устроены сайты-визитки") == "chat"
     assert detect_task_profile("Что такое логотип и зачем он нужен?") == "chat"
