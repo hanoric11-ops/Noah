@@ -130,6 +130,9 @@ from noah.ui.panel_content_mixin import _PanelContentMixin
 from noah.ui.panel_settings_mixin import _PanelSettingsMixin
 from noah.ui.panel_notifications_mixin import _PanelNotificationsMixin
 from noah.ui.panel_conversation_mixin import _PanelConversationMixin
+from noah.ui.panel_bus_dispatch_mixin import _PanelBusDispatchMixin
+from noah.ui.panel_provider_settings_mixin import _PanelProviderSettingsMixin
+from noah.ui.panel_security_hosts_mixin import _PanelSecurityHostsMixin
 from noah.ui.panel_bus_runtime_mixin import _PanelBusRuntimeMixin
 from noah.ui.panel_avatar_lifecycle_mixin import _PanelAvatarLifecycleMixin
 
@@ -158,7 +161,7 @@ from noah.ui.panel_avatar_lifecycle_mixin import _PanelAvatarLifecycleMixin
 
 
 
-class Panel(_PanelLifecycleMixin, _PanelMemoryMixin, _PanelStudioMixin, _PanelToolsPagesMixin, _PanelControlsMixin, _PanelNavigationHomeMixin, _PanelContentMixin, _PanelSettingsMixin, _PanelNotificationsMixin, _PanelConversationMixin, _PanelBusRuntimeMixin, _PanelAvatarLifecycleMixin, _PanelAvatarMixin, _PanelKnowledgeMixin, _PanelSupportMixin, _PanelFilesMixin, _PanelAccountsMixin, _PanelWindowMixin, QMainWindow):
+class Panel(_PanelLifecycleMixin, _PanelBusDispatchMixin, _PanelProviderSettingsMixin, _PanelSecurityHostsMixin, _PanelMemoryMixin, _PanelStudioMixin, _PanelToolsPagesMixin, _PanelControlsMixin, _PanelNavigationHomeMixin, _PanelContentMixin, _PanelSettingsMixin, _PanelNotificationsMixin, _PanelConversationMixin, _PanelBusRuntimeMixin, _PanelAvatarLifecycleMixin, _PanelAvatarMixin, _PanelKnowledgeMixin, _PanelSupportMixin, _PanelFilesMixin, _PanelAccountsMixin, _PanelWindowMixin, QMainWindow):
     PAGE_HOME, PAGE_CHAT, PAGE_REMIND, PAGE_MEMORY, PAGE_ACTIONS, PAGE_SETTINGS, PAGE_LOG = range(7)
     # v0.9.0 «Личный Ной»: новые личные разделы
     PAGE_USERS, PAGE_CONTACTS, PAGE_SKILLS, PAGE_PROJECTS, PAGE_FILES = range(7, 12)
