@@ -108,6 +108,8 @@ def exo_status() -> str:
     from noah.exo_cluster import probe_exo_cluster
 
     st = probe_exo_cluster()
+    if not st.get("enabled", True):
+        return "exo LAN-кластер выключен (brains.exo.enabled=false); сетевые узлы не опрашивались."
     lines = [f"exo LAN-кластер: онлайн {st['online']} из {st['total']} узлов."]
     for n in st["nodes"]:
         state = f"онлайн (модели: {', '.join(n['models']) or '—'})" if n["online"] else f"офлайн ({n['error']})"

@@ -155,6 +155,7 @@ DEFAULTS: dict = {
         "exo": {                         # опциональный LAN-кластер вывода
             "enabled": False,
             "nodes": ["http://127.0.0.1:52415"],
+            "api_key": "",               # Bearer-токен для HTTPS-узлов; не передавать по HTTP
         },
         "cloud": {
             "enabled": True,

@@ -10,6 +10,35 @@ BASE_TOOLS = frozenset({
     "set_volume", "clipboard", "agent_plan",
 })
 
+_CREATE_VERBS = (
+    "созда", "сдела", "собер", "разработ", "постро", "напиш", "сгенер",
+    "наброс", "create", "make", "build", "develop", "generate", "write",
+    "draw", "compose", "design", "illustrate",
+)
+_APP_BUILD_TERMS = (
+    "приложен", "веб-прилож", "веб приложен", "сайт", "лендинг", "веб-сервис",
+    "web app", "webapp", "website", "landing page", "fullstack", "appgen",
+    "application", "mobile app", "desktop app", " app",
+)
+_APPGEN_ACTION_TERMS = (
+    "измен", "прав", "откат", "rollback", "roll back", "restore", "восстанов",
+    "запусти", "запуск", "launch", "run", "open", "открой", "стил",
+    "style", "обнов", "update", "исправ", "fix", "inspect", "проверь",
+    "status", "статус", "deploy", "опубликуй",
+)
+_CREATIVE_OUTPUT_TERMS = (
+    "картинк", "изображен", "иллюстрац", "логотип", "обложк", "видео",
+    "ролик", "музык", "песн", "трек", "рассказ", "комикс", "нарисуй",
+    "image", "picture", "illustration", "illustrate", "logo", "cover", "video", "music",
+    "song", "track", "story", "comic",
+)
+
+
+def _is_creation_request(text: str, targets: tuple[str, ...]) -> bool:
+    return any(verb in text for verb in _CREATE_VERBS) and any(
+        target in text for target in targets
+    )
+
 
 def select_tools_for_query(
     tools: list[dict] | None,
@@ -29,6 +58,15 @@ def select_tools_for_query(
     if len(raw_q) > 1600:
         raw_q = raw_q[:1200] + "\n" + raw_q[-400:]
     low = raw_q.lower().replace("ё", "е")
+    # Share the same task classifier used by prompt guidance so tool availability
+    # cannot drift from the behavior instructions shown to the model.
+    task_profile = detect_task_profile(low)
+    app_build_request = (
+        task_profile == "appgen" or _is_creation_request(low, _APP_BUILD_TERMS)
+    )
+    creative_output_request = (
+        task_profile == "studio" or _is_creation_request(low, _CREATIVE_OUTPUT_TERMS)
+    )
     is_game = any(k in low for k in ("игр", "майнкрафт", "minecraft", "game", "игровой мост"))
     game_tools = {"game_connect", "game_command", "game_status", "game_disconnect"}
     filtered = tools if is_game else [
@@ -81,13 +119,23 @@ def select_tools_for_query(
             "utility", "calculator", "software", "app",
         )
     )
-    if _prog_create or any(k in low for k in ("код", "скрипт", "python", "питон", "провер", "вирус", "ссылк", "url", "безопас", "песочниц", "навык", "skill", "mcp", "cli", "наук", "научн", "пакет", "библиотек", "аудит", "надзирател", "страж", "guard", "whitelist", "белый спис", "белые спис", "белых спис", "белом спис", "белым спис", "ревью", "gate", "архитект", "карта", "баг", "охот", "подбер", "установ")):
+    if task_profile == "code" or (_prog_create and not app_build_request) or any(k in low for k in ("код", "скрипт", "python", "питон", "провер", "вирус", "ссылк", "url", "безопас", "песочниц", "навык", "skill", "mcp", "cli", "наук", "научн", "пакет", "библиотек", "аудит", "надзирател", "страж", "guard", "whitelist", "белый спис", "белые спис", "белых спис", "белом спис", "белым спис", "ревью", "gate", "архитект", "карта", "баг", "охот", "подбер", "установ", "code", "script", "function", "bug", "error", "refactor")):
         keep.update({"analyze_code", "bug_hunters", "code_review_gate", "code_action", "code_agent", "sandbox_run", "sandbox_python", "sandbox_list", "sandbox_files", "sandbox_status", "sandbox_verify_patch", "check_url", "reverse_audit", "codebase_security_audit", "supervisor_guard_status", "supervisor_adapt_whitelist", "list_skills", "skill_forge", "mcp_bridge", "cli_hands", "sci_packages", "archmap_status", "archmap_generate", "helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_harden_audit", "vault_secrets"})
     if any(k in low for k in ("helix", "хеликс", "немо", "nemo", "compass", "компас", "eval", "оцен", "метрик", "harden", "редтим", "redteam", "war-game", "джейлбрейк", "jailbreak", "инъекц", "промпт", "prompt", "pii", "утечк", "секрет", "сейф", "env", ".env", "парол", "токен", "ключ", "vault", "аноним", "обезлич", "трейс", "trace", "синтез", "датасет", "switchyard", "гардрейл", "guardrail", "bleu", "f1")):
         keep.update({"helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_compass_analyze", "helix_eval_run", "helix_harden_audit", "helix_prompt_master", "helix_synth_dataset", "vault_secrets"})
-    if _prog_create or any(k in low for k in ("приложен", "сайт", "веб", "витрин", "дизайн", "интерфейс", "ui_ux", "ui/ux", "appgen", "верст", "макет", "платеж", "оплат", "фикс", "исправ", "логи", "журнал", "штамп", "slop", "unslop", "красив")):
+    if app_build_request or (
+        _prog_create and task_profile != "studio"
+    ) or (
+        task_profile not in {"studio", "code"}
+        and any(k in low for k in (
+            "приложен", "сайт", "веб", "витрин", "дизайн", "интерфейс",
+            "ui_ux", "ui/ux", "верст", "макет", "платеж",
+            "оплат", "фикс", "исправ", "логи", "журнал", "штамп",
+            "slop", "unslop", "красив",
+        ))
+    ):
         keep.update({"ui_ux_design", "design_unslop", "appgen_generate", "appgen_list", "appgen_status", "appgen_autofix", "appgen_branch", "appgen_files", "appgen_inspect", "appgen_iterate", "appgen_logs", "appgen_open", "appgen_payment_snippet", "appgen_rollback", "appgen_stop", "appgen_style"})
-    if any(k in low for k in ("картинк", "рису", "изображ", "фото", "видео", "ролик", "музык", "книг", "рассказ", "галере", "истори", "стил", "голос", "озвуч", "студ", "comfy", "moneyprinter", "tts", "клон", "трек", "плеер", "песн", "диктов", "draw", "image", "picture", "video", "music", "song")):
+    if creative_output_request or any(k in low for k in ("картинк", "рису", "изображ", "фото", "видео", "ролик", "музык", "книг", "рассказ", "галере", "истори", "стил", "голос", "озвуч", "студ", "comfy", "moneyprinter", "tts", "клон", "трек", "плеер", "песн", "диктов", "draw", "image", "picture", "video", "music", "song")):
         keep.update({"studio_generate_image", "studio_text", "studio_video", "studio_movie", "studio_status", "studio_book", "studio_engine", "studio_gallery", "studio_history", "studio_style_list", "studio_style_delete", "studio_style_save", "voice_studio", "music_now_playing", "music_control", "music_search_play", "voice_dictation", "app_volume_mixer"})
     if any(k in low for k in ("аватар", "3d", "vrm", "glb", "gltf", "stl", "obj", "cad", "чертёж", "чертеж", "фланец", "шестерн", "болт", "корпус", "кружк", "печат", "спрайт", "рендер", "персонаж", "личност", "роль", "персон", "импорт")):
         keep.update({"avatar_list", "avatar_select", "avatar_add_file", "avatar_add_folder", "avatar_remove", "avatar_render", "cad_model_3d", "persona_list", "persona_set", "persona_off", "persona_import", "persona_delete"})
@@ -101,7 +149,7 @@ def select_tools_for_query(
         keep.update({"mind", "knowledge_graph", "folder_rag", "daily_digest"})
     if any(k in low for k in ("не беспоко", "тихие час", "пауза", "отдохн", "перерыв", "передыш", "companion", "забот", "жизн")):
         keep.update({"companion_life_status", "companion_mood", "park_resume"})
-    if any(k in low for k in ("бэкап", "откат", "резерв", "backup", "rollback", "восстанов", "restore")):
+    if any(k in low for k in ("бэкап", "откат", "резерв", "backup", "rollback", "roll back", "восстанов", "restore")):
         keep.update({"noah_backup", "os_backup", "game_saves", "appgen_rollback"})
 
     selected = [t for t in filtered if (t.get("function") or {}).get("name") in keep]
@@ -114,20 +162,71 @@ def detect_task_profile(text: str) -> str:
     if len(raw_t) > 1800:
         raw_t = raw_t[:1400] + "\n" + raw_t[-400:]
     low = raw_t.lower().replace("ё", "е")
-    if any(k in low for k in ("приложен", "fullstack", "веб-сайт", "appgen", "лендинг")):
+    app_domain_mentioned = any(term in low for term in _APP_BUILD_TERMS)
+    app_creation = _is_creation_request(low, _APP_BUILD_TERMS)
+    app_operation = app_domain_mentioned and any(
+        term in low for term in _APPGEN_ACTION_TERMS
+    )
+    if app_creation or app_operation:
         return "appgen"
-    if any(k in low for k in ("картинк", "нарисуй", "сгенерируй видео", "книг", "комикс", "studio", "comfyui")):
+    if _is_creation_request(low, _CREATIVE_OUTPUT_TERMS) or any(
+        k in low for k in ("картинк", "нарисуй", "сгенерируй видео", "книг", "комикс", "studio", "comfyui")
+    ):
         return "studio"
     if any(k in low for k in ("документ", "pdf", "docx", "поиск по файлам", "rag", "таблиц")):
         return "rag"
     if any(k in low for k in ("план", "декомпоз", "архитектур", "агент", "схема")):
         return "planner"
-    if any(k in low for k in ("код", "python", "скрипт", "функци", "баг", "ошибк", "рефактор", "review")) or (
+    if any(k in low for k in ("код", "python", "скрипт", "функци", "баг", "ошибк", "рефактор", "review", "code", "script", "function", "bug", "error", "refactor")) or (
         any(v in low for v in ("созда", "напиш", "сдела", "разработ", "собер", "генерир", "create", "write", "build"))
         and any(t in low for t in ("програм", "утилит", "калькулятор", "трекер", "бот", "парсер", "program", "utility", "calculator", "app"))
     ):
         return "code"
     return "chat"
+
+
+def task_profile_guidance(profile: str, language: str = "ru") -> str:
+    """Give focused chat behavior for existing app/code/studio tools and confirmations."""
+    profile = str(profile or "").strip().lower()
+    if profile not in {"appgen", "studio", "code"}:
+        return ""
+    is_ru = str(language or "ru").lower().startswith("ru")
+    guidance = {
+        "appgen": (
+            "Для создания приложения: если цель понятна, кратко обозначь тип/шаблон и "
+            "состав результата; если не хватает критичного требования — задай один "
+            "уточняющий вопрос. Используй appgen-инструменты, не отправляй пользователя "
+            "в отдельный раздел. Перед созданием, правкой, откатом или запуском дождись "
+            "подтверждения в системном диалоге; не утверждай, что действие выполнено до результата."
+            if is_ru else
+            "For app creation: when the goal is clear, briefly state the app type/template "
+            "and intended scope; ask one clarifying question only if a critical requirement "
+            "is missing. Use appgen tools instead of sending the user to a separate page. "
+            "Wait for the system confirmation before creating, editing, rolling back, or "
+            "launching; never claim completion before the tool result."
+        ),
+        "studio": (
+            "Для творческой задачи используй подходящий инструмент Studio прямо из чата. "
+            "Перед ресурсоёмкой генерацией кратко укажи промпт и ключевые параметры; "
+            "дождись системного подтверждения и результата, не обещай готовый артефакт заранее."
+            if is_ru else
+            "For creative work, use the relevant Studio tool from chat. Before resource-heavy "
+            "generation, briefly state the prompt and key settings; wait for system confirmation "
+            "and the tool result before claiming an artifact is ready."
+        ),
+        "code": (
+            "Для программирования сначала уточни целевую папку, если она не ясна; при "
+            "необходимости предложи план через code_agent. Не заявляй, что файлы проекта "
+            "изменены, если инструмент вернул только план/проверку. Выполняй код или команды "
+            "только через соответствующий инструмент с подтверждением и показанной областью действия."
+            if is_ru else
+            "For programming, clarify the target workspace if it is ambiguous; use code_agent "
+            "to propose a plan when useful. Do not claim project files were changed when a tool "
+            "only planned or checked them. Run code or commands only through the relevant "
+            "confirmation-gated tool with its scope shown."
+        ),
+    }
+    return guidance[profile]
 
 
 def should_use_agent_pool(text: str, message: dict | None = None) -> tuple[bool, str]:

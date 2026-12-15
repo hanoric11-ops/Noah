@@ -12,7 +12,10 @@ import psutil
 import time
 
 
-class _PanelHomeDashboardMixin:
+from noah.ui.panel_home_sensors_mixin import _PanelHomeSensorsMixin
+
+
+class _PanelHomeDashboardMixin(_PanelHomeSensorsMixin):
     """Panel implementation for dashboard home features."""
 
     def _card(self) -> QFrame:
@@ -69,20 +72,7 @@ class _PanelHomeDashboardMixin:
             self._switch_page(page) if ev.button() == Qt.LeftButton else None)
         return card
 
-    def _home_page(self) -> QWidget:
-        w = QWidget()
-        outer = QBoxLayout(QBoxLayout.LeftToRight, w)
-        outer.setContentsMargins(18, 16, 18, 16)
-        outer.setSpacing(14)
-        self._home_outer_box = outer
-
-        # ---------------- центральная колонка (прокручиваемая)
-        scroll = _AdaptiveScrollArea()
-        content = QWidget()
-        cv = QVBoxLayout(content)
-        cv.setContentsMargins(2, 0, 8, 2)
-        cv.setSpacing(14)
-
+    def _build_home_hero_card(self):
         # герой
         hero = self._card()
         hero.setObjectName("heroCard")
@@ -143,8 +133,9 @@ class _PanelHomeDashboardMixin:
             self._reg_i18n(qb, q_key, "text")
             qflow.addWidget(qb)
         hero_box.addLayout(qflow)
-        cv.addWidget(hero)
+        return hero
 
+    def _build_home_proactive_card(self):
         # Проактивная забота Ноя — живой пульс, настроение и 1-клик подсказки
         pro_card = self._card()
         pro_card.setObjectName("proactiveCard")
@@ -218,8 +209,9 @@ class _PanelHomeDashboardMixin:
         pacts.addWidget(self.proactive_dismiss_btn)
         pbody.addLayout(pacts)
         pv.addLayout(pbody)
-        cv.addWidget(pro_card)
+        return pro_card
 
+    def _build_home_stat_cards(self):
         # 4 карточки статистики (v0.9.2: перестраиваются 4-в-ряд / 2×2, не прячутся)
         self._stat_grid = QGridLayout()
         self._stat_grid.setSpacing(12)
@@ -232,116 +224,9 @@ class _PanelHomeDashboardMixin:
         for col, card in enumerate(self._stat_cards):
             self._stat_grid.addWidget(card, 0, col)
         self._stat_wide = None
-        cv.addLayout(self._stat_grid)
+        return self._stat_grid
 
-        # память + система (v0.9.3: сетка — на узком окне карточки
-        # встают стопкой, а не обрезаются)
-        row2 = QGridLayout()
-        row2.setSpacing(12)
-        row2.setProperty("cols", 2)
-        self._row2_grid = row2
-        mem_card = self._clickable(self._card(), self.PAGE_MEMORY)
-        mv = QVBoxLayout(mem_card)
-        mv.setContentsMargins(16, 14, 16, 14)
-        mv.setSpacing(4)
-        mv.addWidget(self._card_title("Память"))
-        mh = QHBoxLayout()
-        mchip = QLabel()
-        mchip.setObjectName("iconChip")
-        _mic = _qicon("brain")
-        if _mic is not None:
-            mchip.setPixmap(_mic.pixmap(22, 22))
-        else:
-            mchip.setText("B")
-        mchip.setFixedSize(40, 40)
-        mchip.setAlignment(Qt.AlignCenter)
-        mh.addWidget(mchip)
-        mcol = QVBoxLayout()
-        mcol.setSpacing(0)
-        self.val_memory = QLabel("0")
-        self.val_memory.setObjectName("statValue")
-        self.mem_label = QLabel("записей · 0 смен экрана")
-        self.mem_label.setObjectName("statLabel")
-        self.mem_label.setWordWrap(True)
-        mcol.addWidget(self.val_memory)
-        mcol.addWidget(self.mem_label)
-        mh.addLayout(mcol, 1)
-        mv.addLayout(mh)
-        row2.addWidget(mem_card, 0, 0)
-
-        sys_card = self._clickable(self._card(), self.PAGE_SETTINGS)
-        sv = QVBoxLayout(sys_card)
-        sv.setContentsMargins(16, 14, 16, 14)
-        sv.setSpacing(6)
-        sv.addWidget(self._card_title("Система"))
-        # v0.9.3: FlowLayout — блоки CPU/RAM/аптайм переносятся, минимум
-        # ширины карточки становится маленьким (раньше строка требовала ~390px
-        # и обрезалась на узком окне)
-        srow = FlowLayout(spacing=14)
-
-        def sys_block(chip_text: str, value_text: str, caption: str, icon_name: str = ""):
-            chip = QLabel()
-            chip.setObjectName("iconChip")
-            _sic = _qicon(icon_name) if icon_name else None
-            if _sic is not None:
-                chip.setPixmap(_sic.pixmap(20, 20))
-            else:
-                chip.setText(chip_text)
-            chip.setFixedSize(40, 40)
-            chip.setAlignment(Qt.AlignCenter)
-            srow.addWidget(chip)
-            colv = QVBoxLayout()
-            colv.setSpacing(0)
-            val = QLabel(value_text)
-            val.setObjectName("statValue")
-            cap2 = QLabel(caption)
-            cap2.setObjectName("statLabel")
-            colv.addWidget(val)
-            colv.addWidget(cap2)
-            srow.addLayout(colv)
-            return val
-
-        self.sys_cpu = sys_block("⚙", "0%", "CPU", "settings")
-        self.sys_uptime = sys_block("◷", "0 ч", "аптайм", "clock")
-        sv.addLayout(srow)
-        self.sys_ram_lab = QLabel("RAM: —")
-        self.sys_ram_lab.setObjectName("statLabel")
-        self.sys_ram_lab.setWordWrap(True)
-        self.sys_ram_lab.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        sv.addWidget(self.sys_ram_lab)
-        self.sys_gpu_lab = QLabel("GPU: проверяю…")
-        self.sys_gpu_lab.setObjectName("statLabel")
-        self.sys_gpu_lab.setWordWrap(True)
-        sv.addWidget(self.sys_gpu_lab)
-        self.sys_disk_lab = QLabel("Диск: проверяю…")
-        self.sys_disk_lab.setObjectName("statLabel")
-        self.sys_disk_lab.setWordWrap(True)
-        sv.addWidget(self.sys_disk_lab)
-        self.sys_mood_lab = QLabel("Система работает ровно — ресурсов с запасом.")
-        self.sys_mood_lab.setObjectName("sysLine")
-        self.sys_mood_lab.setWordWrap(True)
-        sv.addWidget(self.sys_mood_lab)
-        scl_row = QHBoxLayout()
-        scl_row.setContentsMargins(0, 2, 0, 0)
-        scl_row.setSpacing(6)
-        self.sys_cleanup_lab = QLabel("Временные: не проверялись")
-        self.sys_cleanup_lab.setObjectName("statLabel")
-        self.sys_cleanup_lab.setWordWrap(True)
-        self.sys_cleanup_lab.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
-        self.btn_home_cleanup = QPushButton("Проверить")
-        self.btn_home_cleanup.setObjectName("miniGhost")
-        self.btn_home_cleanup.setCursor(Qt.PointingHandCursor)
-        self.btn_home_cleanup.setFixedHeight(26)
-        self.btn_home_cleanup.setToolTip("Подсчитать размер временных файлов и crash-логов (ничего не удаляет)")
-        self.btn_home_cleanup.clicked.connect(self._home_cleanup_clicked)
-        scl_row.addWidget(self.sys_cleanup_lab, 1)
-        scl_row.addWidget(self.btn_home_cleanup, 0, Qt.AlignTop)
-        sv.addLayout(scl_row)
-        sv.addStretch(1)
-        row2.addWidget(sys_card, 0, 1)
-        self._row2_cards = [mem_card, sys_card]
-        cv.addLayout(row2)
-
+    def _build_home_vision_card(self):
         # зрение
         vis_card = self._clickable(self._card(), self.PAGE_SETTINGS)
         vh = QHBoxLayout(vis_card)
@@ -376,8 +261,9 @@ class _PanelHomeDashboardMixin:
         self.vision_toggle.setFixedWidth(78)
         self.vision_toggle.clicked.connect(self._toggle_vision)
         vh.addWidget(self.vision_toggle)
-        cv.addWidget(vis_card)
+        return vis_card
 
+    def _build_home_knowledge_card(self):
         # что Ной знает
         know_card = self._clickable(self._card(), self.PAGE_MEMORY)
         kv = QVBoxLayout(know_card)
@@ -395,8 +281,9 @@ class _PanelHomeDashboardMixin:
         self.know_chips = FlowLayout(spacing=8)
         self._update_know_chips()
         kv.addLayout(self.know_chips)
-        cv.addWidget(know_card)
+        return know_card
 
+    def _build_home_live_widgets(self):
         # Блок 1: живые виджеты Командного центра (Медиа / Задачи & Заметки / Погода)
         hw_grid = QGridLayout()
         hw_grid.setSpacing(12)
@@ -584,7 +471,141 @@ class _PanelHomeDashboardMixin:
         self._home_widgets_cards = [media_card, tasks_card, weather_card]
         for hwc in self._home_widgets_cards:
             hwc.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
-        cv.addLayout(hw_grid)
+        return hw_grid
+
+    def _home_page(self) -> QWidget:
+        w = QWidget()
+        outer = QBoxLayout(QBoxLayout.LeftToRight, w)
+        outer.setContentsMargins(18, 16, 18, 16)
+        outer.setSpacing(14)
+        self._home_outer_box = outer
+
+        # ---------------- центральная колонка (прокручиваемая)
+        scroll = _AdaptiveScrollArea()
+        content = QWidget()
+        cv = QVBoxLayout(content)
+        cv.setContentsMargins(2, 0, 8, 2)
+        cv.setSpacing(14)
+
+        cv.addWidget(self._build_home_hero_card())
+
+        cv.addWidget(self._build_home_proactive_card())
+
+        cv.addLayout(self._build_home_stat_cards())
+
+        # память + система (v0.9.3: сетка — на узком окне карточки
+        # встают стопкой, а не обрезаются)
+        row2 = QGridLayout()
+        row2.setSpacing(12)
+        row2.setProperty("cols", 2)
+        self._row2_grid = row2
+        mem_card = self._clickable(self._card(), self.PAGE_MEMORY)
+        mv = QVBoxLayout(mem_card)
+        mv.setContentsMargins(16, 14, 16, 14)
+        mv.setSpacing(4)
+        mv.addWidget(self._card_title("Память"))
+        mh = QHBoxLayout()
+        mchip = QLabel()
+        mchip.setObjectName("iconChip")
+        _mic = _qicon("brain")
+        if _mic is not None:
+            mchip.setPixmap(_mic.pixmap(22, 22))
+        else:
+            mchip.setText("B")
+        mchip.setFixedSize(40, 40)
+        mchip.setAlignment(Qt.AlignCenter)
+        mh.addWidget(mchip)
+        mcol = QVBoxLayout()
+        mcol.setSpacing(0)
+        self.val_memory = QLabel("0")
+        self.val_memory.setObjectName("statValue")
+        self.mem_label = QLabel("записей · 0 смен экрана")
+        self.mem_label.setObjectName("statLabel")
+        self.mem_label.setWordWrap(True)
+        mcol.addWidget(self.val_memory)
+        mcol.addWidget(self.mem_label)
+        mh.addLayout(mcol, 1)
+        mv.addLayout(mh)
+        row2.addWidget(mem_card, 0, 0)
+
+        sys_card = self._clickable(self._card(), self.PAGE_SETTINGS)
+        sv = QVBoxLayout(sys_card)
+        sv.setContentsMargins(16, 14, 16, 14)
+        sv.setSpacing(6)
+        sv.addWidget(self._card_title("Система"))
+        # v0.9.3: FlowLayout — блоки CPU/RAM/аптайм переносятся, минимум
+        # ширины карточки становится маленьким (раньше строка требовала ~390px
+        # и обрезалась на узком окне)
+        srow = FlowLayout(spacing=14)
+
+        def sys_block(chip_text: str, value_text: str, caption: str, icon_name: str = ""):
+            chip = QLabel()
+            chip.setObjectName("iconChip")
+            _sic = _qicon(icon_name) if icon_name else None
+            if _sic is not None:
+                chip.setPixmap(_sic.pixmap(20, 20))
+            else:
+                chip.setText(chip_text)
+            chip.setFixedSize(40, 40)
+            chip.setAlignment(Qt.AlignCenter)
+            srow.addWidget(chip)
+            colv = QVBoxLayout()
+            colv.setSpacing(0)
+            val = QLabel(value_text)
+            val.setObjectName("statValue")
+            cap2 = QLabel(caption)
+            cap2.setObjectName("statLabel")
+            colv.addWidget(val)
+            colv.addWidget(cap2)
+            srow.addLayout(colv)
+            return val
+
+        self.sys_cpu = sys_block("⚙", "0%", "CPU", "settings")
+        self.sys_uptime = sys_block("◷", "0 ч", "аптайм", "clock")
+        sv.addLayout(srow)
+        self.sys_ram_lab = QLabel("RAM: —")
+        self.sys_ram_lab.setObjectName("statLabel")
+        self.sys_ram_lab.setWordWrap(True)
+        self.sys_ram_lab.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        sv.addWidget(self.sys_ram_lab)
+        self.sys_gpu_lab = QLabel("GPU: проверяю…")
+        self.sys_gpu_lab.setObjectName("statLabel")
+        self.sys_gpu_lab.setWordWrap(True)
+        sv.addWidget(self.sys_gpu_lab)
+        self.sys_disk_lab = QLabel("Диск: проверяю…")
+        self.sys_disk_lab.setObjectName("statLabel")
+        self.sys_disk_lab.setWordWrap(True)
+        sv.addWidget(self.sys_disk_lab)
+        self.sys_mood_lab = QLabel("Система работает ровно — ресурсов с запасом.")
+        self.sys_mood_lab.setObjectName("sysLine")
+        self.sys_mood_lab.setWordWrap(True)
+        sv.addWidget(self.sys_mood_lab)
+        scl_row = QHBoxLayout()
+        scl_row.setContentsMargins(0, 2, 0, 0)
+        scl_row.setSpacing(6)
+        self.sys_cleanup_lab = QLabel("Временные: не проверялись")
+        self.sys_cleanup_lab.setObjectName("statLabel")
+        self.sys_cleanup_lab.setWordWrap(True)
+        self.sys_cleanup_lab.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        self.btn_home_cleanup = QPushButton("Проверить")
+        self.btn_home_cleanup.setObjectName("miniGhost")
+        self.btn_home_cleanup.setCursor(Qt.PointingHandCursor)
+        self.btn_home_cleanup.setFixedHeight(26)
+        self.btn_home_cleanup.setToolTip("Подсчитать размер временных файлов и crash-логов (ничего не удаляет)")
+        self.btn_home_cleanup.clicked.connect(self._home_cleanup_clicked)
+        scl_row.addWidget(self.sys_cleanup_lab, 1)
+        scl_row.addWidget(self.btn_home_cleanup, 0, Qt.AlignTop)
+        sv.addLayout(scl_row)
+        sv.addStretch(1)
+        row2.addWidget(sys_card, 0, 1)
+        self._row2_cards = [mem_card, sys_card]
+        cv.addLayout(row2)
+
+        cv.addWidget(self._build_home_vision_card())
+
+        cv.addWidget(self._build_home_knowledge_card())
+
+        cv.addLayout(self._build_home_live_widgets())
 
         # 2х2: диалоги / напоминания / действия / дорожная карта
         # (v0.9.3: перестраивается 2×2 ↔ стопка по свободному месту)
@@ -852,101 +873,3 @@ class _PanelHomeDashboardMixin:
         box.exec()
         if box.clickedButton() is yes:
             self.bus.send({"type": "quick.run", "name": "sleep_pc"})
-
-    def _sensor_tick(self) -> None:
-        """v0.30.2: короткий опрос CPU — пропускаем при скрытом окне для экономии idle CPU."""
-        try:
-            if not self.isVisible() or self.isMinimized():
-                return
-            self._cpu_last = psutil.cpu_percent(interval=None)
-        except Exception:
-            pass
-
-    def _update_sensors(self) -> None:
-        """v0.30.1: сенсоры нагрузки (CPU/RAM/аптайм) обновляются ВСЕГДА,
-        независимо от текущей страницы. Раньше _refresh_home ранним
-        возвратом на PAGE_HOME пропускал обновление на других страницах —
-        датчик показывал 0%/—, хотя система отаботка шла Normal.
-
-        v0.30.2: CPU берём из _cpu_last (обновлённого таймером 500 мс),
-        а не из прямого вызова cpu_percent — окно дельты короткое.
-        """
-        try:
-            cpu = self._cpu_last if hasattr(self, "_cpu_last") else 0.0
-            if cpu <= 0.0:
-                cpu = psutil.cpu_percent(interval=None)
-            mem = psutil.virtual_memory()
-            self.rc_cpu_bar.setValue(int(cpu))
-            self.rc_cpu_lab.setText(f"CPU  {cpu:.0f}%")
-            self.rc_ram_bar.setValue(int(mem.percent))
-            _used_g = mem.used / (2**30)
-            _tot_g = mem.total / (2**30)
-            self.rc_ram_lab.setText(
-                f"RAM  {mem.percent:.0f}% · {_used_g:.1f} из {_tot_g:.1f} ГБ")
-            self.sys_cpu.setText(f"{cpu:.0f}%")
-            self.sys_ram_lab.setText(f"{_used_g:.1f}/{_tot_g:.1f} ГБ")
-            disk_seq = int(getattr(self, "_sensor_disk_seq", 0))
-            self._sensor_disk_seq = (disk_seq + 1) % 5
-            if disk_seq == 0:
-                try:
-                    import shutil as _sh
-                    du = _sh.disk_usage(os.path.abspath(os.sep))
-                    if hasattr(self, "sys_disk_lab"):
-                        free_g = du.free / (1024 ** 3)
-                        tot_g = du.total / (1024 ** 3)
-                        self.sys_disk_lab.setText(f"Диск: свободно {free_g:.0f} из {tot_g:.0f} ГБ")
-                except Exception:
-                    pass
-            try:
-                up = time.time() - psutil.boot_time()
-                self.sys_uptime.setText(f"{up / 3600:.1f} ч")
-            except Exception:
-                pass
-            if self.island is not None and not getattr(self.island, "_user_hidden", False):
-                try:
-                    self.island.model.set_system_hint(f"CPU {cpu:.0f}% · {time.strftime('%H:%M')}")
-                    if getattr(self.island, "_expanded", False) and str(getattr(self.island.model, "active_tab", "")) == "stats":
-                        try:
-                            from noah.island_tools import get_telemetry_sampler
-                            tel = get_telemetry_sampler().sample(include_gpu=True, include_disk=True)
-                            self.island.model.set_telemetry(tel)
-                        except Exception:
-                            pass
-                    self.island.refresh_display()
-                except Exception:
-                    pass
-        except Exception:
-            pass
-
-    def _boot_tick(self, step: str = "") -> None:
-        """v0.30.1: отсчёт стартовой загрузки — каждый ответ ядра на
-        начальный запрос приближает готовность. Потом полоска закрывается.
-        """
-        if self._boot_done or self._boot_pending <= 0:
-            return
-        self._boot_pending -= 1
-        frac = 1.0 - self._boot_pending / 4.0
-        self._dl_emit("progress", p=frac,
-                      note=f"Данные ядра: {'%d/4' % (4 - self._boot_pending)}"
-                           if step else "")
-        if self._boot_pending <= 0:
-            self._boot_done = True
-            self._dl_emit("done", note="Готов — данные Ной подняты.")
-            QTimer.singleShot(800, self._maybe_start_autoprovision)
-
-    def _boot_force_done(self) -> None:
-        """v0.30.1: таймаут стартового бара — ядро не ответило за 15 с."""
-        if self._boot_done:
-            return
-        self._boot_pending = 0
-        self._boot_done = True
-        self._dl_emit("error", note="Ядро не ответило на стартовый запрос — "
-                     "проверяйте, запущена ли служба Ной.")
-
-    def _refresh_home(self) -> None:
-        # сенсоры нагрузки — ВСЕГДА (независимо от страницы, см. #8)
-        self._update_sensors()
-        if not self.isVisible() or self.stack.currentIndex() != self.PAGE_HOME:
-            return
-        self.bus.send({"type": "stats.get"})
-        self.bus.send({"type": "home.action", "action": "snapshot"})

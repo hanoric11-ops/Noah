@@ -1,0 +1,122 @@
+from __future__ import annotations
+
+from noah.core_chat_routing import (
+    BASE_TOOLS,
+    detect_task_profile,
+    select_tools_for_query,
+    task_profile_guidance,
+)
+
+
+def _tools(*names: str) -> list[dict]:
+    all_names = list(names) + sorted(BASE_TOOLS) + [f"unrelated_{i}" for i in range(30)]
+    return [{"function": {"name": name}} for name in all_names]
+
+
+def _selected(query: str, names: tuple[str, ...]) -> set[str]:
+    result = select_tools_for_query(_tools(*names), query)
+    return {item["function"]["name"] for item in result or []}
+
+
+def test_natural_app_requests_select_appgen_profile_and_tools():
+    query = "Собери мне сайт-визитку для мастерской"
+    names = ("appgen_generate", "appgen_iterate", "studio_generate_image", "code_agent")
+    assert detect_task_profile(query) == "appgen"
+    selected = _selected(query, names)
+    assert "appgen_generate" in selected
+    assert "code_agent" not in selected
+
+
+def test_natural_creative_requests_select_studio_profile_and_tools():
+    names = ("studio_generate_image", "studio_style_save", "appgen_generate", "code_agent")
+    query = "Сделай логотип для кофейни в спокойном стиле"
+    assert detect_task_profile(query) == "studio"
+    assert "studio_generate_image" in _selected(query, names)
+    english_query = "Generate an image of a cat"
+    assert detect_task_profile(english_query) == "studio"
+    assert "studio_generate_image" in _selected(english_query, names)
+    illustrator_query = "Illustrate a fox in watercolor"
+    assert detect_task_profile(illustrator_query) == "studio"
+    assert "studio_generate_image" in _selected(illustrator_query, names)
+
+
+def test_natural_coding_requests_select_code_profile_and_tools():
+    query = "Напиши Python-скрипт, который переименует фотографии по дате"
+    names = ("code_agent", "sandbox_python", "appgen_generate", "studio_generate_image")
+    assert detect_task_profile(query) == "code"
+    assert {"code_agent", "sandbox_python"}.issubset(_selected(query, names))
+
+
+def test_english_bug_fixes_select_programming_tools():
+    query = "Fix this bug in my code"
+    names = ("code_agent", "sandbox_python", "appgen_generate", "studio_generate_image")
+    assert detect_task_profile(query) == "code"
+    selected = _selected(query, names)
+    assert {"code_agent", "sandbox_python"}.issubset(selected)
+    assert "appgen_generate" not in selected
+
+
+def test_studio_design_request_does_not_enable_appgen_tools():
+    query = "Сделай дизайн логотипа для кофейни"
+    names = ("studio_generate_image", "appgen_generate", "code_agent")
+    assert detect_task_profile(query) == "studio"
+    selected = _selected(query, names)
+    assert "studio_generate_image" in selected
+    assert "appgen_generate" not in selected
+
+
+def test_questions_about_apps_do_not_become_creation_tasks():
+    assert detect_task_profile("Объясни, как устроены сайты-визитки") == "chat"
+    assert detect_task_profile("Что такое логотип и зачем он нужен?") == "chat"
+    appgen_question = "What is Appgen?"
+    assert detect_task_profile(appgen_question) == "chat"
+    assert "appgen_generate" not in _selected(
+        appgen_question, ("appgen_generate", "appgen_status", "code_agent")
+    )
+
+
+def test_appgen_operations_still_route_to_appgen_tools():
+    rollback = "Roll back the Appgen project"
+    assert detect_task_profile(rollback) == "appgen"
+    assert "appgen_rollback" in _selected(
+        rollback, ("appgen_rollback", "appgen_style", "code_agent")
+    )
+    styling = "Поменяй стиль Appgen проекта"
+    assert detect_task_profile(styling) == "appgen"
+    assert "appgen_style" in _selected(
+        styling, ("appgen_rollback", "appgen_style", "code_agent")
+    )
+
+
+def test_task_guidance_preserves_chat_first_and_confirmation_contracts():
+    appgen = task_profile_guidance("appgen", "ru")
+    assert "не отправляй пользователя в отдельный раздел" in appgen
+    assert "дождись подтверждения" in appgen
+    assert task_profile_guidance("chat", "ru") == ""
+    assert "Wait for the system confirmation" in task_profile_guidance("appgen", "en")
+    studio = task_profile_guidance("studio", "ru")
+    assert "промпт и ключевые параметры" in studio
+    code = task_profile_guidance("code", "ru")
+    assert "только план/проверку" in code
+    assert "target workspace" in task_profile_guidance("code", "en")
+
+
+def test_task_profiles_route_app_studio_and_code_requests():
+    assert detect_task_profile("Сделай сайт-портфолио") == "appgen"
+    assert detect_task_profile("Build me a mobile app for tracking habits") == "appgen"
+    assert detect_task_profile("Create an application to track expenses") == "appgen"
+    assert detect_task_profile("Design a website for my bakery") == "appgen"
+    english_app = "Build me a mobile app for tracking habits"
+    assert detect_task_profile(english_app) == "appgen"
+    assert "appgen_generate" in _selected(
+        english_app, ("appgen_generate", "code_agent", "studio_generate_image")
+    )
+    assert "code_agent" not in _selected(
+        english_app, ("appgen_generate", "code_agent", "studio_generate_image")
+    )
+    assert detect_task_profile("Generate an image of a cat") == "studio"
+    assert detect_task_profile("Draw a logo for my bakery") == "studio"
+    assert detect_task_profile("Design a logo for my bakery") == "studio"
+    assert detect_task_profile("Нарисуй картинку кота") == "studio"
+    assert detect_task_profile("Проверь этот Python код") == "code"
+    assert detect_task_profile("Fix this bug in my code") == "code"

@@ -144,6 +144,14 @@ class _PanelBusRuntimeMixin:
         _prof["ask_on_start"] = self.cb_ask_profile.isChecked()
         _prof["wizard_on_start"] = self.cb_wizard.isChecked()
         cfg["brains"]["local"]["provider"] = self.cmb_local_provider.currentText().strip() or "ollama"
+        _exo_cfg = cfg.setdefault("brains", {}).setdefault("exo", {})
+        _exo_cfg["enabled"] = self.cb_exo_enabled.isChecked()
+        _exo_cfg["nodes"] = [
+            node.strip().rstrip("/")
+            for node in self.ed_exo_nodes.text().split(",")
+            if node.strip()
+        ]
+        _exo_cfg["api_key"] = self.ed_exo_api_key.text().strip()
         cfg["brains"]["local"]["flavor"] = self.cmb_local_flavor.currentText().strip() or "auto"
         try:
             cfg["brains"]["vram_cap_gb"] = max(2.0, min(64.0, float(self.ed_vram_cap.text().replace(",", "."))))

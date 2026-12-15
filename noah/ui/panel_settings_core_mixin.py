@@ -11,8 +11,7 @@ from noah import supervisor as supervisor_mod
 class _PanelSettingsCoreMixin:
     """Construct the profile, model, routing, privacy, and integration sections."""
 
-    def _build_settings_core_sections(self, w, iv):
-        _spec_boxes: list = []
+    def _build_settings_identity_profiles(self, iv):
         gb_me = QGroupBox("Знакомство")
         self._reg_i18n(gb_me, "settings.gb.me", "title")
         flm = QFormLayout(gb_me)
@@ -61,6 +60,7 @@ class _PanelSettingsCoreMixin:
         iv.addWidget(gb_prof)
         self._settings_extra.append(gb_prof)
 
+    def _build_settings_local_brain(self, iv):
         gb_local = QGroupBox("Локальный мозг (Ollama / llama.cpp PrismML) — основной")
         self._reg_i18n(gb_local, "settings.gb.local", "title")
         fl = QFormLayout(gb_local)
@@ -271,6 +271,7 @@ class _PanelSettingsCoreMixin:
         fl.addRow(fast_hint)
         iv.addWidget(gb_local)
 
+    def _build_settings_cloud_brain(self, iv):
         gb_cloud = QGroupBox("Облачный мозг (ускорение, бесплатный тариф)")
         self._reg_i18n(gb_cloud, "settings.gb.cloud", "title")
         flc = QFormLayout(gb_cloud)
@@ -324,6 +325,7 @@ class _PanelSettingsCoreMixin:
         flc.addRow(key_help_row)
         iv.addWidget(gb_cloud)
 
+    def _build_settings_specialists(self, iv, spec_boxes):
         # мозги-специалисты (Фаза 4.6 «Три мозга») — поиск и саморазвитие
         spec_cfg = self.cfg["brains"].get("specialists", {})
         self._spec_widgets: dict[str, dict] = {}
@@ -381,6 +383,7 @@ class _PanelSettingsCoreMixin:
                                         "key": ed_key, "model": ed_model,
                                         "base_url": ed_base}
 
+    def _build_settings_routing(self, iv):
         gb_route = QGroupBox("Маршрутизация, поведение и безопасность")
         self._reg_i18n(gb_route, "settings.gb.route", "title")
         flr = QFormLayout(gb_route)
@@ -453,6 +456,7 @@ class _PanelSettingsCoreMixin:
         self._reg_form_row(flr, "Сетевой щит:", _guard_simple_row, "settings.lbl.net_shield")
         iv.addWidget(gb_route)
 
+    def _build_settings_selfdev_usage(self, iv):
         # Саморазвитие: приоритет фонового анализа при работе ПК + ночной режим
         _mcfg = self.cfg.get("mind", {})
         gb_selfdev = QGroupBox("Саморазвитие (приоритет фона при работе ПК + ночной режим)")
@@ -594,6 +598,52 @@ class _PanelSettingsCoreMixin:
         self.cb_usage_monitor_apps.toggled.connect(_refresh_usage_status)
         _refresh_usage_status()
         iv.addWidget(gb_usage)
+        return gb_selfdev, gb_usage
+
+    def _build_settings_exo_cluster(self, iv) -> None:
+        """Настройки явно включаемого узла Exo; сетевой опрос только по кнопке."""
+        exo_cfg = ((self.cfg.get("brains") or {}).get("exo") or {})
+        group = QGroupBox("Локальный кластер Exo (экспериментально)")
+        self._reg_i18n(group, "settings.gb.exo", "title")
+        form = QFormLayout(group)
+        self.cb_exo_enabled = QCheckBox("Разрешить отправку запросов на настроенные узлы")
+        self.cb_exo_enabled.setChecked(bool(exo_cfg.get("enabled", False)))
+        form.addRow(self.cb_exo_enabled)
+
+        self.ed_exo_nodes = QLineEdit(", ".join(str(x) for x in (exo_cfg.get("nodes") or [])))
+        self.ed_exo_nodes.setPlaceholderText("HTTPS URL с IP-адресами узлов, через запятую; DNS-имена пока не поддерживаются")
+        form.addRow("HTTPS-узлы:", self.ed_exo_nodes)
+
+        self.ed_exo_api_key = QLineEdit(str(exo_cfg.get("api_key") or ""))
+        self.ed_exo_api_key.setEchoMode(QLineEdit.Password)
+        self.ed_exo_api_key.setPlaceholderText("Bearer-токен удалённого узла; не передавать по HTTP")
+        form.addRow("Токен узла:", self.ed_exo_api_key)
+
+        self.btn_exo_status = QPushButton("Проверить подключение")
+        self.btn_exo_status.clicked.connect(
+            lambda: self.bus.send({"type": "quick.run", "name": "exo_status"})
+        )
+        form.addRow(self.btn_exo_status)
+        hint = QLabel(
+            "По умолчанию выключено. Проверка узлов выполняется только по кнопке. "
+            "Удалённые узлы требуют HTTPS и Bearer-токен; запрос отправляется только "
+            "после подтверждения. Не добавляйте узел, которому не доверяете."
+        )
+        hint.setObjectName("pageSub")
+        hint.setWordWrap(True)
+        form.addRow(hint)
+        iv.addWidget(group)
+        self._settings_extra.append(group)
+
+    def _build_settings_core_sections(self, w, iv):
+        _spec_boxes: list = []
+        self._build_settings_identity_profiles(iv)
+        self._build_settings_local_brain(iv)
+        self._build_settings_exo_cluster(iv)
+        self._build_settings_cloud_brain(iv)
+        self._build_settings_specialists(iv, _spec_boxes)
+        self._build_settings_routing(iv)
+        gb_selfdev, gb_usage = self._build_settings_selfdev_usage(iv)
 
         # Интеграции: Почта IMAP/SMTP (Яндекс, Mail.ru, Gmail, несколько ящиков) и VirusTotal API
         _ecfg = self.cfg.get("email", {})
