@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import functools
 import json
 import math
 import re
@@ -20,6 +21,7 @@ import time
 from collections import Counter
 from typing import Callable
 
+from noah.mind.lexicon import _STOP, extract_knowledge_triplets
 from noah.mind.memory import KnowledgeStore, _words, guess_topic
 
 # Компактный двуязычный словарь смысловых групп для семантического поиска
@@ -44,40 +46,14 @@ for _grp in _CONCEPT_GROUPS:
         _st = _w[:4] if len(_w) >= 5 else _w
         _SYNONYM_MAP.setdefault(_st, set()).update(_stems)
 
-_STOP = {
-    "что", "как", "где", "кто", "это", "или", "для", "при", "про", "без",
-    "над", "под", "меня", "мне", "мой", "моя", "моё", "мои", "ваш", "его",
-    "просто", "привет", "пока", "да", "нет", "очень", "тут", "там", "если",
-    "the", "and", "for", "with", "that", "this", "what", "how",
-}
-
-# Паттерны извлечения фактов и связей (src, relation, dst)
-_TRIPLET_PATTERNS: tuple[tuple[re.Pattern[str], str, str], ...] = (
-    (re.compile(r"(?:меня\s+зовут|моё\s+имя|мое\s+имя)\s+([А-ЯЁA-Z][а-яёa-zA-Z0-9_-]{1,30})", re.IGNORECASE),
-     "Пользователь", "зовут"),
-    (re.compile(r"(?:я\s+живу\s+в|мой\s+город(?:\s*[—:-])?)\s+([А-ЯЁA-Z][а-яёa-zA-Z0-9\s-]{2,35})", re.IGNORECASE),
-     "Пользователь", "живёт_в"),
-    (re.compile(r"(?:я\s+ищу\s+работу|ищу\s+позицию|целевая\s+роль|хочу\s+работать)\s+(?:как\s+|на\s+позицию\s+)?([а-яёa-zA-Z0-9+#./\s-]{2,60})", re.IGNORECASE),
-     "Пользователь", "ищет_работу"),
-    (re.compile(r"(?:я\s+работаю|моя\s+профессия|я\s+по\s+специальности)\s+([а-яёa-zA-Z0-9+#./\s-]{2,50})", re.IGNORECASE),
-     "Пользователь", "работает"),
-    (re.compile(r"(?:я\s+люблю|мне\s+нравится|я\s+предпочитаю)\s+([а-яёa-zA-Z0-9\s,.-]{2,60})", re.IGNORECASE),
-     "Пользователь", "предпочитает"),
-    (re.compile(r"(?:моя\s+привычка|у\s+меня\s+(?:есть\s+)?привычка|я\s+привык(?:ла)?|я\s+обычно|я\s+всегда|по\s+утрам\s+я|по\s+вечерам\s+я|каждый\s+день\s+я)\s*(?:—|-|:|это)?\s*([а-яёa-zA-Z0-9\s,.:-]{3,75})", re.IGNORECASE),
-     "Пользователь", "привычка"),
-    (re.compile(r"(?:я\s+знаю|я\s+использую|владею|изучаю)\s+([а-яёa-zA-Z0-9+#.,/\s-]{2,60})", re.IGNORECASE),
-     "Пользователь", "использует"),
-)
-
-_ENTITY_LINK_RE = re.compile(
-    r"([А-ЯЁA-Z][а-яёa-zA-Z0-9_.-]{1,40})\s+"
-    r"(использует|работает\s+на|содержит|управляет|связан\s+с|зависит\s+от|включает|uses|runs\s+on|depends\s+on)\s+"
-    r"([А-ЯЁA-Zа-яёa-z0-9_.-]{2,45})",
-    re.IGNORECASE,
-)
+# The note side of retrieve() is query-independent but used to be recomputed
+# for every note on every dialogue turn (measured: 92 ms/call at 500 notes,
+# ~70% of it in roots+trigram rebuilds). Cache the pure per-text work; the
+# public wrappers below hand out fresh containers so callers may mutate them.
 
 
-def _roots(text: str) -> list[str]:
+@functools.lru_cache(maxsize=8192)
+def _roots_cached(text: str) -> tuple[str, ...]:
     out: list[str] = []
     for w in _words(text):
         if w in _STOP:
@@ -85,13 +61,22 @@ def _roots(text: str) -> list[str]:
         r = w[:4] if len(w) >= 5 else w
         if r not in out:
             out.append(r)
-    return out
+    return tuple(out)
 
 
-def _char_trigrams(text: str) -> dict[str, float]:
+def _roots(text: str) -> list[str]:
+    """Корни слов для поиска (чистая функция, результат кэшируется по тексту).
+
+    Каждый вызов возвращает новый список — вызывающий код может мутировать.
+    """
+    return list(_roots_cached(str(text or "")))
+
+
+@functools.lru_cache(maxsize=4096)
+def _char_trigrams_cached(text: str) -> tuple[tuple[str, float], ...]:
     norm = re.sub(r"\s+", " ", str(text or "").lower()).strip()
     if len(norm) < 3:
-        return {norm: 1.0} if norm else {}
+        return ((norm, 1.0),) if norm else ()
     counts: Counter[str] = Counter()
     padded = f" {norm} "
     for i in range(len(padded) - 2):
@@ -99,7 +84,26 @@ def _char_trigrams(text: str) -> dict[str, float]:
         if g.strip():
             counts[g] += 1
     total = math.sqrt(sum(v * v for v in counts.values())) or 1.0
-    return {k: round(v / total, 4) for k, v in counts.most_common(64)}
+    return tuple((k, round(v / total, 4)) for k, v in counts.most_common(64))
+
+
+def _char_trigrams(text: str) -> dict[str, float]:
+    """Нормированные char 3-граммы (чистая функция, кэш по тексту).
+
+    Каждый вызов возвращает новый dict — мутировать результат безопасно.
+    """
+    return dict(_char_trigrams_cached(str(text or "")))
+
+
+@functools.lru_cache(maxsize=2048)
+def _loads_cached(raw: str):
+    """json.loads с кэшем по сырому тексту для чанков retrieve().
+
+    Исключения не кэшируются (lru_cache перезапускает функцию), поэтому
+    поведение при битом JSON не меняется. Результат делится между вызовами
+    и используется в retrieve() только для чтения.
+    """
+    return json.loads(raw)
 
 
 def _cosine_dict(a: dict[str, float], b: dict[str, float]) -> float:
@@ -318,39 +322,6 @@ def _extract_document_blocks(file_path: str) -> list[tuple[str, str]]:
         except Exception:
             pass
     return []
-
-
-def extract_knowledge_triplets(text: str) -> list[tuple[str, str, str]]:
-    """Извлечь семантические триплеты (src, relation, dst) из текста."""
-    triplets: list[tuple[str, str, str]] = []
-    seen: set[tuple[str, str, str]] = set()
-    clean = str(text or "").strip()
-    if not clean:
-        return triplets
-
-    for sent in re.split(r"[.!?\n;]+", clean):
-        s = sent.strip()
-        if len(s) < 4:
-            continue
-        for pat, src, rel in _TRIPLET_PATTERNS:
-            m = pat.search(s)
-            if m:
-                dst = m.group(1).strip(" .,:;\"'«»")[:60]
-                if dst and dst.lower() not in _STOP:
-                    key = (src, rel, dst)
-                    if key not in seen:
-                        seen.add(key)
-                        triplets.append(key)
-        for m in _ENTITY_LINK_RE.finditer(s):
-            src = m.group(1).strip(" .,:;\"'«»")[:50]
-            rel = re.sub(r"\s+", "_", m.group(2).strip().lower())[:40]
-            dst = m.group(3).strip(" .,:;\"'«»")[:50]
-            if src and dst and src.lower() != dst.lower():
-                key = (src, rel, dst)
-                if key not in seen:
-                    seen.add(key)
-                    triplets.append(key)
-    return triplets
 
 
 class SemanticLayer:
@@ -614,15 +585,15 @@ class SemanticLayer:
             ).fetchall()
         for nid, ctext, rj, tj, ej, sec in c_rows:
             try:
-                c_roots = json.loads(rj or "[]")
+                c_roots = _loads_cached(rj or "[]")
             except Exception:
                 c_roots = []
             try:
-                c_tri = json.loads(tj or "{}")
+                c_tri = _loads_cached(tj or "{}")
             except Exception:
                 c_tri = {}
             try:
-                c_emb = json.loads(ej or "[]")
+                c_emb = _loads_cached(ej or "[]")
             except Exception:
                 c_emb = []
             nid_int = int(nid or 0)

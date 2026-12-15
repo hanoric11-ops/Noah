@@ -5,6 +5,7 @@ from pathlib import Path
 
 import noah.config as cfgmod
 import noah.modelstore as ms
+import noah.ext_links as extl
 import noah.supervisor as sup
 from noah.actions import REGISTRY
 from noah.actions.avatar import avatar_list
@@ -28,7 +29,7 @@ def _isolate_cfg(tmp_path, monkeypatch):
 
 
 def test_external_model_and_3d_links_whitelisted():
-    ext = sup.get_project_external_links()
+    ext = extl.get_project_external_links()
     assert ext["total"] >= 25
     assert ext["huggingface"] and ext["github"] and ext["models_3d"]
     assert ext["blocked"] == []

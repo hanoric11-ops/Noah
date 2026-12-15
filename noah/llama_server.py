@@ -1122,3 +1122,8 @@ def reconfigure_for_config() -> dict:
 
     threading.Thread(target=_restart, daemon=True, name="noah-llama-reconf").start()
     return {"restarted": True, "port": port, "n_gpu_layers": want_params[4]}
+
+# Регистрация операций для noah.brains.llamacpp (разрыв цикла llamacpp <-> llama_server).
+from noah import llama_ops as _llama_ops  # noqa: E402
+
+_llama_ops.OPS = {"is_up": is_up, "ensure_for_config": ensure_for_config}

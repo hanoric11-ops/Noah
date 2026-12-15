@@ -99,425 +99,35 @@ STATE_LABELS = {
 RISK_LABELS = {"safe": "безопасно", "confirm": "с подтверждением",
                "динамический": "зависит от ситуации"}
 
-# ============================================================ цветовые токены
-# Spatial Obsidian & Cyan-Indigo 2026 — чистый воздух, стеклянные поверхности,
-# ледяной циан и глубокий индиго вместо устаревшей фиолетовой темы.
-BG0 = "#070b12"        # --bg-0   космический обсидиан (шапка, док, борта)
-BG1 = "#0b111d"        # --bg-1   глубокий фон окна
-BG2 = "#111927"        # --bg-2   поля ввода, попапы, меню
-BG3 = "#172235"        # --bg-3   поверхности карточек, пилюли, ховеры
-ACCENT = "#06b6d4"     # --accent (электрик-циан — основной акцент)
-ACCENT_LIGHT = "#38bdf8"  # ледяной циан для акцентов и ховеров
-ACCENT_2 = "#4f46e5"   # глубокий индиго для градиентов
-ACCENT_TEXT = "#a5f3fc"
-# Дополнительные акценты для статусов и интерактивности
-OK_GREEN = "#34d399"       # успешно / вкл
-WARN_AMBER = "#fbbf24"     # ожидание / предупреждение
-ERR_RED = "#f87171"        # ошибка / выкл
-TEXT0 = "#f1f5f9"
-TEXT1 = "#cbd5e1"
-TEXT2 = "#64748b"
-BORDER = "rgba(56, 189, 248, 0.14)"
-BORDER_STRONG = "rgba(34, 211, 238, 0.42)"
+from noah.ui.theme import (
+    ACCENT,
+    ACCENT_2,
+    ACCENT_LIGHT,
+    ACCENT_TEXT,
+    BG0,
+    BG1,
+    BG2,
+    BG3,
+    BORDER,
+    BORDER_STRONG,
+    ERR_RED,
+    OK_GREEN,
+    QSS,
+    TEXT0,
+    TEXT1,
+    TEXT2,
+    WARN_AMBER,
+    _QSS_TEMPLATE,
+    make_qss,
+)
 
-# Шаблон темы 2026: токены @...@ заменяются на значения выше.
-_QSS_TEMPLATE = """
-* { outline: none; }
-QWidget { color: @TEXT0@; font-size: 14px; background: transparent;
-         font-family: 'Segoe UI Variable', 'Segoe UI', 'Inter', 'Noto Sans', 'DejaVu Sans', sans-serif; }
-QMainWindow { background: @BG1@; }
-QLabel { background: transparent; }
-
-/* ---------- шапка окна (52px glass command bar) ---------- */
-QFrame#titlebar { background: rgba(7, 11, 18, 0.94); border: none; border-bottom: 1px solid @BORDER@; }
-QLabel#brand { font-size: 15px; font-weight: 800; letter-spacing: 3px; color: @ACCENT_TEXT@; }
-QLabel#brandSub { color: @TEXT2@; font-size: 12px; font-weight: 500; }
-QLineEdit#search { background: rgba(17, 25, 39, 0.90); border: 1px solid @BORDER@; border-radius: 14px;
-                   padding: 7px 16px; color: @TEXT0@; font-size: 13px; }
-QLineEdit#search:focus { border: 1px solid @ACCENT@; background: #142033; }
-QPushButton#guardBadge { background: rgba(52, 211, 153, 0.10);
-                         border: 1px solid rgba(52, 211, 153, 0.28);
-                         border-radius: 12px; padding: 5px 12px;
-                         color: #6ee7b7; font-size: 11px; font-weight: 700; }
-QPushButton#guardBadge:hover { background: rgba(52, 211, 153, 0.20);
-                               border: 1px solid rgba(52, 211, 153, 0.52); color: #ffffff; }
-QPushButton#guardBadgeWarn { background: rgba(251, 191, 36, 0.14);
-                             border: 1px solid rgba(251, 191, 36, 0.36);
-                             border-radius: 12px; padding: 5px 12px;
-                             color: #fde68a; font-size: 11px; font-weight: 700; }
-QPushButton#guardBadgeWarn:hover { background: rgba(251, 191, 36, 0.26); color: #ffffff; }
-QPushButton#wbtn { background: transparent; border: none; border-radius: 10px;
-                   padding: 5px 12px; color: @TEXT1@; font-size: 13px; font-weight: 600; }
-QPushButton#wbtn:hover { background: rgba(56, 189, 248, 0.12); color: #ffffff; }
-QPushButton#wbtnClose { background: transparent; border: none; border-radius: 10px;
-                        padding: 5px 10px; color: @TEXT1@; font-size: 13px; font-weight: 600; }
-QPushButton#wbtnClose:hover { background: #e81123; color: #ffffff; }
-QPushButton#viewer_open_btn, QPushButton#help_mode_btn {
-    background: rgba(23, 34, 53, 0.85); border: 1px solid @BORDER@;
-    border-radius: 10px; padding: 3px 6px; color: @TEXT1@;
-    font-size: 13px; font-weight: 700;
-}
-QPushButton#viewer_open_btn:hover, QPushButton#help_mode_btn:hover {
-    background: rgba(56, 189, 248, 0.16); border: 1px solid @BORDER_STRONG@; color: #ffffff;
-}
-QPushButton#help_mode_btn:checked {
-    background: rgba(6, 182, 212, 0.28); border: 1px solid @ACCENT_LIGHT@; color: #ffffff;
-}
-QListWidget#searchPop { background: @BG2@; border: 1px solid @BORDER_STRONG@;
-                        border-radius: 12px; color: @TEXT0@; }
-
-/* ---------- левый navigation rail ---------- */
-QFrame#sidebar { background: rgba(9, 14, 24, 0.92); border: none; border-right: 1px solid @BORDER@; }
-QLabel#navGroup { color: @TEXT2@; font-size: 10px; font-weight: 700;
-                  letter-spacing: 0.6px; padding: 12px 8px 4px 12px; }
-QPushButton#nav { background: transparent; color: @TEXT1@; text-align: left;
-                  padding: 10px 14px; border-radius: 12px; border: 1px solid transparent;
-                  font-weight: 600; font-size: 14px; }
-QPushButton#nav:hover { background: rgba(56, 189, 248, 0.09); color: #ffffff;
-                        border: 1px solid @BORDER@; }
-QPushButton#nav:checked { background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                          stop:0 rgba(6, 182, 212, 0.22), stop:1 rgba(79, 70, 229, 0.14));
-                          border: 1px solid @BORDER_STRONG@;
-                          border-left: 3px solid @ACCENT_LIGHT@; color: #ffffff; }
-QPushButton#nav:checked:disabled { color: @TEXT0@; }
-QLabel#miniState { color: @TEXT2@; font-size: 11px; }
-
-/* ---------- нижний стеклянный Command Dock ---------- */
-QFrame#commandDock { background: rgba(8, 12, 22, 0.94); border: none;
-                     border-top: 1px solid rgba(56, 189, 248, 0.22); }
-QPushButton#dockBtn { background: rgba(23, 34, 53, 0.85); color: @TEXT1@;
-                      border: 1px solid @BORDER@; border-radius: 11px;
-                      padding: 6px 12px; font-size: 12px; font-weight: 600; }
-QPushButton#dockBtn:hover { background: rgba(6, 182, 212, 0.18);
-                          border: 1px solid @BORDER_STRONG@; color: #ffffff; }
-QPushButton#dockBtn:checked { background: rgba(6, 182, 212, 0.24);
-                            border: 1px solid @ACCENT_LIGHT@; color: #ffffff; }
-QLabel#dockPill { background: rgba(23, 34, 53, 0.72); border: 1px solid @BORDER@;
-                  border-radius: 10px; padding: 4px 10px; color: @TEXT1@;
-                  font-size: 11px; font-weight: 600; }
-
-/* ---------- акцентные чипы и быстрые кнопки ---------- */
-QLabel#iconChip { background: rgba(6, 182, 212, 0.14); border: 1px solid @BORDER@;
-                  border-radius: 12px; color: @ACCENT_TEXT@; font-size: 16px; }
-QPushButton#chipBtn { background: rgba(17, 25, 39, 0.92); color: @TEXT1@; border: 1px solid @BORDER@;
-                      border-radius: 12px; padding: 6px 6px; font-size: 11px;
-                      font-weight: 600; text-align: left; }
-QPushButton#chipBtn:hover { background: rgba(6, 182, 212, 0.16);
-                          border: 1px solid @BORDER_STRONG@; color: #ffffff; }
-QPushButton#chipBtn:checked { background: rgba(6, 182, 212, 0.24);
-                            border: 1px solid @ACCENT_LIGHT@; color: #ffffff; }
-QLabel#glowDot { color: #34d399; font-size: 12px; background: transparent; }
-
-/* ---------- кнопки ---------- */
-QPushButton { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-              stop:0 @ACCENT@, stop:1 @ACCENT_2@); color: #ffffff; border: none;
-              border-radius: 11px; padding: 9px 18px; font-weight: 600; }
-QPushButton:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                    stop:0 @ACCENT_LIGHT@, stop:1 @ACCENT@); }
-QPushButton:pressed { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                    stop:1 @ACCENT_2@, stop:0 @ACCENT@); }
-QPushButton:disabled { background: #141c2c; color: @TEXT2@; }
-QPushButton#ghost { background: rgba(23, 34, 53, 0.85); border: 1px solid @BORDER@; color: @TEXT1@;
-                    border-radius: 11px; }
-QPushButton#ghost:hover { border: 1px solid @BORDER_STRONG@; color: #ffffff;
-                          background: rgba(6, 182, 212, 0.12); }
-QPushButton#ghost:pressed { background: rgba(6, 182, 212, 0.22); }
-QPushButton#ghost:checked { border: 1px solid @ACCENT_LIGHT@; color: #ffffff;
-                            background: rgba(6, 182, 212, 0.22); }
-QPushButton#miniGhost { background: rgba(23, 34, 53, 0.85); border: 1px solid @BORDER@; color: @TEXT1@;
-                        border-radius: 9px; padding: 4px 11px; font-size: 12px;
-                        font-weight: 600; }
-QPushButton#miniGhost:hover { border: 1px solid @BORDER_STRONG@; color: #ffffff;
-                              background: rgba(6, 182, 212, 0.14); }
-QPushButton#miniGhost:checked { border: 1px solid @ACCENT_LIGHT@; color: #ffffff;
-                                background: rgba(6, 182, 212, 0.24); }
-QPushButton#danger { background: rgba(239, 68, 68, 0.12);
-                     border: 1px solid rgba(239, 68, 68, 0.30); color: #fca5a5;
-                     border-radius: 11px; }
-QPushButton#danger:hover { background: rgba(239, 68, 68, 0.22); color: #ffffff; }
-
-/* ---------- Bento карточки ---------- */
-QFrame#card { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-              stop:0 rgba(21, 31, 49, 0.90), stop:1 rgba(13, 20, 33, 0.94));
-              border: 1px solid @BORDER@; border-radius: 16px; }
-QFrame#card:hover { border: 1px solid @BORDER_STRONG@;
-                    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 rgba(26, 39, 61, 0.96), stop:1 rgba(16, 25, 42, 0.96)); }
-QFrame#heroCard { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                  stop:0 rgba(6, 182, 212, 0.22), stop:0.52 rgba(21, 31, 52, 0.94),
-                  stop:1 rgba(79, 70, 229, 0.26));
-                  border: 1px solid rgba(56, 189, 248, 0.38); border-radius: 18px; }
-QFrame#cardActive { background: rgba(6, 182, 212, 0.14); border: 2px solid @ACCENT@;
-                    border-radius: 16px; }
-QSlider::groove:horizontal { height: 6px; border-radius: 3px; background: @BG3@; }
-QSlider::sub-page:horizontal { border-radius: 3px; background: @ACCENT@; }
-QSlider::handle:horizontal { width: 16px; height: 16px; margin: -5px 0; border-radius: 8px;
-                             background: #ffffff; border: 2px solid @ACCENT@; }
-QLabel#heroTitle { font-size: 25px; font-weight: 800; color: #ffffff; }
-QLabel#heroSub { color: @TEXT1@; font-size: 13px; }
-QLabel#page { font-size: 24px; font-weight: 800; color: #ffffff; }
-QLabel#pageSub { color: @TEXT2@; font-size: 13px; }
-QLabel#statValue { font-size: 25px; font-weight: 800; color: #ffffff; }
-QLabel#statLabel { color: @TEXT2@; font-size: 12px; }
-QLabel#groupTitle { color: #7dd3fc; font-size: 11px; font-weight: 700;
-                    letter-spacing: 1.6px; }
-QLabel#chip { background: rgba(6, 182, 212, 0.14); border: 1px solid @BORDER@;
-              border-radius: 10px; padding: 5px 12px; color: @ACCENT_TEXT@;
-              font-size: 12px; font-weight: 600; }
-QFrame#prefCell { background: rgba(6, 182, 212, 0.07); border: 1px solid @BORDER@;
-                  border-radius: 11px; }
-QFrame#prefCell:hover { border: 1px solid @BORDER_STRONG@; }
-QLabel#miniLog { color: @TEXT2@; font-family: 'Cascadia Code', 'Consolas', monospace;
-                 font-size: 11px; }
-QLabel#sysLine { color: @TEXT1@; font-size: 13px; }
-QLabel#dot { color: #34d399; font-size: 12px; }
-
-/* ---------- прогресс-бары ---------- */
-QProgressBar { background: rgba(56, 189, 248, 0.12); border: none;
-               border-radius: 6px; min-height: 10px; max-height: 10px; }
-QProgressBar::chunk { border-radius: 6px;
-                      background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                      stop:0 @ACCENT@, stop:1 @ACCENT_2@); }
-
-/* ---------- поля ввода и списки ---------- */
-QTextBrowser, QPlainTextEdit {
-    background: @BG2@; border: 1px solid @BORDER@; border-radius: 12px;
-    padding: 10px 14px; color: @TEXT0@; selection-background-color: rgba(6, 182, 212, 0.36);
-}
-QLineEdit, QComboBox {
-    background: @BG2@; border: 1px solid @BORDER@; border-radius: 11px;
-    padding: 5px 12px; color: @TEXT0@; selection-background-color: rgba(6, 182, 212, 0.36);
-}
-QComboBox {
-    padding: 6px 30px 6px 12px; min-height: 20px;
-}
-QComboBox::drop-down {
-    subcontrol-origin: padding; subcontrol-position: top right; width: 26px;
-    border-left: 1px solid @BORDER@; border-top-right-radius: 11px;
-    border-bottom-right-radius: 11px; background: rgba(6, 182, 212, 0.10);
-}
-QComboBox::down-arrow { width: 12px; height: 12px; @CHEVRON_ARROW@ }
-QComboBox QLineEdit {
-    border: none; background: transparent; padding: 0px; border-radius: 0px;
-}
-
-QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QTextBrowser:focus {
-    border: 1px solid @ACCENT@; background: #142033; }
-QComboBox QAbstractItemView { background: @BG2@; color: @TEXT0@; border: 1px solid @BORDER_STRONG@;
-    border-radius: 11px; selection-background-color: rgba(6, 182, 212, 0.32);
-    padding: 6px 6px; outline: none; }
-QComboBox QAbstractItemView::item { padding: 7px 12px; min-height: 24px; border-radius: 7px; }
-QListWidget { background: transparent; border: none; color: @TEXT1@; }
-QListWidget::item { padding: 9px 12px; border-radius: 10px; margin: 1px 2px; }
-
-QListWidget::item:hover { background: rgba(56, 189, 248, 0.10); color: @TEXT0@; }
-QListWidget::item:selected { background: rgba(6, 182, 212, 0.22); color: #ffffff; }
-QListWidget::indicator { width: 16px; height: 16px; border-radius: 5px;
-                         border: 1px solid rgba(56, 189, 248, 0.45); background: @BG2@; }
-QListWidget::indicator:hover { border: 1px solid @ACCENT@; }
-QListWidget::indicator:checked { background: @ACCENT@; border-color: @ACCENT@;
-                                 @CHECK_IMG@ }
-QTreeView { background: @BG2@; alternate-background-color: rgba(255, 255, 255, 0.03);
-            border: 1px solid @BORDER@; border-radius: 12px; color: @TEXT0@; }
-QTreeView::item { padding: 4px 6px; }
-QTreeView::item:hover { background: rgba(56, 189, 248, 0.12); color: @TEXT0@; }
-QTreeView::item:selected { background: rgba(6, 182, 212, 0.24); color: #ffffff; }
-QHeaderView::section { background: @BG3@; color: @TEXT1@; border: none;
-                       border-right: 1px solid @BORDER@; padding: 5px 8px; }
-
-/* ---------- настройки ---------- */
-QGroupBox { background: rgba(17, 25, 39, 0.80); border: 1px solid @BORDER@;
-            border-radius: 16px; margin-top: 16px; padding: 14px 10px 10px 10px; }
-QGroupBox::title { color: @TEXT1@; subcontrol-origin: margin; left: 16px; padding: 0 6px;
-                   font-weight: 600; }
-QCheckBox { color: @TEXT1@; spacing: 8px; }
-QCheckBox::indicator { width: 16px; height: 16px; border-radius: 5px;
-                       border: 1px solid rgba(56, 189, 248, 0.45); background: @BG2@; }
-
-QCheckBox::indicator:hover { border: 1px solid @ACCENT@; }
-QCheckBox::indicator:checked { background: @ACCENT@; border-color: @ACCENT@;
-                                @CHECK_IMG@ }
-
-/* ---------- служебные ---------- */
-QMenu { background: @BG2@; border: 1px solid @BORDER_STRONG@; border-radius: 12px;
-        color: @TEXT0@; padding: 6px; }
-QMenu::item { padding: 8px 24px; border-radius: 8px; }
-QMenu::item:hover { background: rgba(56, 189, 248, 0.12); }
-QMenu::item:selected { background: rgba(6, 182, 212, 0.32); }
-QMessageBox { background: @BG2@; }
-QMessageBox QLabel { color: @TEXT0@; }
-QToolTip { background: @BG2@; color: @TEXT0@; border: 1px solid @BORDER_STRONG@;
-           padding: 8px 12px; border-radius: 9px; font-size: 12px; }
-QScrollArea { background: transparent; border: none; }
-QScrollArea > QWidget > QWidget { background: transparent; }
-QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
-QScrollBar::handle:vertical { background: rgba(56, 189, 248, 0.24);
-                              border-radius: 5px; min-height: 40px;
-                              border: 2px solid transparent; }
-QScrollBar::handle:vertical:hover { background: rgba(56, 189, 248, 0.48); }
-QScrollBar::handle:vertical:pressed { background: rgba(6, 182, 212, 0.65); }
-QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
-QScrollBar::handle:horizontal { background: rgba(56, 189, 248, 0.24);
-                                border-radius: 5px; min-width: 40px;
-                                border: 2px solid transparent; }
-QScrollBar::handle:horizontal:hover { background: rgba(56, 189, 248, 0.48); }
-QScrollBar::handle:horizontal:pressed { background: rgba(6, 182, 212, 0.65); }
-QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
-QScrollBar::add-page, QScrollBar::sub-page { background: none; }
-
-/* ---------- верхние подвкладки и вкладки настроек ---------- */
-QFrame#subtabBar { background: rgba(11, 17, 29, 0.85); border-bottom: 1px solid @BORDER@; }
-QPushButton#subtab { background: transparent; color: @TEXT2@; border: 1px solid transparent;
-                     border-radius: 10px; padding: 6px 14px; font-weight: 600; font-size: 13px; }
-QPushButton#subtab:hover { background: rgba(56, 189, 248, 0.14); color: @TEXT0@; }
-QPushButton#subtab:checked { background: rgba(6, 182, 212, 0.22); color: #ffffff;
-                           border: 1px solid rgba(56, 189, 248, 0.48); }
-QTabWidget#settingsTabs::pane { border: 1px solid @BORDER@; border-radius: 14px;
-                               background: rgba(17, 25, 39, 0.50); top: -1px; }
-QTabWidget#settingsTabs QTabBar::tab { background: rgba(23, 34, 53, 0.72); color: @TEXT2@;
-                                       border: 1px solid @BORDER@; border-bottom: none;
-                                       border-top-left-radius: 11px; border-top-right-radius: 11px;
-                                       padding: 8px 16px; margin-right: 4px; font-weight: 600; }
-QTabWidget#settingsTabs QTabBar::tab:hover { color: @TEXT0@; background: rgba(56, 189, 248, 0.16); }
-QTabWidget#settingsTabs QTabBar::tab:selected { color: #ffffff; background: rgba(6, 182, 212, 0.28);
-                                              border-color: @ACCENT@; }
-
-/* ---------- живые элементы интерфейса (статус-пилюля, быстрый старт, печать) ---------- */
-QPushButton#headerStatusPill { background: rgba(52, 211, 153, 0.12);
-                               border: 1px solid rgba(52, 211, 153, 0.32);
-                               border-radius: 12px; padding: 5px 12px;
-                               color: #6ee7b7; font-size: 11px; font-weight: 700; }
-QPushButton#headerStatusPill:hover { background: rgba(52, 211, 153, 0.22);
-                                     border: 1px solid rgba(52, 211, 153, 0.56); color: #ffffff; }
-QPushButton#heroChipBtn { background: rgba(15, 23, 42, 0.78); color: @ACCENT_TEXT@;
-                          border: 1px solid rgba(56, 189, 248, 0.26); border-radius: 12px;
-                          padding: 6px 13px; font-size: 12px; font-weight: 600; }
-QPushButton#heroChipBtn:hover { background: rgba(6, 182, 212, 0.24);
-                                border: 1px solid @ACCENT_LIGHT@; color: #ffffff; }
-QFrame#chatTypingBar { background: rgba(6, 182, 212, 0.10);
-                       border: 1px solid rgba(56, 189, 248, 0.28);
-                       border-radius: 11px; }
-QLabel#chatTypingLabel { color: @ACCENT_TEXT@; font-size: 12px; font-weight: 600; }
-QFrame#proactiveCard { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                       stop:0 rgba(56, 189, 248, 0.14), stop:0.55 rgba(18, 28, 48, 0.94),
-                       stop:1 rgba(139, 92, 246, 0.18));
-                       border: 1px solid rgba(56, 189, 248, 0.36); border-radius: 16px; }
-QFrame#chatFollowupsBar { background: rgba(15, 23, 42, 0.72);
-                          border: 1px solid rgba(56, 189, 248, 0.22);
-                          border-radius: 12px; }
-"""
-
-
-def make_qss(scale: int = 100) -> str:
-    """Тема KIRA с масштабом: все px-размеры умножаются на scale/100.
-
-    v0.9.0: «подгонять экран под себя» — масштаб интерфейса 90–130 %.
-    """
-    k = max(0.8, min(1.4, (scale or 100) / 100.0))
-    chk_path, chv_path = _icons.qss_icon_paths()
-    chk_rule = f"image: url({chk_path});" if chk_path else "image: none;"
-    chv_rule = f"image: url({chv_path});" if chv_path else "image: none;"
-    qss = (_QSS_TEMPLATE
-           .replace("@CHECK_IMG@", chk_rule)
-           .replace("@CHEVRON_ARROW@", chv_rule)
-           .replace("@BG0_@", BG0[1:])          # для альфы шапки #f2 + BG0
-           .replace("@BG0@", BG0).replace("@BG1@", BG1).replace("@BG2@", BG2)
-           .replace("@BG3@", BG3).replace("@ACCENT@", ACCENT).replace("@ACCENT_2@", ACCENT_2)
-           .replace("@ACCENT_LIGHT@", ACCENT_LIGHT)
-           .replace("@ACCENT_TEXT@", ACCENT_TEXT).replace("@TEXT0@", TEXT0)
-           .replace("@TEXT1@", TEXT1).replace("@TEXT2@", TEXT2)
-           .replace("@BORDER@", BORDER).replace("@BORDER_STRONG@", BORDER_STRONG))
-    if abs(k - 1.0) < 0.01:
-        return qss
-
-    def _px(m: "re.Match[str]") -> str:
-        return f"{max(1, round(int(m.group(1)) * k))}px"
-
-    import re as _re
-    return _re.sub(r"(\d+)px", _px, qss)
-
-
-QSS = make_qss(100)
 
 
 # ------------------------------------------------------------------ helpers
-def sphere_pixmap(d: int) -> QPixmap:
-    """Квантовая бирюзово-индиговая сфера-эмблема Ной."""
-    d = max(10, int(d))
-    pm = QPixmap(d, d)
-    pm.fill(Qt.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.Antialiasing)
-    g = QRadialGradient(QPoint(int(d * 0.34), int(d * 0.28)), int(d * 0.78))
-    g.setColorAt(0.0, QColor("#e0f2fe"))
-    g.setColorAt(0.32, QColor("#22d3ee"))
-    g.setColorAt(0.72, QColor("#4f46e5"))
-    g.setColorAt(1.0, QColor("#0f172a"))
-    p.setBrush(g)
-    p.setPen(QPen(QColor(103, 232, 249, 140), max(1.0, d * 0.04)))
-    p.drawEllipse(1, 1, d - 2, d - 2)
-    p.setPen(Qt.NoPen)
-    p.setBrush(QColor(255, 255, 255, 190))
-    p.drawEllipse(int(d * 0.22), int(d * 0.16), int(d * 0.18), int(d * 0.11))
-    p.end()
-    return pm
-
-
-def make_tray_icon() -> QIcon:
-    return QIcon(sphere_pixmap(128))
-
-
-def greet_word() -> str:
-    h = time.localtime().tm_hour
-    if 5 <= h < 12:
-        return "Доброе утро"
-    if 12 <= h < 17:
-        return "Добрый день"
-    if 17 <= h < 23:
-        return "Добрый вечер"
-    return "Доброй ночи"
-
-
-def _ht_code(pos: QPoint, w: int, h: int, maximized: bool) -> int:
-    """WM_NCHITTEST-код для безрамочного окна: края и углы для ресайза."""
-    m = 8   # v0.9.1: зона захвата шире — 6px было мелко для мыши
-    if not maximized:
-        left, right = pos.x() <= m, pos.x() >= w - m
-        top, bottom = pos.y() <= m, pos.y() >= h - m
-        if top and left:
-            return 13
-        if top and right:
-            return 14
-        if bottom and left:
-            return 16
-        if bottom and right:
-            return 17
-        if left:
-            return 10
-        if right:
-            return 11
-        if top:
-            return 12
-        if bottom:
-            return 15
-    return 0
-
-
-_EDGE_M = 8   # запасная зона ресайза мышью (если HT-путь не сработал)
-
-
-def _edge_flags(pos: QPoint, w: int, h: int) -> str:
-    """Какие края под курсором: подстрока из 'ltrb' (left/top/right/bottom)."""
-    e = ""
-    if pos.x() <= _EDGE_M:
-        e += "l"
-    if pos.x() >= w - _EDGE_M:
-        e += "r"
-    if pos.y() <= _EDGE_M:
-        e += "t"
-    if pos.y() >= h - _EDGE_M:
-        e += "b"
-    return e
+from noah.ui.panel_helpers import (
+    _EDGE_M, _edge_flags, _ht_code, greet_word, make_tray_icon, sphere_pixmap,
+)
+from noah.ui.panel_window_mixin import _PanelWindowMixin
 
 
 class FlowLayout(QLayout):
@@ -1246,7 +856,8 @@ class BusBridge(QObject):
     got = Signal(object)
 
 
-class Panel(QMainWindow):
+# Responsive window handlers (including def _reflow_home_outer) live in _PanelWindowMixin.
+class Panel(_PanelWindowMixin, QMainWindow):
     PAGE_HOME, PAGE_CHAT, PAGE_REMIND, PAGE_MEMORY, PAGE_ACTIONS, PAGE_SETTINGS, PAGE_LOG = range(7)
     # v0.9.0 «Личный Ной»: новые личные разделы
     PAGE_USERS, PAGE_CONTACTS, PAGE_SKILLS, PAGE_PROJECTS, PAGE_FILES = range(7, 12)
@@ -1576,9 +1187,6 @@ class Panel(QMainWindow):
         "tr": Qt.SizeBDiagCursor, "lb": Qt.SizeBDiagCursor,
     }
 
-    def _install_resize_fallback(self, obj) -> None:
-        obj.setMouseTracking(True)
-        obj.installEventFilter(self)
 
     def eventFilter(self, obj, ev) -> bool:  # noqa: N802
         if obj in (getattr(self, "chat_view", None), getattr(self, "input", None), getattr(self, "_chat_panel", None)):
@@ -1645,208 +1253,17 @@ class Panel(QMainWindow):
                 return False
         return super().eventFilter(obj, ev)
 
-    def _apply_resize(self, gpos: QPoint) -> None:
-        """Тянем край/угол: пересчитываем геометрию окна."""
-        e = self._resize_edges
-        g = QRect(self._resize_geo)
-        dx = gpos.x() - self._resize_start.x()
-        dy = gpos.y() - self._resize_start.y()
-        minw, minh = self.minimumWidth(), self.minimumHeight()
-        if "r" in e:
-            g.setRight(max(g.left() + minw, g.right() + dx))
-        if "b" in e:
-            g.setBottom(max(g.top() + minh, g.bottom() + dy))
-        if "l" in e:
-            new_left = g.left() + dx
-            if g.right() - new_left + 1 < minw:
-                new_left = g.right() - minw + 1
-            g.setLeft(new_left)
-        if "t" in e:
-            new_top = g.top() + dy
-            if g.bottom() - new_top + 1 < minh:
-                new_top = g.bottom() - minh + 1
-            g.setTop(new_top)
-        self.setGeometry(g)
 
-    def _toggle_maximize(self) -> None:
-        if self.isMaximized():
-            self.showNormal()
-        else:
-            self.showMaximized()
 
-    def _on_title_close(self) -> None:
-        self.close()
 
-    def _restore_geometry(self) -> None:
-        geo = self.cfg.get("ui", {}).get("window") or {}
-        try:
-            w, h = int(geo.get("w", 1240)), int(geo.get("h", 800))
-        except Exception:
-            w, h = 1240, 800
-        # v0.8.0 «масштабирование»: окно никогда не больше экрана — раньше при
-        # маленьком мониторе терялась часть интерфейса
-        try:
-            scr = self.screen().availableGeometry()
-            w = min(w, int(scr.width() * 0.96))
-            h = min(h, int(scr.height() * 0.94))
-        except Exception:
-            pass
-        self.resize(w, h)
-        if geo.get("max"):
-            self.setWindowState(Qt.WindowMaximized)
-        # v0.9.3: минимальный размер растёт вместе с масштабом интерфейса —
-        # при 125% контента физически больше, и жёсткий минимум 860px
-        # снова приводил к обрезанию разделов
-        sc = max(0.8, float(getattr(self, "_ui_scale", 100)) / 100.0)
-        self.setMinimumSize(int(860 * sc), int(560 * sc))
 
-    def _remember_geometry(self) -> None:
-        """Запомнить размер окна при закрытии.
 
-        ФИКС v0.9.18 (повторное «знакомство» при перезапуске): раньше здесь
-        сохранялась УСТАРЕВШАЯ копия self.cfg из момента старта панели — и
-        она затирала всё, что ядро записало на диск за это время (в т.ч.
-        флаг wizard_done анкеты). Теперь берём СВЕЖИЙ конфиг с диска,
-        дописываем только геометрию окна и сохраняем.
-        """
-        try:
-            fresh = cfgmod.load()
-            fresh.setdefault("ui", {})["window"] = {
-                "w": self.width(), "h": self.height(), "max": self.isMaximized()}
-            cfgmod.save(fresh)
-        except Exception:
-            pass
 
-    def _focus_search(self) -> None:
-        self.titlebar.search.setFocus()
-        self.titlebar.search.selectAll()
 
-    def resizeEvent(self, event) -> None:  # noqa: N802
-        super().resizeEvent(event)
-        # v0.9.2: НИ ОДИН раздел больше не прячется при изменении размера
-        # (просьба хозяина: «проверь все разделы, чтобы так не делали»).
-        # v0.9.3: перестроение по свободному месту для ВСЕХ сеток Главной —
-        # карточки статистики, «память+система» и нижняя сетка плавно
-        # меняют раскладку вместо того, чтобы обрезаться.
-        if getattr(self, "_home_outer_box", None) is not None:
-            self._reflow_home_outer()
-        if getattr(self, "_stat_grid", None) is not None:
-            self._reflow_home_grids()
-        if getattr(self, "_avp_grid", None) is not None:
-            self._relayout_avatar_page()
-            self._relayout_avatar_gallery()
-        if getattr(self, "_mem_stat_grid", None) is not None:
-            self._reflow_memory_grids()
-        if getattr(self, "chat_split", None) is not None:
-            self._relayout_chat_split()
-        if getattr(self, "_banner", None) is not None and self._banner.isVisible():
-            self._banner.move(self._banner_x(self._banner.width()), self._banner_y())
 
-    def _reflow_home_outer(self) -> None:
-        box = getattr(self, "_home_outer_box", None)
-        right = getattr(self, "_home_right", None)
-        left = getattr(self, "_home_left", None)
-        if box is None or right is None:
-            return
-        side = self._sidebar_widget.width() if getattr(self, "_sidebar_widget", None) is not None else 0
-        avail = max(0, self.width() - side - 36)
-        stacked = avail < 600
-        want_dir = QBoxLayout.TopToBottom if stacked else QBoxLayout.LeftToRight
-        if box.direction() != want_dir:
-            box.setDirection(want_dir)
-            if stacked:
-                right.setMinimumWidth(0)
-                right.setMaximumWidth(16777215)
-                right.setMinimumHeight(136)
-                right.setMaximumHeight(215)
-                if left is not None:
-                    left.setMinimumWidth(0)
-                    left.setMinimumHeight(260)
-            else:
-                right.setMinimumWidth(274)
-                right.setMaximumWidth(356)
-                right.setMinimumHeight(0)
-                right.setMaximumHeight(16777215)
-                if left is not None:
-                    left.setMinimumWidth(280)
-                    left.setMinimumHeight(0)
 
-    def _home_est_viewport(self) -> int:
-        """Сколько ширины реально доступно центральной колонке Главной."""
-        side = self._sidebar_widget.width() \
-            if getattr(self, "_sidebar_widget", None) is not None else 0
-        box = getattr(self, "_home_outer_box", None)
-        stacked = (box is not None and box.direction() == QBoxLayout.TopToBottom)
-        right = 0 if stacked else (
-            self._home_right.width() if getattr(self, "_home_right", None) is not None else 0
-        )
-        return max(0, self.width() - side - right - 64)
 
-    def _grid_set_cols(self, grid: QGridLayout, widgets: list, cols: int,
-                       stretch_rows: bool = True) -> None:
-        """Переложить карточки в сетке на cols колонок (без скрытий)."""
-        if grid.property("cols") == cols:
-            return
-        grid.setProperty("cols", cols)
-        while grid.count():
-            grid.takeAt(0)
-        for i, w in enumerate(widgets):
-            grid.addWidget(w, i // cols, i % cols)
-        nrows = (len(widgets) + cols - 1) // cols
-        for r in range(nrows):
-            grid.setRowStretch(r, 1 if stretch_rows else 0)
-        for c in range(max(4, cols)):
-            grid.setColumnStretch(c, 1 if c < cols else 0)
 
-    def _reflow_home_grids(self) -> None:
-        """Главная подстраивает раскладку под свободное место окна:
-        • 4 карточки статистики — в ряд на широком, 2×2 на узком, столбик на очень узком;
-        • «Память + Система» — рядом или стопкой;
-        • нижняя сетка (диалоги/напоминания/действия/карта) — 2×2 или стопкой.
-        Пороги считаются по ФАКТИЧЕСКИМ минимумам карточек, поэтому работают
-        при любом масштабе интерфейса (90–125%). Гистерезис ±16 px, чтобы
-        раскладка не дёргалась на границе."""
-        est = self._home_est_viewport()
-
-        def minw(wdg) -> int:
-            return wdg.minimumSizeHint().width()
-
-        # --- карточки статистики (атрибут _stat_wide ждут смоук-тесты: True = 4-в-ряд)
-        cards = self._stat_cards
-        need4 = sum(minw(c) for c in cards) + 3 * 12 + 8
-        half = (max(minw(cards[0]) + minw(cards[2]),
-                    minw(cards[1]) + minw(cards[3])) + 12 + 8)
-        if self._stat_wide is None:
-            wide = est >= need4
-        else:
-            wide = self._stat_wide
-            if wide and est < need4 - 16:
-                wide = False
-            elif not wide and est >= need4 + 16:
-                wide = True
-        if wide != self._stat_wide:
-            self._stat_wide = wide
-        cols = 4 if wide else (2 if est >= half else 1)
-        self._grid_set_cols(self._stat_grid, cards, cols, stretch_rows=False)
-        # --- память + система
-        row2_need = sum(minw(c) for c in self._row2_cards) + 12 + 8
-        self._grid_set_cols(self._row2_grid, self._row2_cards,
-                            2 if est >= row2_need else 1)
-        # --- живые виджеты Командного центра (Медиа / Задачи / Погода)
-        hw_cards = getattr(self, "_home_widgets_cards", [])
-        if hw_cards and hasattr(self, "_home_widgets_grid"):
-            hw_need3 = sum(minw(c) for c in hw_cards) + 2 * 12 + 8
-            self._grid_set_cols(self._home_widgets_grid, hw_cards,
-                                3 if est >= hw_need3 else 1, stretch_rows=False)
-        # --- нижняя сетка (col0 = диалоги+действия, col1 = напоминания+карта)
-        g2 = self._grid2_cards
-        g2_need = (max(minw(g2[0]) + minw(g2[2]),
-                       minw(g2[1]) + minw(g2[3])) + 12 + 8)
-        self._grid_set_cols(self._grid2, g2, 2 if est >= g2_need else 1)
-
-    def _reflow_stat_cards(self) -> None:
-        """Совместимость: старое имя метода перестроения карточек."""
-        self._reflow_home_grids()
 
     # ================================================== каркас
     def _build_ui(self) -> None:
@@ -14712,7 +14129,8 @@ class Panel(QMainWindow):
 
     def _show_external_links_clicked(self) -> None:
         try:
-            ext = supervisor_mod.get_project_external_links()
+            from noah.ext_links import get_project_external_links as _get_ext_links
+            ext = _get_ext_links()
             lines = [
                 f"Проверенные источники моделей и 3D-ассетов (всего: {ext['total']}, "
                 f"все в белом списке: {'ДА' if ext['all_whitelisted'] else 'ЕСТЬ БЛОКИРОВКИ'}):",

@@ -671,7 +671,7 @@ class MemoryConsolidator:
                     pass
             elif recent_lines:
                 try:
-                    from noah.mind.knowledge import extract_knowledge_triplets
+                    from noah.mind.lexicon import extract_knowledge_triplets
                     for ln in recent_lines[:25]:
                         for src_e, rel, dst_e in extract_knowledge_triplets(ln):
                             fact = f"{src_e} — {rel} — {dst_e}"

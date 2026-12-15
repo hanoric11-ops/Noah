@@ -18,7 +18,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from noah.helix import helix_data_dir
+from noah.helix.paths import helix_data_dir
 from noah.helix.pii_shield import anonymize_text
 
 DEFAULT_MIN_INDEPENDENT_CASES = 3

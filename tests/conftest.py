@@ -5,8 +5,14 @@
 должны работать на pure-stdlib: поэтому здесь подменяем `requests`
 заглушкой, чтобы импорт noah.* не падал.
 """
+import os
 import sys
 import types
+
+# PySide6: тестам не нужен дисплей — по умолчанию offscreen-платформа Qt.
+# (библиотеки Qt находятся через RUNPATH $ORIGIN; системного libGL/xkb/dbus
+# в песочнице нет — в site-packages/PySide6/Qt/lib лежат их заглушки)
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 if "requests" not in sys.modules:
     try:

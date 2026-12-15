@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from noah.helix import helix_data_dir
+from noah.helix.paths import helix_data_dir
 from noah.helix.pii_shield import anonymize_text
 from noah.helix.traces import get_trace_recorder
 

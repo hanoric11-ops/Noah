@@ -376,23 +376,15 @@ def test_native_score_search_rows_topk_parity_and_fallback(monkeypatch):
     nc.reload_native()
 
 
-def test_native_prepare_rows_parity_and_fallback(monkeypatch):
-    import os
-    import pytest
-    import noah.native_core as nc
-
-    _ensure_built()
-    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
-    st = nc.reload_native()
-    if not st.get("index_prepare_rows_loaded"):
-        pytest.skip("index prepare rows native symbol not loaded")
+def test_prepare_index_rows_parity():
+    from noah.fileindex import _prepare_index_rows
 
     names = [
-        "",  # empty row keeps the join layout honest
+        "",
         "Report.TXT",
         "файл.txt",
         "Ёлка.MD",
-        "кафé.log",  # é needs Python's full Unicode casefold
+        "кафé.log",  # é needs full Unicode casefold
         "\u212aK_on.txt",  # Kelvin sign lowercases to k in Python
         ".bashrc",
         "..a",
@@ -412,7 +404,7 @@ def test_native_prepare_rows_parity_and_fallback(monkeypatch):
         "/Дом/Документы",
         "/Дом/Ёлка",  # dir_low keeps ё (plain str.lower, no е swap)
         "/tmp/café",
-        "/opt/kelvin",
+        "/opt/\u212akelvin",
         "/var/log",
         "/a/b",
         "/a/b/c",
@@ -427,32 +419,20 @@ def test_native_prepare_rows_parity_and_fallback(monkeypatch):
     ]
     assert len(names) == len(dirs)
 
-    got = nc.prepare_index_rows(names, dirs)
-    assert got is not None
-    expected = (
-        [n.lower().replace("ё", "е") for n in names],
-        [os.path.splitext(n)[1][:12] for n in names],
-        [d.lower() for d in dirs],
-    )
-    assert got == expected
+    name_lows, exts, dir_lows = _prepare_index_rows(names, dirs)
+    assert name_lows == [n.lower().replace("ё", "е") for n in names]
+    assert exts == [os.path.splitext(n)[1][:12] for n in names]
+    assert dir_lows == [d.lower() for d in dirs]
+    assert _prepare_index_rows([], []) == ([], [], [])
 
-    assert nc.prepare_index_rows([], []) == ([], [], [])
-    assert nc.prepare_index_rows(["a"], ["b", "c"]) is None
+    import pytest
 
-    monkeypatch.setenv("NOAH_DISABLE_NATIVE", "1")
-    nc.reload_native()
-    assert nc.prepare_index_rows(["a.txt"], ["/"]) is None
-    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
-    nc.reload_native()
+    with pytest.raises(ValueError):
+        _prepare_index_rows(["a"], ["b", "c"])
 
 
-def test_fileindex_scan_rows_match_python_normalization(tmp_path, monkeypatch):
-    import noah.native_core as nc
+def test_fileindex_scan_rows_match_python_normalization(tmp_path):
     from noah import fileindex
-
-    _ensure_built()
-    monkeypatch.delenv("NOAH_DISABLE_NATIVE", raising=False)
-    nc.reload_native()
 
     root = tmp_path / "docs"
     root.mkdir()
@@ -460,7 +440,7 @@ def test_fileindex_scan_rows_match_python_normalization(tmp_path, monkeypatch):
         "Report.TXT", "файл.txt", "Ёлка.MD", ".bashrc", "..a", "a..b",
         "file.", "...", ".tar.gz", "файл.оченьдлинноерасширение",
         "no_dot", "кафé.log", "\u212aK_on.txt",
-    ] + [f"extra_{i}.txt" for i in range(16)]  # >= native batch threshold
+    ] + [f"extra_{i}.txt" for i in range(16)]  # multi-row batch coverage
     for i, name in enumerate(tricky):
         (root / name).write_text(f"content {i}", encoding="utf-8")
     sub = root / "Ёлка"

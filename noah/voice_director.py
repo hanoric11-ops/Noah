@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from noah import BASE_DIR, RESOURCE_DIR
-from noah.voice_engine import BLUE_VOICES
+from noah.voice_presets import BLUE_VOICES
 
 # Эмоция -> (speed_mul, cfg_scale, silence_s)
 EMOTION_PRESETS: dict[str, tuple[float, float, float]] = {

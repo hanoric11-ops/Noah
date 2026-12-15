@@ -303,6 +303,30 @@ def is_fullscreen_app_active(
     return False
 
 
+def probe_fullscreen_context() -> bool:
+    """Best-effort probe for proactive context: an app covers >=800x600 fully.
+
+    Never raises — returns False when enumeration is unavailable. Lives here
+    (not in a core runtime) because it depends on window enumeration; runtimes
+    receive it as a callable, keeping their no-UI-back-edge boundary.
+    """
+    try:
+        wins = enumerate_desktop_windows()
+        if not wins:
+            return False
+        max_r = max(w.right for w in wins)
+        max_b = max(w.bottom for w in wins)
+        min_l = min(w.left for w in wins)
+        min_t = min(w.top for w in wins)
+        if max_r - min_l >= 800 and max_b - min_t >= 600:
+            return bool(is_fullscreen_app_active(
+                wins, ScreenBounds(min_l, min_t, max_r, max_b)
+            ))
+    except Exception:
+        pass
+    return False
+
+
 def _rect_overlap_area(ax1: int, ay1: int, ax2: int, ay2: int, bx1: int, by1: int, bx2: int, by2: int) -> int:
     ix1 = max(ax1, bx1)
     iy1 = max(ay1, by1)

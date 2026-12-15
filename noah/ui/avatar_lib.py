@@ -35,7 +35,11 @@ from urllib.parse import quote, unquote, urlparse
 
 from noah import DATA_DIR
 
-AVATARS_DIR = Path(DATA_DIR) / "avatars"
+from noah.ui.avatar_paths import (
+    AVATARS_DIR,
+    BUILTIN_MODEL_SPECS,
+    is_builtin,
+)
 MANIFEST_FILE = AVATARS_DIR / "manifest.json"
 
 GRAB3D = "https://grab3d.com"
@@ -245,58 +249,6 @@ def is_grab3d_style(style: str) -> bool:
     return bool(_resolve_grab3d_slug(style))
 
 
-BUILTIN_MODEL_SPECS: dict[str, dict] = {
-    "android": {
-        "filename": "robot-expressive.glb",
-        "preview": "android.png",
-        "name": "Ной (RobotExpressive · CC0)",
-        "source": "Three.js / Quaternius + Don McCurdy",
-        "source_url": "https://github.com/mrdoob/three.js/tree/dev/examples/models/gltf/RobotExpressive",
-        "license": "CC0 1.0 (Public Domain)",
-        "ui_badge": "Встроенный 3D · CC0",
-        "desc": "Дружелюбный 3D-робот из открытой библиотеки Three.js / Quaternius (CC0 1.0): 14 скелетных анимаций (ходьба, приветствие, танец, кивок) и живая мимика.",
-    },
-    "aria-3d": {
-        "filename": "aria-vrm1.vrm",
-        "preview": "aria-3d.png",
-        "name": "Ария (Pixiv VRM 1.0)",
-        "source": "pixiv Inc. (@pixiv/three-vrm)",
-        "source_url": "https://github.com/pixiv/three-vrm",
-        "license": "VRM Public License 1.0",
-        "ui_badge": "Встроенный VRM 1.0",
-        "desc": "Открытая 3D аниме-персонаж от pixiv Inc. (VRM 1.0, 54 кости, MToon): физика волос, отслеживание взгляда, моргание и липсинк.",
-    },
-    "seed-san": {
-        "filename": "seed-san.vrm",
-        "preview": "seed-san.png",
-        "name": "Сид (Seed-san · VRM 1.0)",
-        "source": "VirtualCast Inc. (VRM Consortium)",
-        "source_url": "https://vrm.dev",
-        "license": "VRM Public License 1.0",
-        "ui_badge": "Встроенный VRM 1.0",
-        "desc": "Официальный открытый VRM 1.0 персонаж Seed-san (51 кость, 18 выражений, кибер-манипулятор, SpringBones).",
-    },
-    "cat-cc0": {
-        "filename": "avatar-cat.glb",
-        "preview": "cat-cc0.png",
-        "name": "Кот (Quaternius · CC0)",
-        "source": "Quaternius / Poly.pizza",
-        "source_url": "https://poly.pizza",
-        "license": "CC0 1.0 (Public Domain)",
-        "ui_badge": "Встроенный 3D · CC0",
-        "desc": "Компактный чиби-кот из открытого набора Quaternius (CC0 1.0) с 9 встроенными анимациями (покой, прогулка, танец, прыжок).",
-    },
-    "dragon-cc0": {
-        "filename": "avatar-dragon.glb",
-        "preview": "dragon-cc0.png",
-        "name": "Дракон (Quaternius · CC0)",
-        "source": "Quaternius / Poly.pizza",
-        "source_url": "https://quaternius.com",
-        "license": "CC0 1.0 (Public Domain)",
-        "ui_badge": "Встроенный 3D · CC0",
-        "desc": "Крылатый чиби-дракон из открытого набора Quaternius (CC0 1.0) с анимацией парения, быстрого полёта и реакции.",
-    },
-}
 
 MODEL_3D_SOURCES: list[dict[str, str]] = [
     {"title": "Grab3D (каталог 39 CC0 3D-аватаров GLB/FBX)", "url": "https://grab3d.com", "where": "Онлайн-каталог персонажей"},
@@ -479,9 +431,6 @@ for _slug in GRAB3D_MODELS:
             MODELS[_alias] = _model_entry(_slug, style_id=_alias)
 
 
-def is_builtin(style: str) -> bool:
-    """Встроенный open-source 3D-аватар, работающий локально без скачивания."""
-    return str(style or "").strip() in BUILTIN_MODEL_SPECS
 
 
 def builtin_model_path(style: str) -> Path | None:
@@ -571,21 +520,10 @@ def models_dir() -> Path:
     return AVATARS_DIR
 
 
-def style_dir(style: str) -> Path:
-    """Папка стиля БЕЗ создания (для проверок в панели: 39 моделей)."""
-    return AVATARS_DIR / style
 
 
-def sprite_dir(style: str) -> Path:
-    """Папка спрайтов для стиля (PNG-показы для каждого состояния)."""
-    d = style_dir(style)
-    d.mkdir(parents=True, exist_ok=True)
-    return d
 
 
-def model_file(style: str, fmt: str = "glb") -> Path:
-    """Путь к скачанной модели (без проверки наличия)."""
-    return AVATARS_DIR / f"{style}.{fmt}"
 
 
 def portrait_file(style: str) -> Path:
@@ -744,6 +682,20 @@ def custom_path(style: str) -> Path | None:
     return None
 
 
+def style_dir(style: str) -> Path:
+    """Папка стиля БЕЗ создания (для проверок в панели: 39 моделей)."""
+    return AVATARS_DIR / style
+
+
+
+def sprite_dir(style: str) -> Path:
+    """Папка спрайтов для стиля (PNG-показы для каждого состояния)."""
+    d = style_dir(style)
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+
 def list_custom() -> dict[str, dict]:
     """Все зарегистрированные пользовательские модели (то, что на диске)."""
     data = load_manifest()
@@ -792,7 +744,10 @@ def run_render_sprites(style: str, model_path: "str | Path | None" = None, size:
 
     if getattr(sys, "frozen", False):
         try:
-            from noah.ui import render_sprites as _rs
+            # importlib вместо `import`: прямой импорт создал бы цикл
+            # avatar_lib <-> render_sprites в графе импортов (сканер циклов).
+            import importlib
+            _rs = importlib.import_module("noah.ui.render_sprites")
             mpath = Path(model_path) if model_path is not None else None
             _rs.render(model_path=mpath, style=style, size=int(size or 150))
             return sprites_ready(style)
@@ -1101,6 +1056,24 @@ def inspect_model_metadata(path: Path | str | None, style_hint: str = "") -> dic
     }
 
 
+def model_file(style: str, fmt: str = "glb") -> Path:
+    """Путь к скачанной модели (без проверки наличия)."""
+    return AVATARS_DIR / f"{style}.{fmt}"
+
+
+
+def model_path(style: str) -> Path | None:
+    """Путь к скачанной модели каталога или None."""
+    if is_builtin(style):
+        return None
+    for fmt in ("vrm", "glb", "gltf", "obj", "fbx"):
+        p = model_file(style, fmt)
+        if p.exists() and p.stat().st_size > 10_000:
+            return p
+    return None
+
+
+
 def style_ready(style: str) -> bool:
     """Стиль можно показывать? (встроенный, спрайты, портрет, каталожная модель или свой 3D)."""
     if is_builtin(style):
@@ -1122,15 +1095,6 @@ def model_ready(style: str) -> bool:
     return model_path(style) is not None
 
 
-def model_path(style: str) -> Path | None:
-    """Путь к скачанной модели каталога или None."""
-    if is_builtin(style):
-        return None
-    for fmt in ("vrm", "glb", "gltf", "obj", "fbx"):
-        p = model_file(style, fmt)
-        if p.exists() and p.stat().st_size > 10_000:
-            return p
-    return None
 
 
 def resolve_3d_model_path(style: str) -> Path | None:

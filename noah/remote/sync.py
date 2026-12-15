@@ -347,7 +347,7 @@ def save_share_chunk(
     data_b64: str,
     max_bytes: int = 25 * 1024 * 1024,
 ) -> dict[str, Any]:
-    from noah.remote import _safe_share_name, _share_dir, list_shared_files, MAX_SHARE_FILES
+    from noah.remote_share import _safe_share_name, _share_dir, list_shared_files, MAX_SHARE_FILES
 
     ok_name, clean_name, err = _safe_share_name(name)
     if not ok_name:
@@ -641,8 +641,8 @@ def start_heavy_job(
         finally:
             ev.set()
             try:
-                from noah.remote import push_mobile_event
-                push_mobile_event({"type": "heavy.done", "job_id": job_id, "kind": job["kind"], "status": job["status"]})
+                from noah.remote_live import push
+                push({"type": "heavy.done", "job_id": job_id, "kind": job["kind"], "status": job["status"]})
             except Exception:
                 pass
 
@@ -699,8 +699,8 @@ def collect_full_sync(
     session_id: str = "",
 ) -> dict[str, Any]:
     """Собрать единый снимок состояния ПК для полной синхронизации с телефоном."""
-    from noah.remote import list_shared_files
-    from noah.remote.telegram_bridge import collect_pc_monitor
+    from noah.remote_live import collect_pc_monitor
+    from noah.remote_share import list_shared_files
 
     sessions = list_chat_sessions(limit=25)
     cur_sid = session_id or (sessions[0]["session"] if sessions else "")

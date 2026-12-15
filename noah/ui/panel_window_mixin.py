@@ -1,0 +1,219 @@
+"""Window geometry and responsive home-layout mixin for the desktop panel."""
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, QPoint, QRect
+from PySide6.QtWidgets import QBoxLayout, QGridLayout
+
+from noah import config as cfgmod
+from noah.ui.panel_helpers import _edge_flags, _ht_code
+
+
+class _PanelWindowMixin:
+    """Window events, resize affordances, geometry persistence and home reflow."""
+
+    def _install_resize_fallback(self, obj) -> None:
+        obj.setMouseTracking(True)
+        obj.installEventFilter(self)
+
+    def _apply_resize(self, gpos: QPoint) -> None:
+        """Тянем край/угол: пересчитываем геометрию окна."""
+        e = self._resize_edges
+        g = QRect(self._resize_geo)
+        dx = gpos.x() - self._resize_start.x()
+        dy = gpos.y() - self._resize_start.y()
+        minw, minh = self.minimumWidth(), self.minimumHeight()
+        if "r" in e:
+            g.setRight(max(g.left() + minw, g.right() + dx))
+        if "b" in e:
+            g.setBottom(max(g.top() + minh, g.bottom() + dy))
+        if "l" in e:
+            new_left = g.left() + dx
+            if g.right() - new_left + 1 < minw:
+                new_left = g.right() - minw + 1
+            g.setLeft(new_left)
+        if "t" in e:
+            new_top = g.top() + dy
+            if g.bottom() - new_top + 1 < minh:
+                new_top = g.bottom() - minh + 1
+            g.setTop(new_top)
+        self.setGeometry(g)
+
+    def _toggle_maximize(self) -> None:
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+
+    def _on_title_close(self) -> None:
+        self.close()
+
+    def _restore_geometry(self) -> None:
+        geo = self.cfg.get("ui", {}).get("window") or {}
+        try:
+            w, h = int(geo.get("w", 1240)), int(geo.get("h", 800))
+        except Exception:
+            w, h = 1240, 800
+        # v0.8.0 «масштабирование»: окно никогда не больше экрана — раньше при
+        # маленьком мониторе терялась часть интерфейса
+        try:
+            scr = self.screen().availableGeometry()
+            w = min(w, int(scr.width() * 0.96))
+            h = min(h, int(scr.height() * 0.94))
+        except Exception:
+            pass
+        self.resize(w, h)
+        if geo.get("max"):
+            self.setWindowState(Qt.WindowMaximized)
+        # v0.9.3: минимальный размер растёт вместе с масштабом интерфейса —
+        # при 125% контента физически больше, и жёсткий минимум 860px
+        # снова приводил к обрезанию разделов
+        sc = max(0.8, float(getattr(self, "_ui_scale", 100)) / 100.0)
+        self.setMinimumSize(int(860 * sc), int(560 * sc))
+
+    def _remember_geometry(self) -> None:
+        """Запомнить размер окна при закрытии.
+
+        ФИКС v0.9.18 (повторное «знакомство» при перезапуске): раньше здесь
+        сохранялась УСТАРЕВШАЯ копия self.cfg из момента старта панели — и
+        она затирала всё, что ядро записало на диск за это время (в т.ч.
+        флаг wizard_done анкеты). Теперь берём СВЕЖИЙ конфиг с диска,
+        дописываем только геометрию окна и сохраняем.
+        """
+        try:
+            fresh = cfgmod.load()
+            fresh.setdefault("ui", {})["window"] = {
+                "w": self.width(), "h": self.height(), "max": self.isMaximized()}
+            cfgmod.save(fresh)
+        except Exception:
+            pass
+
+    def _focus_search(self) -> None:
+        self.titlebar.search.setFocus()
+        self.titlebar.search.selectAll()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        # v0.9.2: НИ ОДИН раздел больше не прячется при изменении размера
+        # (просьба хозяина: «проверь все разделы, чтобы так не делали»).
+        # v0.9.3: перестроение по свободному месту для ВСЕХ сеток Главной —
+        # карточки статистики, «память+система» и нижняя сетка плавно
+        # меняют раскладку вместо того, чтобы обрезаться.
+        if getattr(self, "_home_outer_box", None) is not None:
+            self._reflow_home_outer()
+        if getattr(self, "_stat_grid", None) is not None:
+            self._reflow_home_grids()
+        if getattr(self, "_avp_grid", None) is not None:
+            self._relayout_avatar_page()
+            self._relayout_avatar_gallery()
+        if getattr(self, "_mem_stat_grid", None) is not None:
+            self._reflow_memory_grids()
+        if getattr(self, "chat_split", None) is not None:
+            self._relayout_chat_split()
+        if getattr(self, "_banner", None) is not None and self._banner.isVisible():
+            self._banner.move(self._banner_x(self._banner.width()), self._banner_y())
+
+    def _reflow_home_outer(self) -> None:
+        box = getattr(self, "_home_outer_box", None)
+        right = getattr(self, "_home_right", None)
+        left = getattr(self, "_home_left", None)
+        if box is None or right is None:
+            return
+        side = self._sidebar_widget.width() if getattr(self, "_sidebar_widget", None) is not None else 0
+        avail = max(0, self.width() - side - 36)
+        stacked = avail < 600
+        want_dir = QBoxLayout.TopToBottom if stacked else QBoxLayout.LeftToRight
+        if box.direction() != want_dir:
+            box.setDirection(want_dir)
+            if stacked:
+                right.setMinimumWidth(0)
+                right.setMaximumWidth(16777215)
+                right.setMinimumHeight(136)
+                right.setMaximumHeight(215)
+                if left is not None:
+                    left.setMinimumWidth(0)
+                    left.setMinimumHeight(260)
+            else:
+                right.setMinimumWidth(274)
+                right.setMaximumWidth(356)
+                right.setMinimumHeight(0)
+                right.setMaximumHeight(16777215)
+                if left is not None:
+                    left.setMinimumWidth(280)
+                    left.setMinimumHeight(0)
+
+    def _home_est_viewport(self) -> int:
+        """Сколько ширины реально доступно центральной колонке Главной."""
+        side = self._sidebar_widget.width() \
+            if getattr(self, "_sidebar_widget", None) is not None else 0
+        box = getattr(self, "_home_outer_box", None)
+        stacked = (box is not None and box.direction() == QBoxLayout.TopToBottom)
+        right = 0 if stacked else (
+            self._home_right.width() if getattr(self, "_home_right", None) is not None else 0
+        )
+        return max(0, self.width() - side - right - 64)
+
+    def _grid_set_cols(self, grid: QGridLayout, widgets: list, cols: int,
+                       stretch_rows: bool = True) -> None:
+        """Переложить карточки в сетке на cols колонок (без скрытий)."""
+        if grid.property("cols") == cols:
+            return
+        grid.setProperty("cols", cols)
+        while grid.count():
+            grid.takeAt(0)
+        for i, w in enumerate(widgets):
+            grid.addWidget(w, i // cols, i % cols)
+        nrows = (len(widgets) + cols - 1) // cols
+        for r in range(nrows):
+            grid.setRowStretch(r, 1 if stretch_rows else 0)
+        for c in range(max(4, cols)):
+            grid.setColumnStretch(c, 1 if c < cols else 0)
+
+    def _reflow_home_grids(self) -> None:
+        """Главная подстраивает раскладку под свободное место окна:
+        • 4 карточки статистики — в ряд на широком, 2×2 на узком, столбик на очень узком;
+        • «Память + Система» — рядом или стопкой;
+        • нижняя сетка (диалоги/напоминания/действия/карта) — 2×2 или стопкой.
+        Пороги считаются по ФАКТИЧЕСКИМ минимумам карточек, поэтому работают
+        при любом масштабе интерфейса (90–125%). Гистерезис ±16 px, чтобы
+        раскладка не дёргалась на границе."""
+        est = self._home_est_viewport()
+
+        def minw(wdg) -> int:
+            return wdg.minimumSizeHint().width()
+
+        # --- карточки статистики (атрибут _stat_wide ждут смоук-тесты: True = 4-в-ряд)
+        cards = self._stat_cards
+        need4 = sum(minw(c) for c in cards) + 3 * 12 + 8
+        half = (max(minw(cards[0]) + minw(cards[2]),
+                    minw(cards[1]) + minw(cards[3])) + 12 + 8)
+        if self._stat_wide is None:
+            wide = est >= need4
+        else:
+            wide = self._stat_wide
+            if wide and est < need4 - 16:
+                wide = False
+            elif not wide and est >= need4 + 16:
+                wide = True
+        if wide != self._stat_wide:
+            self._stat_wide = wide
+        cols = 4 if wide else (2 if est >= half else 1)
+        self._grid_set_cols(self._stat_grid, cards, cols, stretch_rows=False)
+        # --- память + система
+        row2_need = sum(minw(c) for c in self._row2_cards) + 12 + 8
+        self._grid_set_cols(self._row2_grid, self._row2_cards,
+                            2 if est >= row2_need else 1)
+        # --- живые виджеты Командного центра (Медиа / Задачи / Погода)
+        hw_cards = getattr(self, "_home_widgets_cards", [])
+        if hw_cards and hasattr(self, "_home_widgets_grid"):
+            hw_need3 = sum(minw(c) for c in hw_cards) + 2 * 12 + 8
+            self._grid_set_cols(self._home_widgets_grid, hw_cards,
+                                3 if est >= hw_need3 else 1, stretch_rows=False)
+        # --- нижняя сетка (col0 = диалоги+действия, col1 = напоминания+карта)
+        g2 = self._grid2_cards
+        g2_need = (max(minw(g2[0]) + minw(g2[2]),
+                       minw(g2[1]) + minw(g2[3])) + 12 + 8)
+        self._grid_set_cols(self._grid2, g2, 2 if est >= g2_need else 1)
+
+    def _reflow_stat_cards(self) -> None:
+        """Совместимость: старое имя метода перестроения карточек."""
+        self._reflow_home_grids()

@@ -17,7 +17,7 @@ import math
 import urllib.parse
 import uuid
 
-from noah.gateway import redact_sensitive_text
+from noah.redact import redact_sensitive_text
 from noah.supervisor import inspect_outgoing_text
 
 VALID_CURRENCIES = ("RUB", "USD", "EUR")

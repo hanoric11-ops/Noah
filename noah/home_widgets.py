@@ -21,7 +21,7 @@ import uuid
 from pathlib import Path
 
 from noah import config as cfgmod
-from noah import hwprobe
+from noah.gpu_cache import _read_gpu_cached
 from noah.paths import app_data_dir
 
 _MAX_TASKS = 120
@@ -29,8 +29,6 @@ _MAX_NOTES = 120
 _MAX_PARKED = 40
 _MAX_TITLE_LEN = 240
 
-_GPU_CACHE_LOCK = threading.Lock()
-_GPU_CACHE: dict[str, object] = {"ts": 0.0, "name_ts": 0.0, "gpu_name": None, "load": None}
 
 _CLEANUP_CACHE_LOCK = threading.Lock()
 _CLEANUP_CACHE: dict[str, object] = {"ts": 0.0, "data": None}
@@ -379,33 +377,6 @@ def format_system_mood(metrics: dict) -> str:
     if cpu_pct >= 60.0 or ram_pct >= 72.0:
         return "Заметная нагрузка на систему — держу процессы под контролем."
     return "Система работает ровно — ресурсов с запасом."
-
-
-def _read_gpu_cached(gpu_ttl_sec: float = 25.0) -> tuple[str | None, dict | None]:
-    now = time.monotonic()
-    with _GPU_CACHE_LOCK:
-        cached_name = _GPU_CACHE.get("gpu_name")
-        name_ts = float(_GPU_CACHE.get("name_ts") or 0.0)
-        cached_load = _GPU_CACHE.get("load")
-        load_ts = float(_GPU_CACHE.get("ts") or 0.0)
-    if (now - name_ts) > 300.0:
-        try:
-            prof = hwprobe.probe() or {}
-            cached_name = prof.get("gpu_name")
-        except Exception:
-            cached_name = None
-        with _GPU_CACHE_LOCK:
-            _GPU_CACHE["gpu_name"] = cached_name
-            _GPU_CACHE["name_ts"] = time.monotonic()
-    if (now - load_ts) > gpu_ttl_sec:
-        try:
-            cached_load = hwprobe.nvidia_load()
-        except Exception:
-            cached_load = None
-        with _GPU_CACHE_LOCK:
-            _GPU_CACHE["load"] = cached_load
-            _GPU_CACHE["ts"] = time.monotonic()
-    return (str(cached_name) if cached_name else None, dict(cached_load) if isinstance(cached_load, dict) else None)
 
 
 def collect_system_metrics(include_gpu: bool = True, include_disk: bool = True) -> dict:

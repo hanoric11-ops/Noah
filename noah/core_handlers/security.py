@@ -43,7 +43,7 @@ def handle_security(
                 )
             msg_out = _sup_txt + "\n\n" + sandbox_status()
         elif act == "external_links":
-            from noah.supervisor import get_project_external_links
+            from noah.ext_links import get_project_external_links
             ext = get_project_external_links()
             lines = [
                 f"Внешние источники моделей и 3D-ассетов (всего: {ext['total']}, "

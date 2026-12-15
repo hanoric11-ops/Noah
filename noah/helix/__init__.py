@@ -19,19 +19,12 @@ from pathlib import Path
 from typing import Any
 
 from noah.paths import app_data_dir
+from noah.helix.paths import helix_data_dir
 
 __all__ = [
     "helix_data_dir",
     "helix_status",
 ]
-
-
-def helix_data_dir(data_dir: str | Path | None = None) -> Path:
-    """Вернуть и создать рабочий каталог для данных NeMo Helix внутри data_dir."""
-    base = Path(data_dir) if data_dir is not None else Path(app_data_dir())
-    out = base / "helix"
-    out.mkdir(parents=True, exist_ok=True)
-    return out
 
 
 def helix_status(data_dir: str | Path | None = None) -> dict[str, Any]:
