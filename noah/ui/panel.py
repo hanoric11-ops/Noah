@@ -116,11 +116,17 @@ from noah.ui.panel_accounts_mixin import _PanelAccountsMixin
 from noah.ui.panel_files_mixin import _PanelFilesMixin
 from noah.ui.panel_support_mixin import _PanelSupportMixin
 from noah.ui.panel_knowledge_mixin import _PanelKnowledgeMixin
+from noah.ui.panel_avatar_page_mixin import _PanelAvatarPageMixin
+from noah.ui.panel_avatar_preview_mixin import _PanelAvatarPreviewMixin
+from noah.ui.panel_avatar_gallery_mixin import _PanelAvatarGalleryMixin
 from noah.ui.panel_avatar_mixin import _PanelAvatarMixin
 from noah.ui.panel_components import (
     _AdaptiveScrollArea, Backdrop, CursorGlow, NotificationBubble, TitleBar,
     _KeyTestWorker, _ModelPickWorker, BusBridge,
 )
+from noah.ui.panel_shell_controls_mixin import _PanelShellControlsMixin
+from noah.ui.panel_voice_controls_mixin import _PanelVoiceControlsMixin
+from noah.ui.panel_profile_controls_mixin import _PanelProfileControlsMixin
 from noah.ui.panel_controls_mixin import _PanelControlsMixin
 from noah.ui.panel_home_dashboard_mixin import _PanelHomeDashboardMixin
 from noah.ui.panel_home_widgets_mixin import _PanelHomeWidgetsMixin
@@ -131,11 +137,17 @@ from noah.ui.panel_tools_pages_mixin import _PanelToolsPagesMixin
 from noah.ui.panel_content_mixin import _PanelContentMixin
 from noah.ui.panel_settings_mixin import _PanelSettingsMixin
 from noah.ui.panel_notifications_mixin import _PanelNotificationsMixin
-from noah.ui.panel_conversation_mixin import _PanelConversationMixin
+from noah.ui.panel_chat_render_mixin import _PanelChatRenderMixin
+from noah.ui.panel_chat_input_mixin import _PanelChatInputMixin
+from noah.ui.panel_proactive_mixin import _PanelProactiveMixin
+from noah.ui.panel_sessions_mixin import _PanelSessionsMixin
 from noah.ui.panel_bus_dispatch_mixin import _PanelBusDispatchMixin
 from noah.ui.panel_provider_settings_mixin import _PanelProviderSettingsMixin
 from noah.ui.panel_security_hosts_mixin import _PanelSecurityHostsMixin
 from noah.ui.panel_bus_runtime_mixin import _PanelBusRuntimeMixin
+from noah.ui.panel_avatar_setup_mixin import _PanelAvatarSetupMixin
+from noah.ui.panel_avatar_persona_mixin import _PanelAvatarPersonaMixin
+from noah.ui.panel_island_lifecycle_mixin import _PanelIslandLifecycleMixin
 from noah.ui.panel_avatar_lifecycle_mixin import _PanelAvatarLifecycleMixin
 
 
@@ -163,7 +175,7 @@ from noah.ui.panel_avatar_lifecycle_mixin import _PanelAvatarLifecycleMixin
 
 
 
-class Panel(_PanelLifecycleMixin, _PanelHomeDashboardMixin, _PanelHomeWidgetsMixin, _PanelBusDispatchMixin, _PanelProviderSettingsMixin, _PanelSecurityHostsMixin, _PanelMemoryMixin, _PanelStudioMixin, _PanelToolsPagesMixin, _PanelControlsMixin, _PanelNavigationHomeMixin, _PanelContentMixin, _PanelSettingsMixin, _PanelNotificationsMixin, _PanelConversationMixin, _PanelBusRuntimeMixin, _PanelAvatarLifecycleMixin, _PanelAvatarMixin, _PanelKnowledgeMixin, _PanelSupportMixin, _PanelFilesMixin, _PanelAccountsMixin, _PanelWindowMixin, QMainWindow):
+class Panel(_PanelLifecycleMixin, _PanelChatRenderMixin, _PanelChatInputMixin, _PanelProactiveMixin, _PanelSessionsMixin, _PanelAvatarPageMixin, _PanelAvatarPreviewMixin, _PanelAvatarGalleryMixin, _PanelAvatarSetupMixin, _PanelAvatarPersonaMixin, _PanelIslandLifecycleMixin, _PanelShellControlsMixin, _PanelVoiceControlsMixin, _PanelProfileControlsMixin, _PanelHomeDashboardMixin, _PanelHomeWidgetsMixin, _PanelBusDispatchMixin, _PanelProviderSettingsMixin, _PanelSecurityHostsMixin, _PanelMemoryMixin, _PanelStudioMixin, _PanelToolsPagesMixin, _PanelControlsMixin, _PanelNavigationHomeMixin, _PanelContentMixin, _PanelSettingsMixin, _PanelNotificationsMixin, _PanelBusRuntimeMixin, _PanelAvatarLifecycleMixin, _PanelAvatarMixin, _PanelKnowledgeMixin, _PanelSupportMixin, _PanelFilesMixin, _PanelAccountsMixin, _PanelWindowMixin, QMainWindow):
     PAGE_HOME, PAGE_CHAT, PAGE_REMIND, PAGE_MEMORY, PAGE_ACTIONS, PAGE_SETTINGS, PAGE_LOG = range(7)
     # v0.9.0 «Личный Ной»: новые личные разделы
     PAGE_USERS, PAGE_CONTACTS, PAGE_SKILLS, PAGE_PROJECTS, PAGE_FILES = range(7, 12)

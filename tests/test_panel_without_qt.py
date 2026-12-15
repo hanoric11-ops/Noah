@@ -40,6 +40,10 @@ def _read_panel_bundle() -> str:
         "panel_memory_mixin.py", "panel_studio_mixin.py", "panel_tools_pages_mixin.py",
         "panel_bus_dispatch_mixin.py", "panel_provider_settings_mixin.py", "panel_security_hosts_mixin.py",
         "panel_home_dashboard_mixin.py", "panel_home_widgets_mixin.py",
+        "panel_shell_controls_mixin.py", "panel_voice_controls_mixin.py", "panel_profile_controls_mixin.py",
+        "panel_avatar_setup_mixin.py", "panel_avatar_persona_mixin.py", "panel_island_lifecycle_mixin.py",
+        "panel_avatar_page_mixin.py", "panel_avatar_preview_mixin.py", "panel_avatar_gallery_mixin.py",
+        "panel_chat_render_mixin.py", "panel_chat_input_mixin.py", "panel_proactive_mixin.py", "panel_sessions_mixin.py",
         "panel_avatar_lifecycle_mixin.py", "panel_lifecycle_mixin.py", "panel_window_mixin.py", "panel_accounts_mixin.py",
         "panel_files_mixin.py", "panel_support_mixin.py", "panel_knowledge_mixin.py", "panel_avatar_mixin.py",
     )]

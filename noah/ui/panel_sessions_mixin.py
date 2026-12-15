@@ -1,0 +1,131 @@
+""" Panelsessionsmixin feature mixin."""
+from __future__ import annotations
+
+from noah import APP_NAME
+from PySide6.QtWidgets import QMessageBox, QMenu, QListWidgetItem
+from PySide6.QtCore import Qt
+import time
+
+
+class _PanelSessionsMixin:
+    """Panel implementation for chat, proactive UI, and session workflows."""
+
+    def _open_session_by_id(self, sid: str) -> None:
+        if not sid:
+            return
+        self._clear_chat()
+        self._current_session = sid
+        self._set_status("idle")
+        self.bus.send({"type": "chat.open_session", "session": sid, "switch": True})
+        self._switch_page(self.PAGE_CHAT)
+
+    def _new_session(self) -> None:
+        self.bus.send({"type": "chat.new_session"})
+        self._clear_chat()
+        self._current_session = ""
+        self._set_status("idle")
+        self._append_bubble("noah", "Начинаем новый диалог. Чем могу помочь?", brain="система")
+        self._switch_page(self.PAGE_CHAT)
+        self._sessions_refresh.start()
+
+    def _session_menu(self, pos) -> None:
+        """v0.19.0: правый клик по диалогу в истории — «Удалить диалог»."""
+        item = self.sessions_list.itemAt(pos)
+        if item is None:
+            return
+        sid = item.data(Qt.UserRole)
+        if not sid:
+            return
+        m = QMenu(self.sessions_list)
+        act_del = m.addAction("🗑  Удалить диалог")
+        chosen = m.exec(self.sessions_list.mapToGlobal(pos))
+        if chosen is not act_del:
+            return
+        answer = QMessageBox.question(
+            self, APP_NAME,
+            "Удалить этот диалог целиком? Восстановить нельзя.",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer != QMessageBox.Yes:
+            return
+        self.bus.send({"type": "memory.session.delete", "session": sid})
+        if sid == self._current_session:
+            self._clear_chat()
+            self._current_session = ""
+        self._sessions_refresh.start()
+
+    def _delete_all_sessions(self) -> None:
+        """v0.19.0: удалить ВСЕ диалоги активного профиля (с подтверждением)."""
+        n = len(getattr(self, "_sessions", {}) or {})
+        answer = QMessageBox.question(
+            self, APP_NAME,
+            f"Удалить ВСЕ диалоги этого профиля?\n\n"
+            f"Сейчас в истории: {n} диалог(ов). Будут стёрты все сообщения —\n"
+            "восстановить нельзя. Диалоги других профилей не тронем.",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer != QMessageBox.Yes:
+            return
+        self.bus.send({"type": "memory.clear"})
+        self._clear_chat()
+        self._current_session = ""
+        self._append_bubble(
+            "noah",
+            "Все диалоги удалены. Начинаем с чистого листа — чем займёмся?",
+            brain="система")
+        self._sessions_refresh.start()
+
+    def _on_session_clicked(self, item: QListWidgetItem) -> None:
+        sid = item.data(Qt.UserRole)
+        if not sid or sid == self._current_session:
+            return
+        self._open_session_by_id(sid)
+
+    def _on_recent_clicked(self, item: QListWidgetItem) -> None:
+        sid = item.data(Qt.UserRole)
+        if sid:
+            self._open_session_by_id(sid)
+
+    def _render_history(self, items: list[dict]) -> None:
+        self._clear_chat()
+        self._last_user_prompt = ""
+        self._regen_answers = []
+        self._regen_variant_num = 1
+        if not items:
+            self._append_bubble("noah", "(в этом диалоге пока нет сообщений)", brain="система")
+            return
+        for m in items:
+            role = m.get("role", "assistant")
+            txt = str(m.get("content", "") or "")
+            if role == "user" and txt.strip():
+                self._last_user_prompt = txt.strip()
+                self._regen_answers = []
+            elif role == "assistant" and txt.strip() and self._last_user_prompt:
+                self._regen_answers.append(txt.strip())
+            self._append_bubble(role, txt, m.get("brain") or "", m.get("ts"))
+
+    def _fill_sessions(self, items: list[dict], current: str) -> None:
+        self._current_session = current or self._current_session
+        self._sessions = {it["session"]: it for it in items}
+        self.sessions_list.blockSignals(True)
+        self.recent_list.blockSignals(True)
+        self.home_recent.blockSignals(True)
+        self.sessions_list.clear()
+        self.recent_list.clear()
+        self.home_recent.clear()
+        for i, it in enumerate(items):
+            title = it.get("title", "Диалог")
+            mark = "● " if it["session"] == self._current_session else ""
+            when = time.strftime("%d.%m %H:%M", time.localtime(it.get("started", time.time())))
+            row = QListWidgetItem(f"{mark}{title}\n   {when} · сообщений: {it.get('messages', 0)}")
+            row.setData(Qt.UserRole, it["session"])
+            row.setToolTip(title)
+            self.sessions_list.addItem(row)
+            if i < 5:
+                short = f"{title[:40]}\n   {when}" if len(title) > 40 else f"{title}\n   {when}"
+                mini = QListWidgetItem(short)
+                mini.setData(Qt.UserRole, it["session"])
+                self.recent_list.addItem(mini)
+                mini2 = QListWidgetItem(short)
+                mini2.setData(Qt.UserRole, it["session"])
+                self.home_recent.addItem(mini2)
+        for wdg in (self.sessions_list, self.recent_list, self.home_recent):
+            wdg.blockSignals(False)
