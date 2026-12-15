@@ -11,8 +11,7 @@ from noah import supervisor as supervisor_mod
 class _PanelSettingsCoreMixin:
     """Construct the profile, model, routing, privacy, and integration sections."""
 
-    def _build_settings_core_sections(self, w, iv):
-        _spec_boxes: list = []
+    def _build_settings_identity_profiles(self, iv):
         gb_me = QGroupBox("Знакомство")
         self._reg_i18n(gb_me, "settings.gb.me", "title")
         flm = QFormLayout(gb_me)
@@ -61,6 +60,7 @@ class _PanelSettingsCoreMixin:
         iv.addWidget(gb_prof)
         self._settings_extra.append(gb_prof)
 
+    def _build_settings_local_brain(self, iv):
         gb_local = QGroupBox("Локальный мозг (Ollama / llama.cpp PrismML) — основной")
         self._reg_i18n(gb_local, "settings.gb.local", "title")
         fl = QFormLayout(gb_local)
@@ -271,6 +271,7 @@ class _PanelSettingsCoreMixin:
         fl.addRow(fast_hint)
         iv.addWidget(gb_local)
 
+    def _build_settings_cloud_brain(self, iv):
         gb_cloud = QGroupBox("Облачный мозг (ускорение, бесплатный тариф)")
         self._reg_i18n(gb_cloud, "settings.gb.cloud", "title")
         flc = QFormLayout(gb_cloud)
@@ -324,6 +325,7 @@ class _PanelSettingsCoreMixin:
         flc.addRow(key_help_row)
         iv.addWidget(gb_cloud)
 
+    def _build_settings_specialists(self, iv, spec_boxes):
         # мозги-специалисты (Фаза 4.6 «Три мозга») — поиск и саморазвитие
         spec_cfg = self.cfg["brains"].get("specialists", {})
         self._spec_widgets: dict[str, dict] = {}
@@ -381,6 +383,7 @@ class _PanelSettingsCoreMixin:
                                         "key": ed_key, "model": ed_model,
                                         "base_url": ed_base}
 
+    def _build_settings_routing(self, iv):
         gb_route = QGroupBox("Маршрутизация, поведение и безопасность")
         self._reg_i18n(gb_route, "settings.gb.route", "title")
         flr = QFormLayout(gb_route)
@@ -453,6 +456,7 @@ class _PanelSettingsCoreMixin:
         self._reg_form_row(flr, "Сетевой щит:", _guard_simple_row, "settings.lbl.net_shield")
         iv.addWidget(gb_route)
 
+    def _build_settings_selfdev_usage(self, iv):
         # Саморазвитие: приоритет фонового анализа при работе ПК + ночной режим
         _mcfg = self.cfg.get("mind", {})
         gb_selfdev = QGroupBox("Саморазвитие (приоритет фона при работе ПК + ночной режим)")
@@ -594,6 +598,16 @@ class _PanelSettingsCoreMixin:
         self.cb_usage_monitor_apps.toggled.connect(_refresh_usage_status)
         _refresh_usage_status()
         iv.addWidget(gb_usage)
+        return gb_selfdev, gb_usage
+
+    def _build_settings_core_sections(self, w, iv):
+        _spec_boxes: list = []
+        self._build_settings_identity_profiles(iv)
+        self._build_settings_local_brain(iv)
+        self._build_settings_cloud_brain(iv)
+        self._build_settings_specialists(iv, _spec_boxes)
+        self._build_settings_routing(iv)
+        gb_selfdev, gb_usage = self._build_settings_selfdev_usage(iv)
 
         # Интеграции: Почта IMAP/SMTP (Яндекс, Mail.ru, Gmail, несколько ящиков) и VirusTotal API
         _ecfg = self.cfg.get("email", {})
