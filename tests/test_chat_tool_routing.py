@@ -88,6 +88,22 @@ def test_appgen_operations_still_route_to_appgen_tools():
     )
 
 
+def test_studio_information_questions_do_not_enable_studio_tools():
+    for query in ("What is Studio?", "What is ComfyUI?"):
+        assert detect_task_profile(query) == "chat"
+        assert "studio_generate_image" not in _selected(
+            query, ("studio_generate_image", "studio_status", "appgen_generate")
+        )
+
+
+def test_studio_product_operations_route_to_studio_tools():
+    query = "Open the Studio gallery"
+    assert detect_task_profile(query) == "studio"
+    assert "studio_gallery" in _selected(
+        query, ("studio_gallery", "studio_generate_image", "appgen_generate")
+    )
+
+
 def test_task_guidance_preserves_chat_first_and_confirmation_contracts():
     appgen = task_profile_guidance("appgen", "ru")
     assert "не отправляй пользователя в отдельный раздел" in appgen

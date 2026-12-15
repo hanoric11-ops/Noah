@@ -26,6 +26,13 @@ _APPGEN_ACTION_TERMS = (
     "style", "обнов", "update", "исправ", "fix", "inspect", "проверь",
     "status", "статус", "deploy", "опубликуй",
 )
+_STUDIO_DOMAIN_TERMS = ("studio", "comfyui", "comfy", "студия", "студию", "студии", "студий")
+_STUDIO_ACTION_TERMS = (
+    "status", "статус", "gallery", "галере", "history", "истори", "style",
+    "стил", "engine", "движок", "generate", "генер", "create", "созда",
+    "make", "сдела", "save", "сохрани", "delete", "удали", "list", "список",
+    "покажи", "show", "open", "открой", "render", "рендер",
+)
 _CREATIVE_OUTPUT_TERMS = (
     "картинк", "изображен", "иллюстрац", "логотип", "обложк", "видео",
     "ролик", "музык", "песн", "трек", "рассказ", "комикс", "нарисуй",
@@ -37,6 +44,13 @@ _CREATIVE_OUTPUT_TERMS = (
 def _is_creation_request(text: str, targets: tuple[str, ...]) -> bool:
     return any(verb in text for verb in _CREATE_VERBS) and any(
         target in text for target in targets
+    )
+
+
+def _is_studio_operation(text: str) -> bool:
+    """Match an operation on Studio without treating product mentions as commands."""
+    return any(term in text for term in _STUDIO_DOMAIN_TERMS) and any(
+        term in text for term in _STUDIO_ACTION_TERMS
     )
 
 
@@ -135,7 +149,7 @@ def select_tools_for_query(
         ))
     ):
         keep.update({"ui_ux_design", "design_unslop", "appgen_generate", "appgen_list", "appgen_status", "appgen_autofix", "appgen_branch", "appgen_files", "appgen_inspect", "appgen_iterate", "appgen_logs", "appgen_open", "appgen_payment_snippet", "appgen_rollback", "appgen_stop", "appgen_style"})
-    if creative_output_request or any(k in low for k in ("картинк", "рису", "изображ", "фото", "видео", "ролик", "музык", "книг", "рассказ", "галере", "истори", "стил", "голос", "озвуч", "студ", "comfy", "moneyprinter", "tts", "клон", "трек", "плеер", "песн", "диктов", "draw", "image", "picture", "video", "music", "song")):
+    if creative_output_request or _is_studio_operation(low) or any(k in low for k in ("картинк", "рису", "изображ", "фото", "видео", "ролик", "музык", "книг", "рассказ", "галере", "истори", "стил", "голос", "озвуч", "moneyprinter", "tts", "клон", "трек", "плеер", "песн", "диктов", "draw", "image", "picture", "video", "music", "song")):
         keep.update({"studio_generate_image", "studio_text", "studio_video", "studio_movie", "studio_status", "studio_book", "studio_engine", "studio_gallery", "studio_history", "studio_style_list", "studio_style_delete", "studio_style_save", "voice_studio", "music_now_playing", "music_control", "music_search_play", "voice_dictation", "app_volume_mixer"})
     if any(k in low for k in ("аватар", "3d", "vrm", "glb", "gltf", "stl", "obj", "cad", "чертёж", "чертеж", "фланец", "шестерн", "болт", "корпус", "кружк", "печат", "спрайт", "рендер", "персонаж", "личност", "роль", "персон", "импорт")):
         keep.update({"avatar_list", "avatar_select", "avatar_add_file", "avatar_add_folder", "avatar_remove", "avatar_render", "cad_model_3d", "persona_list", "persona_set", "persona_off", "persona_import", "persona_delete"})
@@ -169,8 +183,8 @@ def detect_task_profile(text: str) -> str:
     )
     if app_creation or app_operation:
         return "appgen"
-    if _is_creation_request(low, _CREATIVE_OUTPUT_TERMS) or any(
-        k in low for k in ("картинк", "нарисуй", "сгенерируй видео", "книг", "комикс", "studio", "comfyui")
+    if _is_creation_request(low, _CREATIVE_OUTPUT_TERMS) or _is_studio_operation(low) or any(
+        k in low for k in ("картинк", "нарисуй", "сгенерируй видео", "книг", "комикс")
     ):
         return "studio"
     if any(k in low for k in ("документ", "pdf", "docx", "поиск по файлам", "rag", "таблиц")):
