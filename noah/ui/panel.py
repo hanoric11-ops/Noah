@@ -201,53 +201,6 @@ class Panel(_PanelLifecycleMixin, _PanelControlsMixin, _PanelNavigationHomeMixin
 
     # ================================================== рамка: ресайз и путь
     # ================================================== каркас
-    def _build_ui(self) -> None:
-        central = Backdrop()
-        v = QVBoxLayout(central)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(0)
-        self.titlebar = TitleBar(self)
-        v.addWidget(self.titlebar)
-        # v0.9.14 «закон загрузок»: полоска видна на ЛЮБОЙ странице —
-        # хозяин всегда видит, что Ной качает и сколько осталось
-        v.addWidget(self._build_dl_strip())
-        body = QHBoxLayout()
-        body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(0)
-        body.addWidget(self._build_sidebar())
-        right_shell = QWidget()
-        rv_shell = QVBoxLayout(right_shell)
-        rv_shell.setContentsMargins(0, 0, 0, 0)
-        rv_shell.setSpacing(0)
-        rv_shell.addWidget(self._build_stack(), 1)
-        rv_shell.addWidget(self._build_command_dock())
-        body.addWidget(right_shell, 1)
-        v.addLayout(body, 1)
-        if self._frameless:
-            grip = QSizeGrip(central)
-            grip.setFixedSize(14, 14)
-            v.addWidget(grip, 0, Qt.AlignBottom | Qt.AlignRight)
-            # v0.9.1: запасной ресайз мышью — фильтр на фоне и шапке
-            self._install_resize_fallback(central)
-            self._install_resize_fallback(self.titlebar)
-        # v0.9.1: «свет рядом с курсором» (наш вариант, отключается в настройках).
-        # Курсор опрашиваем таймером — события мыши над дочерними виджетами
-        # не доходят до фона, а опрос 25 раз в секунду дешевле фильтра на всё приложение.
-        self.glow = None
-        self._glow_timer2 = None
-        if bool(self.cfg.get("ui", {}).get("cursor_glow", True)):
-            self.glow = CursorGlow(central)
-            self.glow.hide()
-            self._glow_timer2 = QTimer(self)
-            self._glow_timer2.setInterval(100)  # v0.30.2: 40мс→100мс — 25→10 кадр/с, меньше нагрузка на ЦП
-            self._glow_timer2.timeout.connect(self._glow_follow_cursor)
-            self._glow_timer2.start()
-        self.setCentralWidget(central)
-        if getattr(self, "_ui_lang", "ru") == "ru":
-            try:
-                ui_tooltips.apply_panel_tooltips(self)
-            except Exception:
-                pass
 
 
 
