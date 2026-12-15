@@ -1117,6 +1117,9 @@ def test_chat_error_recovery_uses_legacy_journal_hook_and_keeps_guardian_block(t
     import noah.supervisor as supervisor_mod
 
     core, _cfgmod = _make_stub_core(tmp_path, monkeypatch)
+    # Isolate overflow handling from ambient guardian policy state. The
+    # explicit guardian-block assertion below covers that path separately.
+    monkeypatch.setattr(supervisor_mod, "find_whitelist_block_in_exception", lambda _exc: None)
     core._config.setdefault("helix", {})["trace_enabled"] = False
     core._journal_file = "journal.log"
     logged = []

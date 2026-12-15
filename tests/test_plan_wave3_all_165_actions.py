@@ -363,6 +363,7 @@ def test_wave3_all_165_actions_safe_confirm_and_dynamic(tmp_path, monkeypatch):
         "cleanup_leftovers_scan": {"min_age_days": 1},
         "cleanup_report": {"max_age_days": 7},
         "cleanup_status": {},
+        "cores_status": {"probe": False},
         "code_agent": {"action": "inspect", "root_path": str(fx["work"])},
         "code_review_gate": {"path": str(fx["py"])},
         "codebase_security_audit": {"path": str(fx["work"]), "max_files": 10},
@@ -478,6 +479,12 @@ def test_wave3_all_165_actions_safe_confirm_and_dynamic(tmp_path, monkeypatch):
         "studio_style_delete": {"name": "wave3_style"},
         "studio_video": {"prompt": "moving clouds"},
         "sync_prepare_bundle": {"share": False},
+    }
+
+    # Medium-действия проверяются отдельно: это явно не safe и не confirm.
+    medium_cases: dict[str, dict] = {
+        "cores_health": {"tick": False},
+        "cores_control": {"name": "main", "op": "status"},
     }
 
     # ------------------------------------------------------------------
@@ -646,13 +653,22 @@ def test_wave3_all_165_actions_safe_confirm_and_dynamic(tmp_path, monkeypatch):
     expected_safe = {k for k, v in REGISTRY.items() if v.risk == "safe"}
     expected_confirm = {k for k, v in REGISTRY.items() if v.risk == "confirm"}
     expected_dynamic = {k for k, v in REGISTRY.items() if callable(v.risk)}
+    expected_medium = {k for k, v in REGISTRY.items() if v.risk == "medium"}
     assert set(safe_cases) == expected_safe, f"Несхождение SAFE: {set(safe_cases) ^ expected_safe}"
     assert set(confirm_cases) == expected_confirm, f"Несхождение CONFIRM: {set(confirm_cases) ^ expected_confirm}"
     assert set(dynamic_cases) == expected_dynamic, f"Несхождение DYNAMIC: {set(dynamic_cases) ^ expected_dynamic}"
-    assert len(safe_cases) + len(confirm_cases) + len(dynamic_cases) == len(REGISTRY)
+    assert set(medium_cases) == expected_medium, f"Несхождение MEDIUM: {set(medium_cases) ^ expected_medium}"
+    assert len(safe_cases) + len(confirm_cases) + len(dynamic_cases) + len(medium_cases) == len(REGISTRY)
 
-    # --- Выполнение 78 SAFE ---
     failures: list[str] = []
+
+    # --- Выполнение MEDIUM (только явно read-only/status параметры) ---
+    for name, args in medium_cases.items():
+        out, ran, risk = run_through_gate(name, args, allow=True)
+        if risk != "medium" or not ran or not isinstance(out, str) or not out.strip() or "Traceback" in out:
+            failures.append(f"MEDIUM {name}: risk={risk}, ran={ran}, out={out!r}")
+
+    # --- Выполнение SAFE ---
     for name, args in safe_cases.items():
         out, ran, risk = run_through_gate(name, args, allow=True)
         if risk != "safe" or not ran or not isinstance(out, str) or not out.strip() or "Traceback" in out:
