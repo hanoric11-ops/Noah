@@ -40,6 +40,10 @@ def _read_panel_bundle() -> str:
         "panel_memory_mixin.py", "panel_studio_mixin.py", "panel_tools_pages_mixin.py",
         "panel_bus_dispatch_mixin.py", "panel_provider_settings_mixin.py", "panel_security_hosts_mixin.py",
         "panel_bus_message_handlers_mixin.py",
+        "panel_bus_chat_voice_handlers_mixin.py",
+        "panel_bus_action_notification_handlers_mixin.py",
+        "panel_bus_core_state_handlers_mixin.py",
+        "panel_bus_feature_result_handlers_mixin.py",
         "panel_home_dashboard_mixin.py", "panel_home_widgets_mixin.py",
         "panel_shell_controls_mixin.py", "panel_voice_controls_mixin.py", "panel_profile_controls_mixin.py",
         "panel_avatar_setup_mixin.py", "panel_avatar_persona_mixin.py", "panel_island_lifecycle_mixin.py",
@@ -247,6 +251,57 @@ def test_panel_module_imports_with_stub_qt():
     """
     with stub_qt_panel() as mod:
         assert hasattr(mod, "Panel")
+        mro = mod.Panel.__mro__
+        assert len(mro) == len(set(mro)), "Panel MRO содержит повторяющиеся классы"
+        mro_names = [cls.__name__ for cls in mro]
+        for name in (
+            "_PanelBusChatVoiceHandlersMixin",
+            "_PanelBusActionNotificationHandlersMixin",
+            "_PanelBusCoreStateHandlersMixin",
+            "_PanelBusFeatureResultHandlersMixin",
+            "_PanelBusDispatchMixin",
+        ):
+            assert mro_names.count(name) == 1, f"MRO должен содержать {name} ровно один раз"
+        assert max(mro_names.index(name) for name in mro_names if name.endswith("HandlersMixin")) < mro_names.index("_PanelBusDispatchMixin")
+
+
+def test_bus_dispatch_has_one_handler_for_each_message_type():
+    """Диспетчер покрывает все типы сообщений ровно одним специализированным обработчиком."""
+    from tests.panel_source import panel_implementation_source
+
+    tree = ast.parse(panel_implementation_source())
+    dispatch_cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "_PanelBusDispatchMixin")
+    dispatch = next(n for n in dispatch_cls.body if isinstance(n, ast.FunctionDef) and n.name == "_on_bus")
+    root = next(n for n in dispatch.body if isinstance(n, ast.If))
+    mapping: dict[str, str] = {}
+    branch = root
+    while True:
+        values: list[str] = []
+        if isinstance(branch.test, ast.Compare):
+            for value in branch.test.comparators:
+                if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                    values.append(value.value)
+                elif isinstance(value, (ast.Tuple, ast.List)):
+                    values.extend(item.value for item in value.elts if isinstance(item, ast.Constant) and isinstance(item.value, str))
+        assert len(branch.body) == 1 and isinstance(branch.body[0], ast.Return)
+        call = branch.body[0].value
+        assert isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+        handler = call.func.attr
+        for message_type in values:
+            assert message_type not in mapping, f"Дублируется диспетчеризация {message_type}"
+            mapping[message_type] = handler
+        if not branch.orelse:
+            break
+        assert len(branch.orelse) == 1 and isinstance(branch.orelse[0], ast.If)
+        branch = branch.orelse[0]
+
+    implementations = {
+        node.name
+        for cls in tree.body if isinstance(cls, ast.ClassDef) and cls.name.endswith("HandlersMixin")
+        for node in cls.body if isinstance(node, ast.FunctionDef) and node.name.startswith("_handle_bus_")
+    }
+    assert set(mapping.values()) == implementations
+    assert len(mapping) == 71
 
 
 def test_settings_page_source_mentions_blue_only():
