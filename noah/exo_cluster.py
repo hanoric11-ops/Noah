@@ -60,6 +60,32 @@ def _exo_enabled(cfg: dict | None = None) -> bool:
     return bool((((c.get("brains") or {}).get("exo") or {}).get("enabled", False)))
 
 
+def _is_loopback_url(url: str) -> bool:
+    try:
+        host = urllib.parse.urlparse(url).hostname or ""
+        return host.lower() == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _exo_transport_allowed(url: str, cfg: dict) -> bool:
+    """LAN/WAN узлам требуются HTTPS и явный Bearer-токен; loopback может быть HTTP."""
+    if not is_safe_exo_url(url):
+        return False
+    if _is_loopback_url(url):
+        return True
+    exo_cfg = ((cfg.get("brains") or {}).get("exo") or {})
+    parsed = urllib.parse.urlparse(url)
+    return parsed.scheme == "https" and bool(str(exo_cfg.get("api_key") or "").strip())
+
+
+def _exo_headers(url: str, cfg: dict) -> dict[str, str]:
+    if _is_loopback_url(url):
+        return {}
+    token = str((((cfg.get("brains") or {}).get("exo") or {}).get("api_key")) or "").strip()
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
 def configured_exo_nodes(cfg: dict | None = None) -> list[str]:
     """Вернуть проверенный список узлов только для явно включённого exo."""
     c = cfg if isinstance(cfg, dict) else (load_config() or {})
@@ -69,24 +95,29 @@ def configured_exo_nodes(cfg: dict | None = None) -> list[str]:
     out: list[str] = []
     for item in raw:
         u = str(item or "").strip().rstrip("/")
-        if u and is_safe_exo_url(u) and u not in out:
+        if u and _exo_transport_allowed(u, c) and u not in out:
             out.append(u)
-    return out or list(DEFAULT_EXO_NODES)
+    return out
 
 
 def probe_exo_cluster(nodes: list[str] | None = None, timeout_s: float = 0.8) -> dict:
     """Опросить настроенные узлы exo (/v1/models) без широковещательного скана."""
-    if not _exo_enabled():
+    cfg = load_config() or {}
+    if not _exo_enabled(cfg):
         return {"enabled": False, "total": 0, "online": 0, "nodes": []}
     import requests
 
-    targets = [u.rstrip("/") for u in (nodes or configured_exo_nodes()) if is_safe_exo_url(u)]
+    candidates = nodes if nodes is not None else configured_exo_nodes(cfg)
+    targets = [u.rstrip("/") for u in candidates if _exo_transport_allowed(u, cfg)]
     results: list[dict] = []
     online = 0
     for base in targets:
         try:
             r = requests.get(
-                f"{base}/v1/models", timeout=timeout_s, allow_redirects=False
+                f"{base}/v1/models",
+                timeout=timeout_s,
+                allow_redirects=False,
+                headers=_exo_headers(base, cfg),
             )
             if r.status_code == 200:
                 data = r.json() if r.content else {}
@@ -112,7 +143,8 @@ def dispatch_exo_task(
     timeout_s: float = 30.0,
 ) -> tuple[bool, str]:
     """Отправить задачу на разрешённый узел exo с DLP-контролем (confirm)."""
-    if not _exo_enabled():
+    cfg = load_config() or {}
+    if not _exo_enabled(cfg):
         return False, "LAN-кластер exo выключен в настройках (brains.exo.enabled=false)."
     import requests
 
@@ -126,8 +158,11 @@ def dispatch_exo_task(
 
     if str(node or "").strip():
         target = str(node).strip().rstrip("/")
-        if not is_safe_exo_url(target):
-            return False, f"Узел exo отклонён политикой безопасности: {target}"
+        if not _exo_transport_allowed(target, cfg):
+            return False, (
+                "Узел exo отклонён политикой безопасности: для LAN/WAN требуется "
+                "HTTPS и настроенный brains.exo.api_key."
+            )
     else:
         st = probe_exo_cluster()
         online_nodes = [n for n in st["nodes"] if n["online"]]
@@ -148,6 +183,7 @@ def dispatch_exo_task(
             json=payload,
             timeout=timeout_s,
             allow_redirects=False,
+            headers=_exo_headers(target, cfg),
         )
         if r.status_code != 200:
             return False, f"exo HTTP {r.status_code}: {r.text[:250]}"

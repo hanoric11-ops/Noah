@@ -261,12 +261,12 @@ def test_exo_cluster_security_and_dispatch(monkeypatch):
     monkeypatch.setattr(
         requests,
         "get",
-        lambda url, timeout=0.8, allow_redirects=True: _FakeResp(200, {"data": [{"id": "qwen3-4b-exo"}]}),
+        lambda url, timeout=0.8, allow_redirects=True, headers=None: _FakeResp(200, {"data": [{"id": "qwen3-4b-exo"}]}),
     )
     monkeypatch.setattr(
         requests,
         "post",
-        lambda url, json=None, timeout=30.0, allow_redirects=True: _FakeResp(
+        lambda url, json=None, timeout=30.0, allow_redirects=True, headers=None: _FakeResp(
             200, {"choices": [{"message": {"content": "Ответ от LAN-кластера"}}]}
         ),
     )
@@ -301,6 +301,50 @@ def test_exo_disabled_fails_closed_without_network(monkeypatch):
     assert exo.probe_exo_cluster() == {"enabled": False, "total": 0, "online": 0, "nodes": []}
     ok, message = exo.dispatch_exo_task("hello")
     assert not ok and "выключен" in message
+
+
+def test_exo_remote_nodes_require_https_and_bearer_auth(monkeypatch):
+    import requests
+    from noah import exo_cluster as exo
+
+    cfg = {
+        "brains": {
+            "exo": {
+                "enabled": True,
+                "nodes": ["http://192.168.1.40:52415"],
+                "api_key": "",
+            }
+        }
+    }
+    monkeypatch.setattr(exo, "load_config", lambda: cfg)
+    assert exo.configured_exo_nodes() == []
+    ok, message = exo.dispatch_exo_task("hello", node="http://192.168.1.40:52415")
+    assert not ok and "HTTPS" in message
+
+    cfg["brains"]["exo"]["nodes"] = ["https://192.168.1.40:52415"]
+    cfg["brains"]["exo"]["api_key"] = "node-secret"
+    assert exo.configured_exo_nodes() == ["https://192.168.1.40:52415"]
+    captured = {}
+
+    class _Response:
+        status_code = 200
+        content = b'{"choices":[{"message":{"content":"ok"}}]}'
+        text = "ok"
+
+        @staticmethod
+        def json():
+            return {"choices": [{"message": {"content": "ok"}}]}
+
+    def _post(url, **kwargs):
+        captured["url"] = url
+        captured.update(kwargs)
+        return _Response()
+
+    monkeypatch.setattr(requests, "post", _post)
+    ok, result = exo.dispatch_exo_task("hello", node="https://192.168.1.40:52415")
+    assert ok and result.endswith("ok")
+    assert captured["allow_redirects"] is False
+    assert captured["headers"] == {"Authorization": "Bearer node-secret"}
 
 
 def test_panel_actions_filter_and_quick_tiles():
