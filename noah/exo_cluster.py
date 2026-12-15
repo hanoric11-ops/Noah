@@ -163,6 +163,8 @@ def dispatch_exo_task(
                 "Узел exo отклонён политикой безопасности: для LAN/WAN требуется "
                 "HTTPS и настроенный brains.exo.api_key."
             )
+        if target not in configured_exo_nodes(cfg):
+            return False, "Узел exo не входит в явно настроенный список brains.exo.nodes."
     else:
         st = probe_exo_cluster()
         online_nodes = [n for n in st["nodes"] if n["online"]]

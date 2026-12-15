@@ -324,6 +324,10 @@ def test_exo_remote_nodes_require_https_and_bearer_auth(monkeypatch):
     cfg["brains"]["exo"]["nodes"] = ["https://192.168.1.40:52415"]
     cfg["brains"]["exo"]["api_key"] = "node-secret"
     assert exo.configured_exo_nodes() == ["https://192.168.1.40:52415"]
+    ok, message = exo.dispatch_exo_task(
+        "hello", node="https://192.168.1.41:52415"
+    )
+    assert not ok and "настроенный список" in message
     captured = {}
 
     class _Response:
