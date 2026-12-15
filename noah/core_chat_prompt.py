@@ -148,7 +148,20 @@ def build_chat_prompt(
         try:
             from noah.core_chat_routing import detect_task_profile, task_profile_guidance
             _task_profile = detect_task_profile(str(content or ""))
-            _task_guidance = task_profile_guidance(_task_profile, _act_lang)
+            if scope is not None and scope.tier in {"unverified", "verified"}:
+                _is_ru_task_lang = str(_act_lang or "").lower().startswith("ru")
+                _task_guidance = (
+                    "Для этого уровня доступны только ограниченные инструменты. "
+                    "Если запрошенное действие нельзя выполнить доступными инструментами, "
+                    "прямо объясни ограничение; не обещай выполнение и не утверждай, "
+                    "что действие уже выполнено."
+                    if _is_ru_task_lang else
+                    "This access tier has a restricted set of tools. If the requested action "
+                    "cannot be performed with the available tools, state that limitation "
+                    "clearly; do not promise or claim that the action was completed."
+                )
+            else:
+                _task_guidance = task_profile_guidance(_task_profile, _act_lang)
             if _task_guidance:
                 _sys_prompt += f"\n\n{_task_guidance}"
         except Exception:

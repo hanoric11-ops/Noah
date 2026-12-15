@@ -113,9 +113,16 @@ def test_informational_product_question_gets_no_task_specific_guidance() -> None
     assert "For programming" not in system_text
 
 
-def test_unverified_scope_gets_task_guidance_without_owner_identity() -> None:
+@pytest.mark.parametrize(
+    ("language", "restricted_text"),
+    [("en", "restricted set of tools"), ("ru", "ограниченные инструменты")],
+)
+def test_unverified_scope_gets_task_guidance_without_owner_identity(
+    language: str,
+    restricted_text: str,
+) -> None:
     prompt = _build_prompt(
-        _Core("en"),
+        _Core(language),
         "Fix this bug in my code",
         scope=SimpleNamespace(tier="unverified", can_read_long_term=False, profile="guest"),
         scoped_mgr=_ScopedMemory(),
@@ -123,7 +130,8 @@ def test_unverified_scope_gets_task_guidance_without_owner_identity() -> None:
     )
 
     system_text = _system_text(prompt)
-    assert "For programming" in system_text
+    assert "For programming" not in system_text
+    assert restricted_text in system_text
     assert "unverified" in system_text
     assert "OWNER_NAME_SHOULD_NOT_LEAK" not in system_text
 
@@ -167,11 +175,11 @@ class _RecordingRouter:
             set(), {"appgen_generate", "studio_generate_image", "code_agent"}, "owner", True,
         ),
         (
-            "Generate an image of a cat", "en", "studio", "For creative work",
+            "Generate an image of a cat", "en", "studio", "restricted set of tools",
             set(), {"appgen_generate", "studio_generate_image", "studio_video"}, "unverified", False,
         ),
         (
-            "Create a mobile app for budgeting", "en", "appgen", "For app creation",
+            "Create a mobile app for budgeting", "en", "appgen", "restricted set of tools",
             set(), {"appgen_generate", "studio_generate_image", "code_agent"}, "verified", False,
         ),
     ],
