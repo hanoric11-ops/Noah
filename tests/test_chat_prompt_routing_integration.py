@@ -145,21 +145,45 @@ def test_unverified_scope_guidance_is_localized(language: str, restricted_text: 
     assert restricted_text in _system_text(prompt)
 
 
-def test_task_guidance_survives_context_compression() -> None:
-    core = _Core("en")
+@pytest.mark.parametrize(
+    ("query", "language", "scope_tier", "expected"),
+    [
+        ("Create a mobile app for budgeting", "en", "owner", "after system approval"),
+        ("Generate an image of a cat", "en", "owner", "resource-heavy generation"),
+        ("Проверь этот Python-код", "ru", "owner", "обязательного подтверждения"),
+        ("Create a mobile app", "ru", "unverified", "ограниченные инструменты"),
+    ],
+)
+def test_task_guidance_survives_context_compression(
+    query: str,
+    language: str,
+    scope_tier: str,
+    expected: str,
+) -> None:
+    core = _Core(language)
     core._config["brains"]["local"].update({"num_ctx": 1024, "num_predict": 1024})
     core._context_compressor = ContextCompressor()
+    scope = (
+        SimpleNamespace(tier=scope_tier, can_read_long_term=False, profile="guest")
+        if scope_tier == "unverified"
+        else None
+    )
+    scoped_mgr = _ScopedMemory() if scope is not None else None
 
-    prompt = _build_prompt(core, "Create a mobile app for budgeting")
+    prompt = _build_prompt(
+        core,
+        query,
+        scope=scope,
+        scoped_mgr=scoped_mgr,
+        is_default_owner=scope is None,
+    )
 
     guidance_blocks = [
         str(message.get("content", ""))
         for message in prompt.messages
-        if message.get("role") == "system"
-        and "For app creation" in str(message.get("content", ""))
+        if message.get("role") == "system" and expected in str(message.get("content", ""))
     ]
     assert guidance_blocks
-    assert any("after system approval" in block for block in guidance_blocks)
 
 
 class _RecordingRouter:
