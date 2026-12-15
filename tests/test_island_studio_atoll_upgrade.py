@@ -262,7 +262,8 @@ def test_clean_room_no_third_party_island_license_and_panel_crlf():
     # panel.py сохраняет строгий CRLF и все новые подключения сигналов
     raw = (ROOT / "noah/ui/panel.py").read_bytes()
     assert raw.replace(b"\r\n", b"").count(b"\n") == 0
-    panel_txt = raw.decode("utf-8")
+    from tests.panel_source import panel_implementation_source
+    panel_txt = panel_implementation_source()
     for marker in (
         "cb_island_minimal",
         "cb_island_fs_hide",

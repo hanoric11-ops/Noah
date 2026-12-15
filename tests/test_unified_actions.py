@@ -180,7 +180,8 @@ def test_ui_icons_svg_valid():
 
 def test_panel_uses_svg_icons():
     """v0.34.2: панель использует имена SVG-иконок (без эмодзи-иколок)."""
-    src = open("noah/ui/panel.py", encoding="utf-8").read()
+    from tests.panel_source import panel_implementation_source
+    src = panel_implementation_source()
     assert "from noah.ui import icons as _icons" in src
     assert "(12, \"brain\", \"Разум\")" in src
     assert "_qicon(" in src

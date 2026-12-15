@@ -101,7 +101,8 @@ def test_open_session_switch_and_cross_profile_isolation(tmp_path, monkeypatch):
     assert any(s["session"] == "sess-old" and "Старый вопрос" in s["title"] for s in sessions)
 
     # Panel _open_session_by_id обязан отправлять switch=True
-    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    from tests.panel_source import panel_implementation_source
+    panel_src = panel_implementation_source()
     assert '"type": "chat.open_session", "session": sid, "switch": True' in panel_src
     core._memory.close()
 
@@ -572,11 +573,12 @@ def test_panel_dialogue_rendering_anchor_and_stale_filtering(tmp_path):
 
         # 3) _on_chat_anchor_clicked не портит имена файлов с %20 через двойной unquote
         opened_paths: list[str] = []
-        old_open = pmod.QDesktopServices.openUrl
-        old_qurl = pmod.QUrl
+        from noah.ui import panel_conversation_mixin as conversation_mod
+        old_open = conversation_mod.QDesktopServices.openUrl
+        old_qurl = conversation_mod.QUrl
         try:
-            pmod.QUrl = RealQUrl
-            pmod.QDesktopServices.openUrl = staticmethod(lambda q: opened_paths.append(q.toLocalFile()))
+            conversation_mod.QUrl = RealQUrl
+            conversation_mod.QDesktopServices.openUrl = staticmethod(lambda q: opened_paths.append(q.toLocalFile()))
             pct_file = tmp_path / "a%20b.txt"
             pct_file.write_text("ok", encoding="utf-8")
             from urllib.parse import quote
@@ -584,8 +586,8 @@ def test_panel_dialogue_rendering_anchor_and_stale_filtering(tmp_path):
             stub._on_chat_anchor_clicked(u)
             assert len(opened_paths) == 1 and Path(opened_paths[0]).name == "a%20b.txt"
         finally:
-            pmod.QDesktopServices.openUrl = old_open
-            pmod.QUrl = old_qurl
+            conversation_mod.QDesktopServices.openUrl = old_open
+            conversation_mod.QUrl = old_qurl
 
         # 4) _on_bus фильтрует устаревший ответ при переключённом диалоге или сброшенном rid
         class _FakeCombo:

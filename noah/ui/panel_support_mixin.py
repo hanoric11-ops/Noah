@@ -1,21 +1,39 @@
 """Panel mixin for support screens and workflows."""
 from __future__ import annotations
 
-from pathlib import Path
-from PySide6.QtCore import Qt, QSize, QDir, QStandardPaths, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFileSystemModel,
-    QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QSplitter,
-    QTreeView, QVBoxLayout, QWidget,
-)
-from noah.ui.panel_helpers import FlowLayout, _no_wheel, _qicon
-from noah import APP_NAME, __version__
-from noah import config as cfgmod
-from noah import journal
-from noah import support as supportmod
+from noah import APP_NAME, BASE_DIR, RESOURCE_DIR, __version__
 
+from noah.ui.panel_helpers import (
+    _EDGE_M, _edge_flags, _ht_code, greet_word, make_tray_icon, sphere_pixmap,
+    FlowLayout, _qicon, _WheelGuard, _fit_combo_popup, _no_wheel,
+    _LazyRequests, requests, STATE_LABELS, RISK_LABELS,
+)
+
+from pathlib import Path
+
+from PySide6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QBoxLayout, QGridLayout,
+    QTextBrowser, QLineEdit, QPushButton, QLabel, QCheckBox, QProgressBar,
+    QComboBox, QCompleter, QFormLayout, QMessageBox, QPlainTextEdit, QGroupBox,
+    QSystemTrayIcon, QMenu, QStackedWidget, QFrame, QListWidget,
+    QListWidgetItem, QScrollArea, QSizeGrip, QInputDialog, QDialog,
+    QFileDialog, QTreeView, QFileSystemModel, QSplitter, QHeaderView, QLayout,
+    QSizePolicy, QSlider, QSpinBox, QTabWidget,
+)
+
+from PySide6.QtGui import (
+    QFont, QIcon, QPixmap, QPainter, QColor, QRadialGradient, QShortcut,
+    QKeySequence, QDesktopServices, QCursor, QPainterPath, QPen,
+)
+
+from PySide6.QtCore import (Qt, Signal, QObject, QTimer, QPoint, QEvent, QUrl,
+                            QDir, QRect, QPointF, QRectF, QSize, QStandardPaths)
+
+from noah import config as cfgmod
+
+from noah import journal
+
+from noah import support as supportmod
 
 class _PanelSupportMixin:
     """Feature-specific panel handlers; state remains owned by Panel."""

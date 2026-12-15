@@ -258,7 +258,8 @@ def test_avatar_ui_and_build_config_markers():
     panel_bytes = Path("noah/ui/panel.py").read_bytes()
     assert b"\r\n" in panel_bytes
     assert (panel_bytes.count(b"\n") - panel_bytes.count(b"\r\n")) == 0
-    panel_txt = panel_bytes.decode("utf-8")
+    from tests.panel_source import panel_implementation_source
+    panel_txt = panel_implementation_source()
     for marker in ("studio_prog", "setTextVisible(False)", "home_quick_out", "cmb_email_accounts", '"gmail"'):
         assert marker in panel_txt
 

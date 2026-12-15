@@ -186,7 +186,8 @@ def test_clean_room_license_and_crlf_audit():
     panel_path = Path("noah/ui/panel.py")
     raw_panel = panel_path.read_bytes()
     assert raw_panel.replace(b"\r\n", b"").count(b"\n") == 0
-    panel_txt = raw_panel.decode("utf-8")
+    from tests.panel_source import panel_implementation_source
+    panel_txt = panel_implementation_source()
     assert 'QKeySequence("Ctrl+Shift+Space")' in panel_txt
     assert 'QKeySequence("Alt+Space")' in panel_txt
 

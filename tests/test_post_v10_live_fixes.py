@@ -453,8 +453,8 @@ def test_studio_appgen_n8n_and_panel_contracts(tmp_path, monkeypatch):
     # 4) Panel UI contracts + strict CRLF
     panel_raw = (ROOT / "noah" / "ui" / "panel.py").read_bytes()
     assert panel_raw.count(b"\r\n") == panel_raw.count(b"\n")
-    ptxt = panel_raw.decode("utf-8")
-    ptxt += "\n" + (ROOT / "noah" / "ui" / "panel_helpers.py").read_text(encoding="utf-8")
+    from tests.panel_source import panel_implementation_source
+    ptxt = panel_implementation_source()
     for marker in (
         "⬇ Установить ComfyUI",
         "⬇ Установить MoneyPrinter",

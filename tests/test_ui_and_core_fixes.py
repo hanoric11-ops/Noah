@@ -406,10 +406,8 @@ def test_supervisor_report_fast_path_and_profile_fixes(tmp_path, monkeypatch):
 def test_panel_ui_invariants_and_fixes():
     raw = (ROOT / "noah" / "ui" / "panel.py").read_bytes()
     assert b"\r\n" in raw and (raw.count(b"\n") == raw.count(b"\r\n")), "panel.py должен оставаться в CRLF"
-    src = raw.decode("utf-8")
-    for mixin in ("panel_window_mixin.py", "panel_accounts_mixin.py", "panel_files_mixin.py",
-                  "panel_support_mixin.py", "panel_knowledge_mixin.py", "panel_avatar_mixin.py", "panel_components.py"):
-        src += "\n" + (ROOT / "noah" / "ui" / mixin).read_text(encoding="utf-8")
+    from tests.panel_source import panel_implementation_source
+    src = panel_implementation_source()
 
     # 1. Иконки и чипы без текстовых «brain»/«eye» и дублей #chipBtn
     # (QSS-шаблон вынесен в noah/ui/theme.py — контракт читает его оттуда)
@@ -562,8 +560,8 @@ def test_e2e_audit_panel_and_core_voice_guards(tmp_path, monkeypatch):
     for tp in ("voice.wake_toggle", "voice.mouth_start", "voice.mouth_end"):
         _process_bus_message(core, bus, {"type": tp, "enabled": True, "origin": "panel"})
 
-    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
-    panel_src += "\n" + (ROOT / "noah" / "ui" / "panel_files_mixin.py").read_text(encoding="utf-8")
+    from tests.panel_source import panel_implementation_source
+    panel_src = panel_implementation_source()
     theme_src = (ROOT / "noah" / "ui" / "theme.py").read_text(encoding="utf-8")
     assert "QComboBox QLineEdit" in theme_src  # QSS-шаблон переехал в theme.py
     assert "self.clear_btn.setFixedWidth(320)" not in panel_src
@@ -860,7 +858,8 @@ def test_gpu_acceleration_and_streaming_tts(tmp_path, monkeypatch):
     assert WakeListener.has_wake_hint("время", "ной") is True
 
     # 6. Потоковая озвучка предложений в panel.py (проверка контракта кода)
-    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    from tests.panel_source import panel_implementation_source
+    panel_src = panel_implementation_source()
     assert "_pump_voice_stream" in panel_src
     assert "_voice_stream_active" in panel_src
     assert "self._pump_voice_stream()" in panel_src
@@ -1293,7 +1292,8 @@ def test_hardware_device_selectors_and_live_reconfigure(monkeypatch, tmp_path):
     # 5. noah/ui/panel.py: CRLF, виджеты stt_device / tts_device / num_gpu / lbl_hw_status и автосохранение
     raw = (ROOT / "noah" / "ui" / "panel.py").read_bytes()
     assert b"\r\n" in raw and (raw.count(b"\n") == raw.count(b"\r\n"))
-    src = raw.decode("utf-8")
+    from tests.panel_source import panel_implementation_source
+    src = panel_implementation_source()
     for token in (
         "self.cmb_num_gpu",
         "self.cmb_stt_device",
@@ -1406,7 +1406,8 @@ def test_brain_warmup_voice_channel_clean_speech_and_stream_step(monkeypatch, tm
     # 4c. llama_server._proc_lock является RLock (нет self-deadlock при _stop из start)
     import noah.llama_server as lsmod
     assert type(lsmod._proc_lock) is type(_thmod.RLock())
-    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    from tests.panel_source import panel_implementation_source
+    panel_src = panel_implementation_source()
     assert "_voice_stream_spoken" in panel_src
     assert 'elif not (prefix_ok and was_spoken) and final_text.strip():' in panel_src
 
@@ -1603,7 +1604,8 @@ def test_airi_avatar_liveness_and_panel_v037_hooks():
     # Проверка контракта panel.py (строгий CRLF + UI личности + mouth_busy)
     panel_bytes = (ROOT / "noah" / "ui" / "panel.py").read_bytes()
     assert panel_bytes.count(b"\n") == panel_bytes.count(b"\r\n"), "panel.py должен иметь строгий CRLF"
-    panel_src = panel_bytes.decode("utf-8")
+    from tests.panel_source import panel_implementation_source
+    panel_src = panel_implementation_source()
     for marker in (
         "voice_mouth_busy = Signal(bool)",
         "self.voice_mouth_busy.connect(self._on_mouth_busy)",

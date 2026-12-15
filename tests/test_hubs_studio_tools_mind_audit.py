@@ -200,7 +200,8 @@ def test_automation_search_agents_archmap_and_mind_pro_core_fixes(tmp_path, monk
 
 
 def test_panel_contracts_for_studio_appgen_avatar_tools_mind_pro_and_log():
-    ptxt = (ROOT / "noah" / "ui" / "panel.py").read_bytes().decode("utf-8")
+    from tests.panel_source import panel_implementation_source
+    ptxt = panel_implementation_source()
     assert 'if p and p.startswith(("http://", "https://")):' in ptxt
     assert 'if action in ("start", "stop", "logs", "autofix", "style", "branch", "files") and not slug:' in ptxt
     assert 'if msg.get("action") == "stop" and hasattr(self, "appgen_open_url_btn"):' in ptxt

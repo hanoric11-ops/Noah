@@ -202,7 +202,8 @@ def test_panel_i18n_bindings_parity_and_panel_contracts():
     panel_path = ROOT / "noah" / "ui" / "panel.py"
     raw = panel_path.read_bytes()
     assert raw.count(b"\r\n") == raw.count(b"\n"), "panel.py must keep strict CRLF"
-    src = raw.decode("utf-8")
+    from tests.panel_source import panel_implementation_source
+    src = panel_implementation_source()
 
     # Every key referenced in panel.py must exist across all 7 languages
     refs = set()

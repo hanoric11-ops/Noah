@@ -247,12 +247,8 @@ def test_reminders_midnight_phrase_and_colon_cleanup():
 
 def test_panel_memory_remind_contacts_handlers_headless():
     """Проверка UI-логики panel.py через AST-извлечение методов без libGL."""
-    src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
-    mixin_sources = []
-    for mixin in ("panel_accounts_mixin.py", "panel_files_mixin.py", "panel_support_mixin.py",
-                  "panel_knowledge_mixin.py", "panel_avatar_mixin.py", "panel_window_mixin.py"):
-        mixin_sources.append((ROOT / "noah" / "ui" / mixin).read_text(encoding="utf-8"))
-    src += "\n" + "\n".join(mixin_sources)
+    from tests.panel_source import panel_implementation_source
+    src = panel_implementation_source()
     tree = ast.parse(src)
 
     # Проверяем наличие returnPressed на строке ввода напоминания

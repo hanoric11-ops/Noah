@@ -32,6 +32,17 @@ def _read(rel: str) -> str:
     return io.open(ROOT / rel, encoding="utf-8", newline="").read()
 
 
+def _read_panel_bundle() -> str:
+    files = [ROOT / "noah" / "ui" / name for name in (
+        "panel_helpers.py", "panel_components.py", "panel_controls_mixin.py",
+        "panel_navigation_home_mixin.py", "panel_content_mixin.py", "panel_settings_mixin.py",
+        "panel_notifications_mixin.py", "panel_conversation_mixin.py", "panel_bus_runtime_mixin.py",
+        "panel_avatar_lifecycle_mixin.py", "panel_window_mixin.py", "panel_accounts_mixin.py",
+        "panel_files_mixin.py", "panel_support_mixin.py", "panel_knowledge_mixin.py", "panel_avatar_mixin.py",
+    )]
+    return "\n".join(p.read_text(encoding="utf-8") for p in files)
+
+
 class _Anything:
     """Пустышка: любой вызов/атрибут/индексация — снова пустышка."""
 
@@ -98,7 +109,7 @@ def test_panel_module_has_no_undefined_names():
 
 
 def test_panel_class_defines_v0364_handlers():
-    tree = ast.parse(_read("noah/ui/panel.py"))
+    tree = ast.parse(_read("noah/ui/panel.py") + "\n" + _read_panel_bundle())
     methods: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef):
@@ -108,7 +119,7 @@ def test_panel_class_defines_v0364_handlers():
                  "_avatar_install_done", "_update_avatar_lib_label",
                  "_samurai_install"):
         assert need in methods, f"пропал обработчик панели: {need}"
-    src = _read("noah/ui/panel.py")
+    src = _read("noah/ui/panel.py") + "\n" + _read_panel_bundle()
     # выбор движка речи убран — только честная надпись Blue TTS
     assert "cmb_tts_engine = None" in src
     assert '"kokoro"' not in src
@@ -230,7 +241,7 @@ def test_panel_module_imports_with_stub_qt():
 
 
 def test_settings_page_source_mentions_blue_only():
-    src = _read("noah/ui/panel.py")
+    src = _read("noah/ui/panel.py") + "\n" + _read_panel_bundle()
     assert "Это единственный движок речи" in src
     # кнопка установки аватара подписана по-новому
     assert "Установить выбранный аватар" in src

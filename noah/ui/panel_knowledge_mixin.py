@@ -1,15 +1,26 @@
 """Panel mixin for Mind notes/ideas and the skill/plugin catalogue."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (
-    QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton,
-    QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
-)
-from noah import APP_NAME
-from noah.ui.panel_helpers import FlowLayout, _fit_combo_popup, _no_wheel, _qicon
+from noah import APP_NAME, BASE_DIR, RESOURCE_DIR, __version__
 
+from noah.ui.panel_helpers import (
+    _EDGE_M, _edge_flags, _ht_code, greet_word, make_tray_icon, sphere_pixmap,
+    FlowLayout, _qicon, _WheelGuard, _fit_combo_popup, _no_wheel,
+    _LazyRequests, requests, STATE_LABELS, RISK_LABELS,
+)
+
+from PySide6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QBoxLayout, QGridLayout,
+    QTextBrowser, QLineEdit, QPushButton, QLabel, QCheckBox, QProgressBar,
+    QComboBox, QCompleter, QFormLayout, QMessageBox, QPlainTextEdit, QGroupBox,
+    QSystemTrayIcon, QMenu, QStackedWidget, QFrame, QListWidget,
+    QListWidgetItem, QScrollArea, QSizeGrip, QInputDialog, QDialog,
+    QFileDialog, QTreeView, QFileSystemModel, QSplitter, QHeaderView, QLayout,
+    QSizePolicy, QSlider, QSpinBox, QTabWidget,
+)
+
+from PySide6.QtCore import (Qt, Signal, QObject, QTimer, QPoint, QEvent, QUrl,
+                            QDir, QRect, QPointF, QRectF, QSize, QStandardPaths)
 
 class _PanelKnowledgeMixin:
     """Mind and skill UI behavior; Panel continues to own shared state."""

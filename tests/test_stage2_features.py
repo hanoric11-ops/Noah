@@ -345,7 +345,8 @@ def test_core_bus_stage2_protocol(tmp_path):
 
 
 def test_panel_has_agents_pool_ui():
-    src = Path("noah/ui/panel.py").read_text(encoding="utf-8")
+    from tests.panel_source import panel_implementation_source
+    src = panel_implementation_source()
     ast.parse(src, filename="noah/ui/panel.py")
     for marker in (
         "mind_agents_v",

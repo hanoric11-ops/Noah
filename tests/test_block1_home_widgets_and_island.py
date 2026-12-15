@@ -265,7 +265,8 @@ def test_core_bus_home_action_end_to_end(tmp_path, monkeypatch):
 def test_panel_preserves_home_tiles_and_crlf():
     raw = Path("noah/ui/panel.py").read_bytes()
     assert raw.replace(b"\r\n", b"").count(b"\n") == 0
-    txt = raw.decode("utf-8")
+    from tests.panel_source import panel_implementation_source
+    txt = panel_implementation_source()
     for expected_key in (
         '"dialogs"', '"messages"', '"reminders"', '"actions"',
         '"memory"', '"system"', '"vision"', '"knowledge"',

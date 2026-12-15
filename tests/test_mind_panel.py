@@ -12,8 +12,8 @@ def _read(path):
     with open(path, encoding="utf-8") as f:
         text = f.read()
     if path == PANEL:
-        with open("noah/ui/panel_knowledge_mixin.py", encoding="utf-8") as f:
-            text += "\n" + f.read()
+        from tests.panel_source import panel_implementation_source
+        text = panel_implementation_source()
     return text
 
 

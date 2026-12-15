@@ -30,7 +30,8 @@ def test_panel_v10_contracts_and_crlf():
     raw = panel_p.read_bytes()
     assert raw.count(b"\r\n") == raw.count(b"\n"), "noah/ui/panel.py должен иметь строгий CRLF"
 
-    text = raw.decode("utf-8")
+    from tests.panel_source import panel_implementation_source
+    text = panel_implementation_source()
     # Лимит токенов ответа по умолчанию поднят с 512 до 3072
     assert '.get("num_predict", 3072)' in text
     assert "np_ if np_ > 0 else 3072" in text

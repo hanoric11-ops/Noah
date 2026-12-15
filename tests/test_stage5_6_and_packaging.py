@@ -276,7 +276,8 @@ def test_exo_cluster_security_and_dispatch(monkeypatch):
 def test_panel_actions_filter_and_quick_tiles():
     raw = (ROOT / "noah" / "ui" / "panel.py").read_bytes()
     assert raw.count(b"\r\n") == raw.count(b"\n")
-    src = raw.decode("utf-8")
+    from tests.panel_source import panel_implementation_source
+    src = panel_implementation_source()
     assert "self.actions_filter" in src
     assert "def _filter_actions_list" in src
     assert '"name": "job_search", "args": {"action": "status"}' in src

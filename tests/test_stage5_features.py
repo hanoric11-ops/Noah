@@ -348,7 +348,8 @@ def test_stage52_speaker_emotion_and_bus_contracts():
     assert abs(float(getattr(listener, "_seg_silence_s", 0.95)) - 0.95) < 0.5
 
     bus_src = (ROOT / "noah" / "core_bus.py").read_text(encoding="utf-8")
-    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    from tests.panel_source import panel_implementation_source
+    panel_src = panel_implementation_source()
     for mtype in ("voice.latency_report", "voice.qwen3_status"):
         assert mtype in bus_src
         assert mtype in panel_src

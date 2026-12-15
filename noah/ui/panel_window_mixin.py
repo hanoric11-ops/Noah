@@ -1,12 +1,20 @@
 """Window geometry and responsive home-layout mixin for the desktop panel."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QPoint, QRect
-from PySide6.QtWidgets import QBoxLayout, QGridLayout
+from PySide6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QBoxLayout, QGridLayout,
+    QTextBrowser, QLineEdit, QPushButton, QLabel, QCheckBox, QProgressBar,
+    QComboBox, QCompleter, QFormLayout, QMessageBox, QPlainTextEdit, QGroupBox,
+    QSystemTrayIcon, QMenu, QStackedWidget, QFrame, QListWidget,
+    QListWidgetItem, QScrollArea, QSizeGrip, QInputDialog, QDialog,
+    QFileDialog, QTreeView, QFileSystemModel, QSplitter, QHeaderView, QLayout,
+    QSizePolicy, QSlider, QSpinBox, QTabWidget,
+)
+
+from PySide6.QtCore import (Qt, Signal, QObject, QTimer, QPoint, QEvent, QUrl,
+                            QDir, QRect, QPointF, QRectF, QSize, QStandardPaths)
 
 from noah import config as cfgmod
-from noah.ui.panel_helpers import _edge_flags, _ht_code
-
 
 class _PanelWindowMixin:
     """Window events, resize affordances, geometry persistence and home reflow."""

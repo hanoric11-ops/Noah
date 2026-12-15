@@ -237,7 +237,8 @@ def test_block4_island_fullscreen_guard_panel_tabs_and_teach():
     # Вызов без аргументов в Linux/Windows не должен кидать TypeError
     assert isinstance(is_fullscreen_app_active([], sb), bool)
 
-    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_bytes().decode("utf-8")
+    from tests.panel_source import panel_implementation_source
+    panel_src = panel_implementation_source()
     assert "_toggle_ears_clicked" not in panel_src
     assert "isl.mic_toggle_requested.connect(self._ears_clicked)" in panel_src
     assert 'self._settings_tabs.addTab(_t1_sc, "Островок, Обучение и Мобильный")' in panel_src

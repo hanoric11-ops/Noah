@@ -432,7 +432,9 @@ def test_stage3_core_bus_and_panel_constants(tmp_path, monkeypatch):
     finally:
         core.stop()
 
-    panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    from tests.panel_source import panel_implementation_source
+
+    panel_src = panel_implementation_source()
     for pconst in (
         "PAGE_STUDIO", "PAGE_APPGEN", "PAGE_ARCHMAP", "PAGE_SECURITY",
         "PAGE_AUTOMATION", "PAGE_SEARCH_AGENTS", "PAGE_MIND_PRO",
