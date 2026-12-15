@@ -13,7 +13,7 @@ BASE_TOOLS = frozenset({
 _CREATE_VERBS = (
     "созда", "сдела", "собер", "разработ", "постро", "напиш", "сгенер",
     "наброс", "create", "make", "build", "develop", "generate", "write",
-    "draw", "compose",
+    "draw", "compose", "design", "illustrate",
 )
 _APP_BUILD_TERMS = (
     "приложен", "веб-прилож", "веб приложен", "сайт", "лендинг", "веб-сервис",
