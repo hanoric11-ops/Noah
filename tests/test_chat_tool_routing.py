@@ -50,7 +50,18 @@ def test_english_bug_fixes_select_programming_tools():
     query = "Fix this bug in my code"
     names = ("code_agent", "sandbox_python", "appgen_generate", "studio_generate_image")
     assert detect_task_profile(query) == "code"
-    assert {"code_agent", "sandbox_python"}.issubset(_selected(query, names))
+    selected = _selected(query, names)
+    assert {"code_agent", "sandbox_python"}.issubset(selected)
+    assert "appgen_generate" not in selected
+
+
+def test_studio_design_request_does_not_enable_appgen_tools():
+    query = "Сделай дизайн логотипа для кофейни"
+    names = ("studio_generate_image", "appgen_generate", "code_agent")
+    assert detect_task_profile(query) == "studio"
+    selected = _selected(query, names)
+    assert "studio_generate_image" in selected
+    assert "appgen_generate" not in selected
 
 
 def test_questions_about_apps_do_not_become_creation_tasks():
