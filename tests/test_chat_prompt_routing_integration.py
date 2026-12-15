@@ -147,11 +147,39 @@ class _RecordingRouter:
         return {"chat_model": "test-model"}
 
 
-def test_runtime_passes_prompt_profile_and_real_selected_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("query", "language", "expected_profile", "expected_guidance", "required_tools", "forbidden_tools"),
+    [
+        (
+            "Create a mobile app for budgeting", "en", "appgen", "For app creation",
+            {"appgen_generate"}, {"studio_generate_image", "code_agent"},
+        ),
+        (
+            "Generate an image of a cat", "en", "studio", "For creative work",
+            {"studio_generate_image"}, {"appgen_generate", "code_agent"},
+        ),
+        (
+            "Проверь этот Python-код", "ru", "code", "Для программирования",
+            {"code_agent", "sandbox_python"}, {"appgen_generate", "studio_generate_image"},
+        ),
+        (
+            "What is Studio?", "en", "chat", None,
+            set(), {"appgen_generate", "studio_generate_image", "code_agent"},
+        ),
+    ],
+)
+def test_runtime_passes_prompt_profile_and_real_selected_tools(
+    monkeypatch: pytest.MonkeyPatch,
+    query: str,
+    language: str,
+    expected_profile: str,
+    expected_guidance: str | None,
+    required_tools: set[str],
+    forbidden_tools: set[str],
+) -> None:
     from noah import core_chat_runtime
 
-    query = "Create a mobile app for budgeting"
-    core = _Core("en")
+    core = _Core(language)
     router = _RecordingRouter()
     core._config["helix"] = {"trace_enabled": False}
     core._router = router
@@ -169,7 +197,7 @@ def test_runtime_passes_prompt_profile_and_real_selected_tools(monkeypatch: pyte
         lambda _self, messages, *_args, **_kwargs: ChatPreparation(
             messages=messages,
             query_user=query.lower(),
-            want_lang="en",
+            want_lang=language,
             cache_key="",
         ),
     )
@@ -204,16 +232,22 @@ def test_runtime_passes_prompt_profile_and_real_selected_tools(monkeypatch: pyte
     )
 
     assert result["content"] == "Test answer"
-    assert router.call["task_profile"] == "appgen"
+    assert router.call["task_profile"] == expected_profile
     system = "\n".join(
         str(item.get("content", ""))
         for item in router.call["messages"]
         if item.get("role") == "system"
     )
-    assert "For app creation" in system
+    if expected_guidance:
+        assert expected_guidance in system
+    else:
+        assert all(
+            instruction not in system
+            for instruction in ("For app creation", "For creative work", "For programming")
+        )
     names = {
         (tool.get("function") or {}).get("name")
         for tool in router.call["tools"]
     }
-    assert "appgen_generate" in names
-    assert "studio_generate_image" not in names
+    assert required_tools.issubset(names)
+    assert forbidden_tools.isdisjoint(names)
