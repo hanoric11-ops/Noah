@@ -104,6 +104,16 @@ def test_studio_product_operations_route_to_studio_tools():
     )
 
 
+def test_generic_programming_concept_questions_stay_in_chat():
+    for query in ("What is Python?", "What is a function?", "Что такое программирование?"):
+        assert detect_task_profile(query) == "chat"
+        selected = _selected(
+            query, ("code_agent", "sandbox_python", "appgen_generate")
+        )
+        assert "code_agent" not in selected
+        assert "sandbox_python" not in selected
+
+
 def test_task_guidance_preserves_chat_first_and_confirmation_contracts():
     appgen = task_profile_guidance("appgen", "ru")
     assert "не отправляй пользователя в отдельный раздел" in appgen

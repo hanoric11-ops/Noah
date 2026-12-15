@@ -33,6 +33,11 @@ _STUDIO_ACTION_TERMS = (
     "make", "сдела", "save", "сохрани", "delete", "удали", "list", "список",
     "покажи", "show", "open", "открой", "render", "рендер",
 )
+_GENERIC_CODE_QUESTIONS = frozenset({
+    "what is code", "what is python", "what is programming", "what is a function",
+    "what is a script", "что такое код", "что такое python", "что такое питон",
+    "что такое программирование", "что такое функция", "что такое скрипт",
+})
 _CREATIVE_OUTPUT_TERMS = (
     "картинк", "изображен", "иллюстрац", "логотип", "обложк", "видео",
     "ролик", "музык", "песн", "трек", "рассказ", "комикс", "нарисуй",
@@ -52,6 +57,12 @@ def _is_studio_operation(text: str) -> bool:
     return any(term in text for term in _STUDIO_DOMAIN_TERMS) and any(
         term in text for term in _STUDIO_ACTION_TERMS
     )
+
+
+def _is_generic_code_question(text: str) -> bool:
+    """Keep short concept questions out of programming-tool routing."""
+    normalized = str(text or "").lower().replace("ё", "е").strip().rstrip("?!. ")
+    return normalized in _GENERIC_CODE_QUESTIONS
 
 
 def select_tools_for_query(
@@ -133,7 +144,19 @@ def select_tools_for_query(
             "utility", "calculator", "software", "app",
         )
     )
-    if task_profile == "code" or (_prog_create and not app_build_request) or any(k in low for k in ("код", "скрипт", "python", "питон", "провер", "вирус", "ссылк", "url", "безопас", "песочниц", "навык", "skill", "mcp", "cli", "наук", "научн", "пакет", "библиотек", "аудит", "надзирател", "страж", "guard", "whitelist", "белый спис", "белые спис", "белых спис", "белом спис", "белым спис", "ревью", "gate", "архитект", "карта", "баг", "охот", "подбер", "установ", "code", "script", "function", "bug", "error", "refactor")):
+    if not _is_generic_code_question(low) and (
+        task_profile == "code"
+        or (_prog_create and not app_build_request)
+        or any(k in low for k in (
+            "код", "скрипт", "python", "питон", "провер", "вирус", "ссылк",
+            "url", "безопас", "песочниц", "навык", "skill", "mcp", "cli",
+            "наук", "научн", "пакет", "библиотек", "аудит", "надзирател",
+            "страж", "guard", "whitelist", "белый спис", "белые спис",
+            "белых спис", "белом спис", "белым спис", "ревью", "gate",
+            "архитект", "карта", "баг", "охот", "подбер", "установ",
+            "code", "script", "function", "bug", "error", "refactor",
+        ))
+    ):
         keep.update({"analyze_code", "bug_hunters", "code_review_gate", "code_action", "code_agent", "sandbox_run", "sandbox_python", "sandbox_list", "sandbox_files", "sandbox_status", "sandbox_verify_patch", "check_url", "reverse_audit", "codebase_security_audit", "supervisor_guard_status", "supervisor_adapt_whitelist", "list_skills", "skill_forge", "mcp_bridge", "cli_hands", "sci_packages", "archmap_status", "archmap_generate", "helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_harden_audit", "vault_secrets"})
     if any(k in low for k in ("helix", "хеликс", "немо", "nemo", "compass", "компас", "eval", "оцен", "метрик", "harden", "редтим", "redteam", "war-game", "джейлбрейк", "jailbreak", "инъекц", "промпт", "prompt", "pii", "утечк", "секрет", "сейф", "env", ".env", "парол", "токен", "ключ", "vault", "аноним", "обезлич", "трейс", "trace", "синтез", "датасет", "switchyard", "гардрейл", "guardrail", "bleu", "f1")):
         keep.update({"helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_compass_analyze", "helix_eval_run", "helix_harden_audit", "helix_prompt_master", "helix_synth_dataset", "vault_secrets"})
@@ -191,9 +214,21 @@ def detect_task_profile(text: str) -> str:
         return "rag"
     if any(k in low for k in ("план", "декомпоз", "архитектур", "агент", "схема")):
         return "planner"
-    if any(k in low for k in ("код", "python", "скрипт", "функци", "баг", "ошибк", "рефактор", "review", "code", "script", "function", "bug", "error", "refactor")) or (
-        any(v in low for v in ("созда", "напиш", "сдела", "разработ", "собер", "генерир", "create", "write", "build"))
-        and any(t in low for t in ("програм", "утилит", "калькулятор", "трекер", "бот", "парсер", "program", "utility", "calculator", "app"))
+    if not _is_generic_code_question(low) and (
+        any(k in low for k in (
+            "код", "python", "скрипт", "функци", "баг", "ошибк", "рефактор",
+            "review", "code", "script", "function", "bug", "error", "refactor",
+        ))
+        or (
+            any(v in low for v in (
+                "созда", "напиш", "сдела", "разработ", "собер", "генерир",
+                "create", "write", "build",
+            ))
+            and any(t in low for t in (
+                "програм", "утилит", "калькулятор", "трекер", "бот", "парсер",
+                "program", "utility", "calculator", "app",
+            ))
+        )
     ):
         return "code"
     return "chat"
