@@ -104,6 +104,22 @@ def test_task_guidance_reaches_real_chat_system_prompt(
     assert expected_tools.issubset(selected_names)
 
 
+def test_compound_app_and_studio_request_reaches_prompt_with_both_guidances() -> None:
+    query = "Build a bakery website with a custom logo"
+    prompt = _build_prompt(_Core("en"), query)
+    system_text = _system_text(prompt)
+
+    assert "For app creation" in system_text
+    assert "For creative work" in system_text
+    selected = select_tools_for_query(get_tools_schema(), query)
+    selected_names = {
+        (tool.get("function") or {}).get("name")
+        for tool in selected or []
+    }
+    assert {"appgen_generate", "studio_generate_image"}.issubset(selected_names)
+    assert "code_agent" not in selected_names
+
+
 def test_informational_product_question_gets_no_task_specific_guidance() -> None:
     prompt = _build_prompt(_Core("en"), "What is Studio?")
 
@@ -186,6 +202,22 @@ def test_task_guidance_survives_context_compression(
     assert guidance_blocks
 
 
+def test_compound_task_guidance_blocks_survive_context_compression() -> None:
+    core = _Core("en")
+    core._config["brains"]["local"].update({"num_ctx": 1024, "num_predict": 1024})
+    core._context_compressor = ContextCompressor()
+
+    prompt = _build_prompt(core, "Build a bakery website with a custom logo")
+
+    guidance_blocks = [
+        str(message.get("content", ""))
+        for message in prompt.messages
+        if message.get("role") == "system"
+    ]
+    assert any("For app creation" in block for block in guidance_blocks)
+    assert any("For creative work" in block for block in guidance_blocks)
+
+
 class _RecordingRouter:
     routes = None
 
@@ -215,6 +247,10 @@ class _RecordingRouter:
         (
             "Generate an image of a cat", "en", "studio", "For creative work",
             {"studio_generate_image"}, {"appgen_generate", "code_agent"}, "owner", True,
+        ),
+        (
+            "Build a bakery website with a custom logo", "en", "appgen", "For app creation",
+            {"appgen_generate", "studio_generate_image"}, {"code_agent"}, "owner", True,
         ),
         (
             "Проверь этот Python-код", "ru", "code", "Для программирования",
@@ -324,6 +360,8 @@ def test_runtime_passes_prompt_profile_and_real_selected_tools(
     )
     if expected_guidance:
         assert expected_guidance in system
+        if "logo" in query.lower():
+            assert "For creative work" in system
     else:
         assert all(
             instruction not in system

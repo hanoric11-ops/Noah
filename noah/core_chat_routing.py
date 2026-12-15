@@ -274,6 +274,16 @@ def task_profile_guidance(profile: str, language: str = "ru") -> str:
     return guidance[profile]
 
 
+def task_guidances_for_query(text: str, language: str = "ru") -> list[str]:
+    """Return all relevant guidance blocks for a compound Appgen + creative request."""
+    low = str(text or "").lower().replace("ё", "е")
+    primary = detect_task_profile(low)
+    profiles = [primary] if primary in {"appgen", "studio", "code"} else []
+    if primary == "appgen" and _is_creation_request(low, _CREATIVE_OUTPUT_TERMS):
+        profiles.append("studio")
+    return [task_profile_guidance(profile, language) for profile in profiles]
+
+
 def should_use_agent_pool(text: str, message: dict | None = None) -> tuple[bool, str]:
     """Определить, требует ли запрос декомпозиции через Planner + AgentPool."""
     raw = str(text or "").strip()

@@ -5,6 +5,7 @@ from noah.core_chat_routing import (
     detect_task_profile,
     select_tools_for_query,
     task_profile_guidance,
+    task_guidances_for_query,
 )
 
 
@@ -125,6 +126,20 @@ def test_task_guidance_preserves_chat_first_and_confirmation_contracts():
     code = task_profile_guidance("code", "ru")
     assert "план или проверку за изменение" in code
     assert "clarify the workspace" in task_profile_guidance("code", "en")
+
+
+def test_compound_app_and_logo_request_gets_both_task_guidance_blocks():
+    query = "Build a bakery website with a custom logo"
+    guidance = task_guidances_for_query(query, "en")
+    assert len(guidance) == 2
+    assert "For app creation" in guidance[0]
+    assert "For creative work" in guidance[1]
+    selected = _selected(
+        query,
+        ("appgen_generate", "studio_generate_image", "code_agent"),
+    )
+    assert {"appgen_generate", "studio_generate_image"}.issubset(selected)
+    assert "code_agent" not in selected
 
 
 def test_task_profiles_route_app_studio_and_code_requests():
