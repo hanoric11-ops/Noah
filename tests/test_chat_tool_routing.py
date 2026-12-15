@@ -25,10 +25,13 @@ def test_natural_app_requests_select_appgen_profile_and_tools():
 
 
 def test_natural_creative_requests_select_studio_profile_and_tools():
-    query = "Сделай логотип для кофейни в спокойном стиле"
     names = ("studio_generate_image", "studio_style_save", "appgen_generate", "code_agent")
+    query = "Сделай логотип для кофейни в спокойном стиле"
     assert detect_task_profile(query) == "studio"
     assert "studio_generate_image" in _selected(query, names)
+    english_query = "Generate an image of a cat"
+    assert detect_task_profile(english_query) == "studio"
+    assert "studio_generate_image" in _selected(english_query, names)
 
 
 def test_natural_coding_requests_select_code_profile_and_tools():
