@@ -618,6 +618,9 @@ def test_avatar_py_sitting_perching_actions_and_panel_studio_crlf():
     raw_panel = (ROOT / "noah" / "ui" / "panel.py").read_bytes()
     assert b"\r\n" in raw_panel and raw_panel.count(b"\n") == raw_panel.count(b"\r\n")
     panel_txt = raw_panel.decode("utf-8")
+    for mixin in ("panel_window_mixin.py", "panel_accounts_mixin.py", "panel_files_mixin.py",
+                  "panel_support_mixin.py", "panel_knowledge_mixin.py", "panel_avatar_mixin.py"):
+        panel_txt += "\n" + (ROOT / "noah" / "ui" / mixin).read_text(encoding="utf-8")
     ast.parse(panel_txt)
     for sym in (
         "self.avp_arch_lbl",

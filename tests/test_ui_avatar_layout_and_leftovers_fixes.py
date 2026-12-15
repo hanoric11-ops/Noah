@@ -297,6 +297,8 @@ def test_avatar_py_compositing_and_initial_style_contract():
 
 def test_panel_py_adaptive_layouts_and_leftover_checklist_markers():
     panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    panel_src += "\n" + (ROOT / "noah" / "ui" / "panel_avatar_mixin.py").read_text(encoding="utf-8")
+    panel_src += "\n" + (ROOT / "noah" / "ui" / "panel_knowledge_mixin.py").read_text(encoding="utf-8")
     for marker in (
         "wf_row = FlowLayout(margin=0, spacing=8)",
         "self.wf_tpl_cmb.setSizeAdjustPolicy(QComboBox.AdjustToContents)",

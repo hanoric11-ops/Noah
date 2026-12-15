@@ -397,6 +397,9 @@ def test_crossplatform_linux_and_ui_invariants(tmp_path, monkeypatch):
     raw = (ROOT / "noah" / "ui" / "panel.py").read_bytes()
     assert b"\r\n" in raw and raw.count(b"\n") == raw.count(b"\r\n")
     src = raw.decode("utf-8")
+    for mixin in ("panel_window_mixin.py", "panel_accounts_mixin.py", "panel_files_mixin.py",
+                  "panel_support_mixin.py", "panel_knowledge_mixin.py", "panel_avatar_mixin.py"):
+        src += "\n" + (ROOT / "noah" / "ui" / mixin).read_text(encoding="utf-8")
     assert src.count("Системные навыки (SKILL.md)") == 1
     for widget_name in (
         "self.cmb_local_provider",

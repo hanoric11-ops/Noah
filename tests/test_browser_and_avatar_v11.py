@@ -283,6 +283,9 @@ def test_avatar_roaming_actions_and_2d_paint():
         assert sym in av_src
 
     p_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    for mixin in ("panel_window_mixin.py", "panel_accounts_mixin.py", "panel_files_mixin.py",
+                  "panel_support_mixin.py", "panel_knowledge_mixin.py", "panel_avatar_mixin.py"):
+        p_src += "\n" + (ROOT / "noah" / "ui" / mixin).read_text(encoding="utf-8")
     for sym in (
         "avp_cb_roam",
         "_on_avatar_roaming_toggled",

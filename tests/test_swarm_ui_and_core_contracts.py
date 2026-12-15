@@ -140,6 +140,9 @@ def test_panel_bus_contract_and_crlf_and_plugin_widgets():
     assert raw.replace(b"\r\n", b"").count(b"\n") == 0
 
     panel_src = raw.decode("utf-8")
+    for mixin in ("panel_window_mixin.py", "panel_accounts_mixin.py", "panel_files_mixin.py",
+                  "panel_support_mixin.py", "panel_knowledge_mixin.py", "panel_avatar_mixin.py"):
+        panel_src += "\n" + (ROOT / "noah" / "ui" / mixin).read_text(encoding="utf-8")
     core_src = (ROOT / "noah" / "core.py").read_text(encoding="utf-8")
     bus_src = (ROOT / "noah" / "core_bus.py").read_text(encoding="utf-8")
     handler_src = "\n".join(
@@ -168,8 +171,10 @@ def test_panel_bus_contract_and_crlf_and_plugin_widgets():
     assert not (on_bus_types - emitted), f"Unemitted _on_bus types: {on_bus_types - emitted}"
 
     tree = ast.parse(panel_src)
-    panel_cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Panel")
-    panel_methods = {n.name for n in panel_cls.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    panel_classes = [n for n in tree.body if isinstance(n, ast.ClassDef)
+                     and (n.name == "Panel" or n.name.endswith("Mixin"))]
+    panel_methods = {n.name for cls in panel_classes for n in cls.body
+                     if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
     for required_method in (
         "_fill_plugins",
         "_on_plugin_clicked",

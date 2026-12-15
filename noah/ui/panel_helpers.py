@@ -3,8 +3,12 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import Qt, QPoint
+from PySide6.QtCore import Qt, QPoint, QEvent
 from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor, QRadialGradient, QPen
+from PySide6.QtWidgets import QLayout, QSizePolicy, QSize, QComboBox
+from PySide6.QtCore import QObject
+
+from noah.ui import icons as _icons
 
 _EDGE_M = 8
 
@@ -78,3 +82,169 @@ def _edge_flags(pos: QPoint, w: int, h: int) -> str:
     if pos.y() >= h - _EDGE_M:
         e += "b"
     return e
+
+
+def _qicon(name: str):
+    return _icons.qicon(name)
+
+class FlowLayout(QLayout):
+    """Раскладка с ПЕРЕНОСОМ строк (v0.9.3).
+
+    Раньше длинные ряды (чипы «что Ной знает», быстрые папки проводника,
+    ряды кнопок) жили в QHBoxLayout — их общая минимальная ширина была
+    огромной, окно не могло сузиться, и содержимое обрезалось («разделы
+    прячутся»). FlowLayout переносит элементы на новую строку, поэтому
+    минимальная ширина равна самому широкому элементу — разделы плавно
+    перестраиваются по свободному месту окна, ничего не пропадает.
+    """
+
+    def __init__(self, parent=None, margin: int = 0, spacing: int = 8) -> None:
+        super().__init__(parent)
+        self.setContentsMargins(margin, margin, margin, margin)
+        self._spacing = spacing
+        self._items: list = []
+
+    # --- служебное -------------------------------------------------------
+    def addItem(self, item) -> None:  # noqa: N802
+        self._items.append(item)
+
+    def addLayout(self, lay) -> None:  # noqa: N802
+        self.addChildLayout(lay)   # иначе под-раскладка не получит родителя и схлопнется в 0×0
+        self._items.append(lay)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, i):  # noqa: N802
+        return self._items[i] if 0 <= i < len(self._items) else None
+
+    def takeAt(self, i):  # noqa: N802
+        return self._items.pop(i) if 0 <= i < len(self._items) else None
+
+    def invalidate(self) -> None:
+        super().invalidate()
+
+    def expandingDirections(self):  # noqa: N802
+        return Qt.Orientations(Qt.Horizontal)
+
+    # --- геометрия -------------------------------------------------------
+    def _do_layout(self, rect, apply: bool):
+        m = self.contentsMargins()
+        left = rect.x() + m.left()
+        x = left
+        y = rect.y() + m.top()
+        line_h = 0
+        right = rect.right() - m.right()
+        avail = max(40, right - left + 1)
+        for it in self._items:
+            sh = it.sizeHint()
+            base_w = sh.width()
+            _iw = it.widget() if hasattr(it, "widget") else None
+            if _iw is not None and isinstance(_iw, QComboBox):
+                base_w += 68
+            w = min(base_w, avail)
+            h = it.heightForWidth(w) if it.hasHeightForWidth() else sh.height()
+            nx = x + w
+            if nx - 1 > right and x > left:        # не влез — новая строка
+                x = left
+                y += line_h + self._spacing
+                line_h = 0
+                nx = x + w
+            if apply:
+                it.setGeometry(QRect(QPoint(x, y), QSize(w, h)))
+            x = nx + self._spacing
+            line_h = max(line_h, h)
+        return y + line_h + m.bottom() - rect.y()
+
+    def setGeometry(self, rect) -> None:  # noqa: N802
+        super().setGeometry(rect)
+        self._do_layout(rect, True)
+
+    def sizeHint(self):  # noqa: N802
+        return self.minimumSize()
+
+    def minimumSize(self):  # noqa: N802
+        # v0.9.3: берём ИМЕННО minimumSize (для переносящихся QLabel он мал),
+        # а не sizeHint (полная ширина текста) — иначе минимум карточки-героя
+        # снова выталкивал контент за пределы узкого окна
+        m = self.contentsMargins()
+        w = h = 0
+        for it in self._items:
+            s = it.minimumSize()
+            if s.width() <= 0 or s.height() <= 0:
+                s = it.sizeHint()
+            w = max(w, min(s.width(), 220))
+            h = max(h, s.height())
+        return QSize(w + m.left() + m.right(), h + m.top() + m.bottom())
+
+    def heightForWidth(self, w) -> int:  # noqa: N802
+        m = self.contentsMargins()
+        return self._do_layout(QRect(0, 0, w, 0), False) + m.top() + m.bottom()
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return True
+
+class _WheelGuard(QObject):
+    """Глушит колесо мыши на выпадающих списках: значение меняется только
+    кликом. Иначе при прокрутке страницы настроек случайно слетает модель."""
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if event.type() == QEvent.Wheel:
+            return True
+        return super().eventFilter(obj, event)
+
+def _fit_combo_popup(combo, min_width: int = 0) -> None:
+    """Настраивает ширину выпадающего списка QComboBox так, чтобы пункты не обрезались слева/справа."""
+    try:
+        if not combo.isEditable():
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(14)
+        view = combo.view()
+        if view is not None:
+            view.setTextElideMode(Qt.ElideNone)
+            view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            try:
+                fm = combo.fontMetrics()
+                max_w = max(
+                    (fm.horizontalAdvance(combo.itemText(i)) for i in range(combo.count())),
+                    default=120,
+                )
+            except Exception:
+                max_w = 180
+            target_w = max(int(min_width or 0), int(combo.width() or 0), min(max_w + 64, 480))
+            view.setMinimumWidth(target_w)
+        if min_width > 0:
+            combo.setMinimumWidth(int(min_width))
+    except Exception:
+        pass
+
+def _no_wheel(combo) -> None:
+    """Подключает глушитель колеса к комбобоксу и его выпадающему списку."""
+    guard = _WheelGuard(combo)
+    combo.installEventFilter(guard)
+    try:
+        combo.view().installEventFilter(guard)
+    except Exception:
+        pass
+    _fit_combo_popup(combo)
+
+
+class _LazyRequests:
+    """Первый доступ к атрибуту импортирует requests."""
+
+    def __getattr__(self, name):
+        if name == "_missing":
+            return None
+        import requests as _r
+        return getattr(_r, name)
+
+requests = _LazyRequests()
+
+STATE_LABELS = {
+    "idle": "Я онлайн и готов",
+    "thinking": "Думаю…",
+    "acting": "Выполняю действие…",
+    "waiting_confirm": "Жду вашего подтверждения",
+}
+RISK_LABELS = {"safe": "безопасно", "confirm": "с подтверждением",
+               "динамический": "зависит от ситуации"}

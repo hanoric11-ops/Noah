@@ -407,6 +407,9 @@ def test_panel_ui_invariants_and_fixes():
     raw = (ROOT / "noah" / "ui" / "panel.py").read_bytes()
     assert b"\r\n" in raw and (raw.count(b"\n") == raw.count(b"\r\n")), "panel.py должен оставаться в CRLF"
     src = raw.decode("utf-8")
+    for mixin in ("panel_window_mixin.py", "panel_accounts_mixin.py", "panel_files_mixin.py",
+                  "panel_support_mixin.py", "panel_knowledge_mixin.py", "panel_avatar_mixin.py", "panel_components.py"):
+        src += "\n" + (ROOT / "noah" / "ui" / mixin).read_text(encoding="utf-8")
 
     # 1. Иконки и чипы без текстовых «brain»/«eye» и дублей #chipBtn
     # (QSS-шаблон вынесен в noah/ui/theme.py — контракт читает его оттуда)
@@ -560,6 +563,7 @@ def test_e2e_audit_panel_and_core_voice_guards(tmp_path, monkeypatch):
         _process_bus_message(core, bus, {"type": tp, "enabled": True, "origin": "panel"})
 
     panel_src = (ROOT / "noah" / "ui" / "panel.py").read_text(encoding="utf-8")
+    panel_src += "\n" + (ROOT / "noah" / "ui" / "panel_files_mixin.py").read_text(encoding="utf-8")
     theme_src = (ROOT / "noah" / "ui" / "theme.py").read_text(encoding="utf-8")
     assert "QComboBox QLineEdit" in theme_src  # QSS-шаблон переехал в theme.py
     assert "self.clear_btn.setFixedWidth(320)" not in panel_src

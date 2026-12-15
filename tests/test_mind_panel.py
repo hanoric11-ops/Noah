@@ -10,7 +10,11 @@ CORE = "noah/core.py"
 
 def _read(path):
     with open(path, encoding="utf-8") as f:
-        return f.read()
+        text = f.read()
+    if path == PANEL:
+        with open("noah/ui/panel_knowledge_mixin.py", encoding="utf-8") as f:
+            text += "\n" + f.read()
+    return text
 
 
 def test_panel_has_mind_page():

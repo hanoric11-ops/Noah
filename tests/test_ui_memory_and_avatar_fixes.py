@@ -106,6 +106,9 @@ def test_qss_icons_and_adaptive_panel_contracts(monkeypatch, tmp_path):
     assert lf_only == 0, f"panel.py должен оставаться в CRLF (найдено {lf_only} bare LF)"
 
     src = raw_panel.decode("utf-8")
+    for mixin in ("panel_window_mixin.py", "panel_accounts_mixin.py", "panel_files_mixin.py",
+                  "panel_support_mixin.py", "panel_knowledge_mixin.py", "panel_avatar_mixin.py", "panel_components.py"):
+        src += "\n" + (ROOT / "noah" / "ui" / mixin).read_text(encoding="utf-8")
     for sym in (
         "class _AdaptiveScrollArea",
         "def _relayout_avatar_page",
