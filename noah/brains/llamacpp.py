@@ -245,17 +245,19 @@ class LlamaCppProvider(OpenAICompatProvider):
         if host not in ("127.0.0.1", "localhost"):
             return False
         try:
-            from noah import llama_server as _ls
-            if _ls.is_up(port, timeout=0.4):
+            from noah import llama_ops
+            if not llama_ops.OPS:
+                return False
+            if llama_ops.is_up(port, timeout=0.4):
                 return True
-            info = _ls.ensure_for_config()
+            info = llama_ops.ensure_for_config()
             if not info.get("started"):
                 return False
             deadline = time.monotonic() + 25.0
             while time.monotonic() < deadline:
                 if cancel_event is not None and cancel_event.is_set():
                     return False
-                if _ls.is_up(int(info.get("port") or port), timeout=0.4):
+                if llama_ops.is_up(int(info.get("port") or port), timeout=0.4):
                     return True
                 time.sleep(0.35)
         except Exception:

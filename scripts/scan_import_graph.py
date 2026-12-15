@@ -9,7 +9,8 @@ import edges, cyclic components). Method:
 - edges: unique directed pairs (src -> dst) from ``import``/``from import``
   statements found anywhere in the AST (including function-local imports),
   with both endpoints inside the package; relative imports are resolved
-  against the importing module's package;
+  against the importing module's package, and ``from pkg import name`` is
+  additionally expanded to ``pkg.name`` whenever that names a module;
 - cycles: strongly connected components (Tarjan) of size >= 2.
 
 The scanner does not execute code, so importlib/dynamic string imports are
@@ -71,8 +72,10 @@ def scan() -> tuple[set[str], set[tuple[str, str]], int]:
             elif isinstance(node, ast.ImportFrom):
                 resolved = resolve_from(pkg, node.level, node.module)
                 names = [resolved] if resolved else []
-                if resolved and node.level:
-                    # from . import sibling -> package.sibling (best effort)
+                if resolved:
+                    # from pkg import submodule -> pkg.submodule (the alias is
+                    # kept only when it names an actual module; the filter in
+                    # the edge loop drops functions/classes)
                     names += [
                         f"{resolved}.{alias.name}"
                         for alias in node.names

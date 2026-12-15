@@ -438,24 +438,7 @@ BLUE_CORE_FILES: list[tuple[str, int]] = [
 ]
 
 # Голоса Blue TTS v3: id → {label: человекочитаемое имя}
-BLUE_VOICES: dict[str, dict[str, str]] = {
-    "maya":    {"label": "Майя"},
-    "noa":     {"label": "Ноа"},
-    "lily":    {"label": "Лили"},
-    "tamar":   {"label": "Тамар"},
-    "shira":   {"label": "Шира"},
-    "yael":    {"label": "Яэль"},
-    "emma":    {"label": "Эмма"},
-    "sara":    {"label": "Сара"},
-    "adam":    {"label": "Адам"},
-    "daniel":  {"label": "Дэниел"},
-    "david":   {"label": "Дэвид"},
-    "jonathan":{"label": "Джонатан"},
-    "ethan":   {"label": "Итан"},
-    "michael": {"label": "Михаэль"},
-    "ariel":   {"label": "Ариэль"},
-}
-
+from noah.voice_presets import BLUE_VOICES
 
 class BlueMouth:
     """Рот Ной: Blue TTS v3 (BlueV3-onnx, ONNX Runtime, процессор).
@@ -974,7 +957,7 @@ class BlueMouth:
         except Exception:
             pass
         try:
-            from noah.voice import clean_for_speech as _clean_tts_text
+            from noah.speech_text import clean_for_speech as _clean_tts_text
         except Exception:
             _clean_tts_text = None
         if _clean_tts_text:

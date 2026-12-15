@@ -586,3 +586,13 @@ def report_runtime_error(
     else:
         threading.Thread(target=_run, daemon=True, name="noah-support-report").start()
     return True
+
+
+# Регистрация хука в журнале (разрыв импортного цикла journal <-> support).
+# Регистрируем сам модуль: журнал вызывает support.report_runtime_error через
+# атрибут модуля, поэтому monkeypatch в тестах подхватывается.
+import sys as _sys  # noqa: E402
+
+from noah import journal as _journal_mod  # noqa: E402
+
+_journal_mod._SUPPORT_HOOK = _sys.modules[__name__]

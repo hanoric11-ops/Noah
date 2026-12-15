@@ -138,7 +138,7 @@ def tier_can_receive(tier: str, content: str) -> tuple[bool, str]:
     if tier == OWNER:
         return True, ""
     # Не-owner: если в content есть личные данные — блок.
-    from noah.supervisor import inspect_outgoing_text
+    from noah.text_inspect import inspect_outgoing_text
     allowed, why = inspect_outgoing_text(content)
     if not allowed:
         return False, f"tier «{tier_label(tier)}»: {why}"

@@ -640,7 +640,7 @@ def load() -> dict:
             _v["tts_engine"] = "bluetts"
         # голоса Blue TTS берём из единственного реестра (voice_engine),
         # чтобы список не разъезжался с движком
-        from noah.voice_engine import BLUE_VOICES
+        from noah.voice_presets import BLUE_VOICES
         _voice = str(_v.get("tts_voice", "maya") or "maya").strip().lower()
         if _voice not in BLUE_VOICES:
             _v["tts_voice"] = "maya"

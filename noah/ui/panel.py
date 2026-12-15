@@ -14395,7 +14395,8 @@ class Panel(QMainWindow):
 
     def _show_external_links_clicked(self) -> None:
         try:
-            ext = supervisor_mod.get_project_external_links()
+            from noah.ext_links import get_project_external_links as _get_ext_links
+            ext = _get_ext_links()
             lines = [
                 f"Проверенные источники моделей и 3D-ассетов (всего: {ext['total']}, "
                 f"все в белом списке: {'ДА' if ext['all_whitelisted'] else 'ЕСТЬ БЛОКИРОВКИ'}):",

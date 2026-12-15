@@ -61,8 +61,8 @@ def send_telegram_file(
     as_photo: bool = False,
 ) -> tuple[bool, str]:
     """Отправить документ или фото в Telegram через Bot API (с DLP-контролем)."""
-    from noah.actions import telegram as tg
     from noah.supervisor import inspect_outgoing_text
+    from noah.tg_config import tg_cfg
 
     ok_p, p, err = _is_safe_outbound_file(file_path)
     if not ok_p or p is None:
@@ -74,7 +74,7 @@ def send_telegram_file(
         if not dlp_ok:
             return False, f"DLP заблокировал подпись к файлу: {why}"
 
-    cfg = tg._cfg()
+    cfg = tg_cfg()
     if not cfg.get("token"):
         return False, "Telegram: токен бота не задан."
     target = str(chat_id or cfg.get("chat_id") or "").strip()
@@ -101,12 +101,12 @@ def send_telegram_file(
         return False, f"Ошибка отправки в Telegram: {type(exc).__name__}: {exc}"
 
 
-def download_telegram_attachment(msg: dict[str, Any], *, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+def download_telegram_attachment(msg: dict[str, Any], *, cfg: dict[str, Any] | None = None, api: Any = None) -> dict[str, Any]:
     """Скачать документ/фото/голосовое из Telegram-сообщения в data/share/ (PairDrop)."""
-    from noah.actions import telegram as tg
-    from noah.remote import _safe_share_name
+    from noah.remote_share import _safe_share_name
+    from noah.tg_config import tg_cfg
 
-    c = cfg or tg._cfg()
+    c = cfg or tg_cfg()
     if not c.get("token"):
         return {"ok": False, "error": "Нет токена бота"}
 
@@ -141,7 +141,9 @@ def download_telegram_attachment(msg: dict[str, Any], *, cfg: dict[str, Any] | N
     if not ok_name:
         return {"ok": False, "kind": kind, "error": err}
 
-    ok_meta, meta = tg._api(c, "GET", f"/bot{c['token']}/getFile", params={"file_id": file_id})
+    if api is None:
+        return {"ok": False, "error": "api-модуль не передан вызывающим кодом"}
+    ok_meta, meta = api._api(c, "GET", f"/bot{c['token']}/getFile", params={"file_id": file_id})
     if not ok_meta:
         return {"ok": False, "kind": kind, "error": str(meta.get("error") or meta)}
     file_info = meta.get("result") or {}
@@ -189,41 +191,7 @@ def _try_transcribe_voice(audio_path: Path) -> str:
     return ""
 
 
-def collect_pc_monitor() -> dict[str, Any]:
-    """Собрать компактный снимок состояния ПК (CPU, RAM, диск, профиль, релей)."""
-    info: dict[str, Any] = {"ok": True}
-    try:
-        import psutil
-        vm = psutil.virtual_memory()
-        du = psutil.disk_usage(str(app_data_dir()))
-        info.update({
-            "cpu_pct": round(float(psutil.cpu_percent(interval=0.05)), 1),
-            "ram_pct": round(float(vm.percent), 1),
-            "ram_used_gb": round(vm.used / (1024 ** 3), 2),
-            "ram_total_gb": round(vm.total / (1024 ** 3), 2),
-            "disk_free_gb": round(du.free / (1024 ** 3), 1),
-            "disk_pct": round(float(du.percent), 1),
-        })
-        bat = psutil.sensors_battery()
-        if bat is not None:
-            info["battery_pct"] = round(float(bat.percent), 1)
-            info["power_plugged"] = bool(bat.power_plugged)
-    except Exception:
-        pass
-    try:
-        from noah.config import load as load_cfg
-        cfg = load_cfg() or {}
-        info["profile"] = str(((cfg.get("profiles") or {}).get("active")) or "default")
-        info["route_mode"] = str(((cfg.get("brains") or {}).get("route_mode")) or "local_first")
-        info["local_model"] = str((((cfg.get("brains") or {}).get("local")) or {}).get("model") or "auto")
-    except Exception:
-        pass
-    try:
-        from noah.remote import get_relay_status
-        info["relay"] = get_relay_status()
-    except Exception:
-        pass
-    return info
+from noah.remote_live import collect_pc_monitor  # noqa: F401  (re-export)
 
 
 def handle_owner_command(
@@ -293,7 +261,7 @@ def handle_owner_command(
         }
 
     if cmd == "/files":
-        from noah.remote import list_shared_files
+        from noah.remote_share import list_shared_files
         files = list_shared_files()
         if not files:
             return {"handled": True, "reply": "📂 Папка PairDrop (data/share/) сейчас пуста."}
@@ -307,7 +275,7 @@ def handle_owner_command(
     if cmd == "/getfile":
         if not arg:
             return {"handled": True, "reply": "Укажите имя файла: /getfile <имя>"}
-        from noah.remote import _safe_share_name
+        from noah.remote_share import _safe_share_name
         ok_name, clean_name, err = _safe_share_name(arg)
         if not ok_name:
             return {"handled": True, "reply": f"⛔ {err}"}
@@ -378,7 +346,7 @@ def handle_owner_command(
             return {"handled": True, "reply": "Формат: /heavy <studio|appgen|archmap|rag|finetune> <запрос>"}
         kind = sub_parts[0].lower()
         prompt = sub_parts[1].strip() if len(sub_parts) > 1 else ""
-        from noah.remote import start_heavy_job
+        from noah.remote.sync import start_heavy_job
         job = start_heavy_job(kind=kind, prompt=prompt, sync_wait_s=8.0)
         return {
             "handled": True,

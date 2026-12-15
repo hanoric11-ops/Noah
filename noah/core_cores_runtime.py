@@ -97,6 +97,13 @@ def cores_status_payload(
     }
 
 
+
+
+# Регистрация хука remote_live (разрыв цикла remote -> core_cores_runtime).
+from noah import remote_live as _remote_live  # noqa: E402
+
+_remote_live._payload_hook = cores_status_payload
+
 def cores_report_text_safe(*, probe_health: bool = False) -> str:
     from noah.cores import cores_report_text
 

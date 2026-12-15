@@ -181,15 +181,23 @@ def _append(line: str) -> None:
             pass
 
 
+# Хук Поддержки: noah.support регистрирует СЕБЯ (модуль) при импорте —
+# разрыв импортного цикла journal <-> support (журнал больше не импортирует support).
+# Хранится модуль, а не функция, чтобы monkeypatch атрибута report_runtime_error работал.
+_SUPPORT_HOOK = None
+
+
 def _notify_support(where: str, action: str, detail: str = "", exc=None, is_crash: bool = False) -> None:
     """Автоматически отправить сбой/ошибку в Поддержку ПО (не блокирует основной поток)."""
     if (os.environ.get("PYTEST_CURRENT_TEST")
             or os.environ.get("CI")
             or "pytest" in sys.modules):
         return
+    mod = _SUPPORT_HOOK
+    if mod is None:
+        return
     try:
-        from noah import support  # noqa: PLC0415
-        support.report_runtime_error(
+        mod.report_runtime_error(
             where=str(where or "система"),
             action=str(action or ""),
             detail=str(detail or ""),
