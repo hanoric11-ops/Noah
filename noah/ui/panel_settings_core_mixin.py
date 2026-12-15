@@ -611,7 +611,7 @@ class _PanelSettingsCoreMixin:
         form.addRow(self.cb_exo_enabled)
 
         self.ed_exo_nodes = QLineEdit(", ".join(str(x) for x in (exo_cfg.get("nodes") or [])))
-        self.ed_exo_nodes.setPlaceholderText("HTTPS-адреса узлов через запятую (пример: защищённый адрес Exo)")
+        self.ed_exo_nodes.setPlaceholderText("HTTPS URL с IP-адресами узлов, через запятую; DNS-имена пока не поддерживаются")
         form.addRow("HTTPS-узлы:", self.ed_exo_nodes)
 
         self.ed_exo_api_key = QLineEdit(str(exo_cfg.get("api_key") or ""))

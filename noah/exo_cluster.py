@@ -6,22 +6,44 @@
 
 Безопасность:
   • никогда не сканирует локальную сеть вслепую;
-  • разрешает только localhost / private RFC1918 LAN узлы или хосты из
-    белого списка ``supervisor.is_host_allowed``;
+  • разрешает loopback и private LAN IP literals; DNS-имена удалённых узлов
+    запрещены, чтобы исключить DNS rebinding и неоднозначный резолвинг;
   • любой исходящий промпт проверяется через ``supervisor.inspect_outgoing_text``
     и маскируется через ``redact_sensitive_text``.
 """
 from __future__ import annotations
 
 import ipaddress
+import json
 import urllib.parse
 
 from noah.config import load as load_config
 from noah.gateway import redact_sensitive_text
-from noah.supervisor import inspect_outgoing_text, is_host_allowed
+from noah.supervisor import inspect_outgoing_text
 
 EXO_DEFAULT_PORT = 52415
 DEFAULT_EXO_NODES = (f"http://127.0.0.1:{EXO_DEFAULT_PORT}",)
+MAX_EXO_RESPONSE_BYTES = 1_048_576
+
+
+def _read_response_bounded(response, limit: int = MAX_EXO_RESPONSE_BYTES) -> bytes:
+    """Read a streaming HTTP body with a hard upper bound and always close it."""
+    try:
+        content_length = response.headers.get("Content-Length")
+        if content_length is not None and int(content_length) > limit:
+            raise ValueError("Exo response exceeds the 1 MiB limit")
+        chunks: list[bytes] = []
+        total = 0
+        for chunk in response.iter_content(chunk_size=64 * 1024):
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > limit:
+                raise ValueError("Exo response exceeds the 1 MiB limit")
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        response.close()
 
 
 def is_safe_exo_url(url: str) -> bool:
@@ -44,14 +66,21 @@ def is_safe_exo_url(url: str) -> bool:
     except ValueError:
         return False
     host = parsed.hostname.strip().lower()
-    if host in ("127.0.0.1", "localhost", "::1") or host.endswith(".local"):
+    if host == "localhost":
         return True
     try:
         ip = ipaddress.ip_address(host)
-        return bool(ip.is_private or ip.is_loopback)
     except ValueError:
-        pass
-    return is_host_allowed(host)
+        return False
+    if ip.is_loopback:
+        return True
+    if isinstance(ip, ipaddress.IPv4Address):
+        return any(ip in network for network in (
+            ipaddress.ip_network("10.0.0.0/8"),
+            ipaddress.ip_network("172.16.0.0/12"),
+            ipaddress.ip_network("192.168.0.0/16"),
+        ))
+    return ip in ipaddress.ip_network("fc00::/7")
 
 
 def _exo_enabled(cfg: dict | None = None) -> bool:
@@ -118,13 +147,16 @@ def probe_exo_cluster(nodes: list[str] | None = None, timeout_s: float = 0.8) ->
                 timeout=timeout_s,
                 allow_redirects=False,
                 headers=_exo_headers(base, cfg),
+                stream=True,
             )
             if r.status_code == 200:
-                data = r.json() if r.content else {}
+                raw = _read_response_bounded(r)
+                data = json.loads(raw) if raw else {}
                 models = [str(m.get("id") or "") for m in (data.get("data") or []) if isinstance(m, dict)]
                 results.append({"node": base, "online": True, "models": models, "error": ""})
                 online += 1
             else:
+                r.close()
                 results.append({"node": base, "online": False, "models": [], "error": f"HTTP {r.status_code}"})
         except Exception as exc:
             results.append({"node": base, "online": False, "models": [], "error": type(exc).__name__})
@@ -186,10 +218,14 @@ def dispatch_exo_task(
             timeout=timeout_s,
             allow_redirects=False,
             headers=_exo_headers(target, cfg),
+            stream=True,
         )
         if r.status_code != 200:
-            return False, f"exo HTTP {r.status_code}: {r.text[:250]}"
-        body = r.json() if r.content else {}
+            status = r.status_code
+            r.close()
+            return False, f"exo HTTP {status} (response body omitted)"
+        raw = _read_response_bounded(r)
+        body = json.loads(raw) if raw else {}
         choices = body.get("choices") or []
         reply = ""
         if choices and isinstance(choices[0], dict):

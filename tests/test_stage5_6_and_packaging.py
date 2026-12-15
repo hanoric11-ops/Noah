@@ -247,6 +247,8 @@ def test_exo_cluster_security_and_dispatch(monkeypatch):
     assert not exo.is_safe_exo_url("http://user:secret@127.0.0.1:52415")
     assert not exo.is_safe_exo_url("http://127.0.0.1:52415/?token=secret")
     assert not exo.is_safe_exo_url("http://127.0.0.1:99999")
+    assert not exo.is_safe_exo_url("https://exo-node.local:52415")
+    assert not exo.is_safe_exo_url("https://allowed-public-host.example:52415")
 
     class _FakeResp:
         def __init__(self, code, data):
@@ -254,6 +256,13 @@ def test_exo_cluster_security_and_dispatch(monkeypatch):
             self._data = data
             self.content = json.dumps(data).encode("utf-8")
             self.text = json.dumps(data)
+            self.headers = {"Content-Length": str(len(self.content))}
+
+        def iter_content(self, chunk_size=65536):
+            yield self.content
+
+        def close(self):
+            pass
 
         def json(self):
             return self._data
@@ -261,12 +270,12 @@ def test_exo_cluster_security_and_dispatch(monkeypatch):
     monkeypatch.setattr(
         requests,
         "get",
-        lambda url, timeout=0.8, allow_redirects=True, headers=None: _FakeResp(200, {"data": [{"id": "qwen3-4b-exo"}]}),
+        lambda url, timeout=0.8, allow_redirects=True, headers=None, stream=False: _FakeResp(200, {"data": [{"id": "qwen3-4b-exo"}]}),
     )
     monkeypatch.setattr(
         requests,
         "post",
-        lambda url, json=None, timeout=30.0, allow_redirects=True, headers=None: _FakeResp(
+        lambda url, json=None, timeout=30.0, allow_redirects=True, headers=None, stream=False: _FakeResp(
             200, {"choices": [{"message": {"content": "Ответ от LAN-кластера"}}]}
         ),
     )
@@ -334,6 +343,13 @@ def test_exo_remote_nodes_require_https_and_bearer_auth(monkeypatch):
         status_code = 200
         content = b'{"choices":[{"message":{"content":"ok"}}]}'
         text = "ok"
+        headers = {"Content-Length": str(len(content))}
+
+        def iter_content(self, chunk_size=65536):
+            yield self.content
+
+        def close(self):
+            pass
 
         @staticmethod
         def json():
@@ -349,6 +365,29 @@ def test_exo_remote_nodes_require_https_and_bearer_auth(monkeypatch):
     assert ok and result.endswith("ok")
     assert captured["allow_redirects"] is False
     assert captured["headers"] == {"Authorization": "Bearer node-secret"}
+
+
+def test_exo_response_body_is_bounded_and_closed():
+    from noah import exo_cluster as exo
+
+    class _OversizedResponse:
+        headers = {"Content-Length": str(exo.MAX_EXO_RESPONSE_BYTES + 1)}
+        closed = False
+
+        def iter_content(self, chunk_size=65536):
+            raise AssertionError("oversized Content-Length must be rejected before reading")
+
+        def close(self):
+            self.closed = True
+
+    response = _OversizedResponse()
+    try:
+        exo._read_response_bounded(response)
+    except ValueError as exc:
+        assert "limit" in str(exc)
+    else:
+        raise AssertionError("oversized response should be rejected")
+    assert response.closed
 
 
 def test_panel_actions_filter_and_quick_tiles():
