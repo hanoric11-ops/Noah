@@ -234,10 +234,19 @@ def test_exo_cluster_security_and_dispatch(monkeypatch):
     from noah import exo_cluster as exo
     from noah.actions import execute
 
+    monkeypatch.setattr(
+        exo,
+        "load_config",
+        lambda: {"brains": {"exo": {"enabled": True, "nodes": ["http://127.0.0.1:52415"]}}},
+    )
+
     assert exo.is_safe_exo_url("http://127.0.0.1:52415")
     assert exo.is_safe_exo_url("http://192.168.1.40:52415")
     assert not exo.is_safe_exo_url("https://evil.example.org/v1")
     assert not exo.is_safe_exo_url("file:///etc/passwd")
+    assert not exo.is_safe_exo_url("http://user:secret@127.0.0.1:52415")
+    assert not exo.is_safe_exo_url("http://127.0.0.1:52415/?token=secret")
+    assert not exo.is_safe_exo_url("http://127.0.0.1:99999")
 
     class _FakeResp:
         def __init__(self, code, data):
@@ -252,12 +261,12 @@ def test_exo_cluster_security_and_dispatch(monkeypatch):
     monkeypatch.setattr(
         requests,
         "get",
-        lambda url, timeout=0.8: _FakeResp(200, {"data": [{"id": "qwen3-4b-exo"}]}),
+        lambda url, timeout=0.8, allow_redirects=True: _FakeResp(200, {"data": [{"id": "qwen3-4b-exo"}]}),
     )
     monkeypatch.setattr(
         requests,
         "post",
-        lambda url, json=None, timeout=30.0: _FakeResp(
+        lambda url, json=None, timeout=30.0, allow_redirects=True: _FakeResp(
             200, {"choices": [{"message": {"content": "Ответ от LAN-кластера"}}]}
         ),
     )
@@ -271,6 +280,27 @@ def test_exo_cluster_security_and_dispatch(monkeypatch):
 
     out_msg = execute("exo_dispatch", {"prompt": "Посчитай 2+2"})
     assert "Ответ от LAN-кластера" in out_msg
+
+
+def test_exo_disabled_fails_closed_without_network(monkeypatch):
+    import requests
+    from noah import exo_cluster as exo
+
+    monkeypatch.setattr(
+        exo,
+        "load_config",
+        lambda: {"brains": {"exo": {"enabled": False, "nodes": ["http://192.168.1.40:52415"]}}},
+    )
+
+    def _unexpected_request(*_args, **_kwargs):
+        raise AssertionError("disabled Exo must not make network requests")
+
+    monkeypatch.setattr(requests, "get", _unexpected_request)
+    monkeypatch.setattr(requests, "post", _unexpected_request)
+    assert exo.configured_exo_nodes() == []
+    assert exo.probe_exo_cluster() == {"enabled": False, "total": 0, "online": 0, "nodes": []}
+    ok, message = exo.dispatch_exo_task("hello")
+    assert not ok and "выключен" in message
 
 
 def test_panel_actions_filter_and_quick_tiles():
