@@ -155,6 +155,50 @@ def detect_task_profile(text: str) -> str:
     return "chat"
 
 
+def task_profile_guidance(profile: str, language: str = "ru") -> str:
+    """Give focused chat behavior for existing app/code/studio tools and confirmations."""
+    profile = str(profile or "").strip().lower()
+    if profile not in {"appgen", "studio", "code"}:
+        return ""
+    is_ru = str(language or "ru").lower().startswith("ru")
+    guidance = {
+        "appgen": (
+            "Для создания приложения: если цель понятна, кратко обозначь тип/шаблон и "
+            "состав результата; если не хватает критичного требования — задай один "
+            "уточняющий вопрос. Используй appgen-инструменты, не отправляй пользователя "
+            "в отдельный раздел. Перед созданием, правкой, откатом или запуском дождись "
+            "подтверждения в системном диалоге; не утверждай, что действие выполнено до результата."
+            if is_ru else
+            "For app creation: when the goal is clear, briefly state the app type/template "
+            "and intended scope; ask one clarifying question only if a critical requirement "
+            "is missing. Use appgen tools instead of sending the user to a separate page. "
+            "Wait for the system confirmation before creating, editing, rolling back, or "
+            "launching; never claim completion before the tool result."
+        ),
+        "studio": (
+            "Для творческой задачи используй подходящий инструмент Studio прямо из чата. "
+            "Перед ресурсоёмкой генерацией кратко укажи промпт и ключевые параметры; "
+            "дождись системного подтверждения и результата, не обещай готовый артефакт заранее."
+            if is_ru else
+            "For creative work, use the relevant Studio tool from chat. Before resource-heavy "
+            "generation, briefly state the prompt and key settings; wait for system confirmation "
+            "and the tool result before claiming an artifact is ready."
+        ),
+        "code": (
+            "Для программирования сначала уточни целевую папку, если она не ясна; при "
+            "необходимости предложи план через code_agent. Не заявляй, что файлы проекта "
+            "изменены, если инструмент вернул только план/проверку. Выполняй код или команды "
+            "только через соответствующий инструмент с подтверждением и показанной областью действия."
+            if is_ru else
+            "For programming, clarify the target workspace if it is ambiguous; use code_agent "
+            "to propose a plan when useful. Do not claim project files were changed when a tool "
+            "only planned or checked them. Run code or commands only through the relevant "
+            "confirmation-gated tool with its scope shown."
+        ),
+    }
+    return guidance[profile]
+
+
 def should_use_agent_pool(text: str, message: dict | None = None) -> tuple[bool, str]:
     """Определить, требует ли запрос декомпозиции через Planner + AgentPool."""
     raw = str(text or "").strip()

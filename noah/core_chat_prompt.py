@@ -146,6 +146,14 @@ def build_chat_prompt(
             language=_act_lang,
         )
         try:
+            from noah.core_chat_routing import detect_task_profile, task_profile_guidance
+            _task_profile = detect_task_profile(str(content or ""))
+            _task_guidance = task_profile_guidance(_task_profile, _act_lang)
+            if _task_guidance:
+                _sys_prompt += f"\n\n{_task_guidance}"
+        except Exception:
+            pass
+        try:
             _profs = ((self._config.get("profiles") or {}).get("data") or {})
             _ucity = str(((_profs.get(self._profile) or {}).get("user_city")) or "").strip()
             if _ucity and (scope is None or scope.can_read_long_term):

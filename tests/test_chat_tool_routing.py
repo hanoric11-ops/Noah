@@ -1,6 +1,10 @@
 from __future__ import annotations
 
-from noah.core_chat_routing import detect_task_profile, select_tools_for_query
+from noah.core_chat_routing import (
+    detect_task_profile,
+    select_tools_for_query,
+    task_profile_guidance,
+)
 
 
 def _tools(*names: str) -> list[dict]:
@@ -37,3 +41,11 @@ def test_natural_coding_requests_select_code_profile_and_tools():
 def test_questions_about_apps_do_not_become_creation_tasks():
     assert detect_task_profile("Объясни, как устроены сайты-визитки") == "chat"
     assert detect_task_profile("Что такое логотип и зачем он нужен?") == "chat"
+
+
+def test_task_guidance_preserves_chat_first_and_confirmation_contracts():
+    appgen = task_profile_guidance("appgen", "ru")
+    assert "не отправляй пользователя в отдельный раздел" in appgen
+    assert "дождись подтверждения" in appgen
+    assert task_profile_guidance("chat", "ru") == ""
+    assert "Wait for the system confirmation" in task_profile_guidance("appgen", "en")
