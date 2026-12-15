@@ -140,6 +140,7 @@ def build_chat_prompt(
         )
         _uname = "" if (scope is not None and not scope.can_read_long_term) else self._profile_user_name()
         _act_lang = self._active_language()
+        _task_guidance = ""
         _sys_prompt = build_system_prompt(
             user_name=_uname,
             fast=_fast_sys,
@@ -162,8 +163,8 @@ def build_chat_prompt(
                 )
             else:
                 _task_guidance = task_profile_guidance(_task_profile, _act_lang)
-            if _task_guidance:
-                _sys_prompt += f"\n\n{_task_guidance}"
+            # Keep task-specific safety guidance in its own short system block.
+            # Context compression can shorten the main prompt, but should retain this block.
         except Exception:
             pass
         try:
@@ -181,6 +182,8 @@ def build_chat_prompt(
         if _pb:
             _sys_prompt += f"\n\n{_pb}"
         chat_msgs.insert(0, {"role": "system", "content": _sys_prompt})
+        if _task_guidance:
+            chat_msgs.insert(1, {"role": "system", "content": _task_guidance})
     except Exception:
         if _prefs_ctx:
             chat_msgs.insert(0, {"role": "system", "content": _prefs_ctx})

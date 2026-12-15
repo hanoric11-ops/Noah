@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from noah.actions import get_tools_schema
+from noah.context_manager import ContextCompressor
 from noah.core_chat_prepare import ChatPreparation
 from noah.core_chat_prompt import build_chat_prompt
 from noah.core_chat_routing import detect_task_profile, select_tools_for_query
@@ -77,7 +78,7 @@ def _build_prompt(core: _Core, query: str, *, scope: object = None, scoped_mgr: 
 @pytest.mark.parametrize(
     ("query", "language", "expected", "expected_tools"),
     [
-        ("Собери сайт-портфолио", "ru", "Перед созданием", {"appgen_generate"}),
+        ("Собери сайт-портфолио", "ru", "Создание приложений", {"appgen_generate"}),
         ("Create a mobile app for budgeting", "en", "For app creation", {"appgen_generate"}),
         ("Generate an image of a cat", "en", "For creative work", {"studio_generate_image"}),
         ("Проверь этот Python-код", "ru", "Для программирования", {"code_agent", "sandbox_python"}),
@@ -113,16 +114,9 @@ def test_informational_product_question_gets_no_task_specific_guidance() -> None
     assert "For programming" not in system_text
 
 
-@pytest.mark.parametrize(
-    ("language", "restricted_text"),
-    [("en", "restricted set of tools"), ("ru", "ограниченные инструменты")],
-)
-def test_unverified_scope_gets_task_guidance_without_owner_identity(
-    language: str,
-    restricted_text: str,
-) -> None:
+def test_unverified_scope_gets_task_guidance_without_owner_identity() -> None:
     prompt = _build_prompt(
-        _Core(language),
+        _Core("en"),
         "Fix this bug in my code",
         scope=SimpleNamespace(tier="unverified", can_read_long_term=False, profile="guest"),
         scoped_mgr=_ScopedMemory(),
@@ -131,9 +125,41 @@ def test_unverified_scope_gets_task_guidance_without_owner_identity(
 
     system_text = _system_text(prompt)
     assert "For programming" not in system_text
-    assert restricted_text in system_text
+    assert "restricted set of tools" in system_text
     assert "unverified" in system_text
     assert "OWNER_NAME_SHOULD_NOT_LEAK" not in system_text
+
+
+@pytest.mark.parametrize(
+    ("language", "restricted_text"),
+    [("en", "restricted set of tools"), ("ru", "ограниченные инструменты")],
+)
+def test_unverified_scope_guidance_is_localized(language: str, restricted_text: str) -> None:
+    prompt = _build_prompt(
+        _Core(language),
+        "Generate an image of a cat",
+        scope=SimpleNamespace(tier="unverified", can_read_long_term=False, profile="guest"),
+        scoped_mgr=_ScopedMemory(),
+        is_default_owner=False,
+    )
+    assert restricted_text in _system_text(prompt)
+
+
+def test_task_guidance_survives_context_compression() -> None:
+    core = _Core("en")
+    core._config["brains"]["local"].update({"num_ctx": 1024, "num_predict": 1024})
+    core._context_compressor = ContextCompressor()
+
+    prompt = _build_prompt(core, "Create a mobile app for budgeting")
+
+    guidance_blocks = [
+        str(message.get("content", ""))
+        for message in prompt.messages
+        if message.get("role") == "system"
+        and "For app creation" in str(message.get("content", ""))
+    ]
+    assert guidance_blocks
+    assert any("after system approval" in block for block in guidance_blocks)
 
 
 class _RecordingRouter:
@@ -183,7 +209,6 @@ class _RecordingRouter:
             set(), {"appgen_generate", "studio_generate_image", "code_agent"}, "verified", False,
         ),
     ],
-
 )
 def test_runtime_passes_prompt_profile_and_real_selected_tools(
     monkeypatch: pytest.MonkeyPatch,

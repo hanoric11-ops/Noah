@@ -242,17 +242,14 @@ def task_profile_guidance(profile: str, language: str = "ru") -> str:
     is_ru = str(language or "ru").lower().startswith("ru")
     guidance = {
         "appgen": (
-            "Для создания приложения: если цель понятна, кратко обозначь тип/шаблон и "
-            "состав результата; если не хватает критичного требования — задай один "
-            "уточняющий вопрос. Используй appgen-инструменты, не отправляй пользователя "
-            "в отдельный раздел. Перед созданием, правкой, откатом или запуском дождись "
-            "подтверждения в системном диалоге; не утверждай, что действие выполнено до результата."
+            "Создание приложений: обозначь шаблон и объём, спроси только о критически "
+            "недостающих деталях. Работай через Appgen в чате; создание, правка, откат "
+            "и запуск — лишь после системного подтверждения. Не заявляй результат до "
+            "ответа инструмента."
             if is_ru else
-            "For app creation: when the goal is clear, briefly state the app type/template "
-            "and intended scope; ask one clarifying question only if a critical requirement "
-            "is missing. Use appgen tools instead of sending the user to a separate page. "
-            "Wait for the system confirmation before creating, editing, rolling back, or "
-            "launching; never claim completion before the tool result."
+            "For app creation, state template and scope briefly; ask only for critical "
+            "missing details. Use Appgen in chat; create, edit, roll back, or launch only "
+            "after system approval. Claim success only after the tool result."
         ),
         "studio": (
             "Для творческой задачи используй подходящий инструмент Studio прямо из чата. "
@@ -264,15 +261,14 @@ def task_profile_guidance(profile: str, language: str = "ru") -> str:
             "and the tool result before claiming an artifact is ready."
         ),
         "code": (
-            "Для программирования сначала уточни целевую папку, если она не ясна; при "
-            "необходимости предложи план через code_agent. Не заявляй, что файлы проекта "
-            "изменены, если инструмент вернул только план/проверку. Выполняй код или команды "
-            "только через соответствующий инструмент с подтверждением и показанной областью действия."
+            "Для программирования уточни рабочую папку, если она не ясна; при необходимости "
+            "сначала предложи план через code_agent. Не выдавай план или проверку за изменение "
+            "файлов. Код и команды выполняй только доступным инструментом и после обязательного "
+            "подтверждения."
             if is_ru else
-            "For programming, clarify the target workspace if it is ambiguous; use code_agent "
-            "to propose a plan when useful. Do not claim project files were changed when a tool "
-            "only planned or checked them. Run code or commands only through the relevant "
-            "confirmation-gated tool with its scope shown."
+            "For programming, clarify the workspace if unclear; use code_agent for a plan when "
+            "useful. Never present a plan or check as a file change. Execute code or commands "
+            "only through available tools and required approval."
         ),
     }
     return guidance[profile]

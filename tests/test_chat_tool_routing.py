@@ -116,15 +116,15 @@ def test_generic_programming_concept_questions_stay_in_chat():
 
 def test_task_guidance_preserves_chat_first_and_confirmation_contracts():
     appgen = task_profile_guidance("appgen", "ru")
-    assert "не отправляй пользователя в отдельный раздел" in appgen
-    assert "дождись подтверждения" in appgen
+    assert "Appgen в чате" in appgen
+    assert "лишь после системного подтверждения" in appgen
     assert task_profile_guidance("chat", "ru") == ""
-    assert "Wait for the system confirmation" in task_profile_guidance("appgen", "en")
+    assert "after system approval" in task_profile_guidance("appgen", "en")
     studio = task_profile_guidance("studio", "ru")
     assert "промпт и ключевые параметры" in studio
     code = task_profile_guidance("code", "ru")
-    assert "только план/проверку" in code
-    assert "target workspace" in task_profile_guidance("code", "en")
+    assert "план или проверку за изменение" in code
+    assert "clarify the workspace" in task_profile_guidance("code", "en")
 
 
 def test_task_profiles_route_app_studio_and_code_requests():
