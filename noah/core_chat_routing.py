@@ -17,6 +17,7 @@ _CREATE_VERBS = (
 _APP_BUILD_TERMS = (
     "приложен", "веб-прилож", "веб приложен", "сайт", "лендинг", "веб-сервис",
     "web app", "webapp", "website", "landing page", "fullstack", "appgen",
+    "application", "mobile app", "desktop app", " app",
 )
 _CREATIVE_OUTPUT_TERMS = (
     "картинк", "изображен", "иллюстрац", "логотип", "обложк", "видео",

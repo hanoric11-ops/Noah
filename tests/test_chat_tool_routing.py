@@ -58,5 +58,7 @@ def test_task_guidance_preserves_chat_first_and_confirmation_contracts():
 
 def test_task_profiles_route_app_studio_and_code_requests():
     assert detect_task_profile("Сделай сайт-портфолио") == "appgen"
+    assert detect_task_profile("Build me a mobile app for tracking habits") == "appgen"
+    assert detect_task_profile("Create an application to track expenses") == "appgen"
     assert detect_task_profile("Нарисуй картинку кота") == "studio"
     assert detect_task_profile("Проверь этот Python код") == "code"
