@@ -116,6 +116,8 @@ from noah.ui.panel_accounts_mixin import _PanelAccountsMixin
 from noah.ui.panel_files_mixin import _PanelFilesMixin
 from noah.ui.panel_support_mixin import _PanelSupportMixin
 from noah.ui.panel_knowledge_mixin import _PanelKnowledgeMixin
+from noah.ui.panel_mind_knowledge_mixin import _PanelMindKnowledgeMixin
+from noah.ui.panel_skills_mixin import _PanelSkillsMixin
 from noah.ui.panel_avatar_page_mixin import _PanelAvatarPageMixin
 from noah.ui.panel_avatar_preview_mixin import _PanelAvatarPreviewMixin
 from noah.ui.panel_avatar_gallery_mixin import _PanelAvatarGalleryMixin
@@ -178,7 +180,7 @@ from noah.ui.panel_avatar_lifecycle_mixin import _PanelAvatarLifecycleMixin
 
 
 
-class Panel(_PanelLifecycleMixin, _PanelBusMessageHandlersMixin, _PanelSettingsCoreMixin, _PanelSettingsSectionsMixin, _PanelChatRenderMixin, _PanelChatInputMixin, _PanelProactiveMixin, _PanelSessionsMixin, _PanelAvatarPageMixin, _PanelAvatarPreviewMixin, _PanelAvatarGalleryMixin, _PanelAvatarSetupMixin, _PanelAvatarPersonaMixin, _PanelIslandLifecycleMixin, _PanelShellControlsMixin, _PanelVoiceControlsMixin, _PanelProfileControlsMixin, _PanelHomeDashboardMixin, _PanelHomeWidgetsMixin, _PanelBusDispatchMixin, _PanelProviderSettingsMixin, _PanelSecurityHostsMixin, _PanelMemoryMixin, _PanelStudioMixin, _PanelToolsPagesMixin, _PanelNavigationHomeMixin, _PanelContentMixin, _PanelSettingsMixin, _PanelNotificationsMixin, _PanelBusRuntimeMixin, _PanelKnowledgeMixin, _PanelSupportMixin, _PanelFilesMixin, _PanelAccountsMixin, _PanelWindowMixin, QMainWindow):
+class Panel(_PanelLifecycleMixin, _PanelBusMessageHandlersMixin, _PanelSettingsCoreMixin, _PanelSettingsSectionsMixin, _PanelChatRenderMixin, _PanelChatInputMixin, _PanelProactiveMixin, _PanelSessionsMixin, _PanelAvatarPageMixin, _PanelAvatarPreviewMixin, _PanelAvatarGalleryMixin, _PanelAvatarSetupMixin, _PanelAvatarPersonaMixin, _PanelIslandLifecycleMixin, _PanelShellControlsMixin, _PanelVoiceControlsMixin, _PanelProfileControlsMixin, _PanelHomeDashboardMixin, _PanelHomeWidgetsMixin, _PanelBusDispatchMixin, _PanelProviderSettingsMixin, _PanelSecurityHostsMixin, _PanelMemoryMixin, _PanelStudioMixin, _PanelToolsPagesMixin, _PanelNavigationHomeMixin, _PanelContentMixin, _PanelSettingsMixin, _PanelNotificationsMixin, _PanelBusRuntimeMixin, _PanelMindKnowledgeMixin, _PanelSkillsMixin, _PanelSupportMixin, _PanelFilesMixin, _PanelAccountsMixin, _PanelWindowMixin, QMainWindow):
     PAGE_HOME, PAGE_CHAT, PAGE_REMIND, PAGE_MEMORY, PAGE_ACTIONS, PAGE_SETTINGS, PAGE_LOG = range(7)
     # v0.9.0 «Личный Ной»: новые личные разделы
     PAGE_USERS, PAGE_CONTACTS, PAGE_SKILLS, PAGE_PROJECTS, PAGE_FILES = range(7, 12)
