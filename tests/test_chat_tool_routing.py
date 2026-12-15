@@ -49,3 +49,14 @@ def test_task_guidance_preserves_chat_first_and_confirmation_contracts():
     assert "дождись подтверждения" in appgen
     assert task_profile_guidance("chat", "ru") == ""
     assert "Wait for the system confirmation" in task_profile_guidance("appgen", "en")
+    studio = task_profile_guidance("studio", "ru")
+    assert "промпт и ключевые параметры" in studio
+    code = task_profile_guidance("code", "ru")
+    assert "только план/проверку" in code
+    assert "target workspace" in task_profile_guidance("code", "en")
+
+
+def test_task_profiles_route_app_studio_and_code_requests():
+    assert detect_task_profile("Сделай сайт-портфолио") == "appgen"
+    assert detect_task_profile("Нарисуй картинку кота") == "studio"
+    assert detect_task_profile("Проверь этот Python код") == "code"
