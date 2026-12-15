@@ -32,6 +32,9 @@ def test_natural_creative_requests_select_studio_profile_and_tools():
     english_query = "Generate an image of a cat"
     assert detect_task_profile(english_query) == "studio"
     assert "studio_generate_image" in _selected(english_query, names)
+    illustrator_query = "Illustrate a fox in watercolor"
+    assert detect_task_profile(illustrator_query) == "studio"
+    assert "studio_generate_image" in _selected(illustrator_query, names)
 
 
 def test_natural_coding_requests_select_code_profile_and_tools():

@@ -23,7 +23,7 @@ _APP_BUILD_TERMS = (
 _CREATIVE_OUTPUT_TERMS = (
     "картинк", "изображен", "иллюстрац", "логотип", "обложк", "видео",
     "ролик", "музык", "песн", "трек", "рассказ", "комикс", "нарисуй",
-    "image", "picture", "illustration", "logo", "cover", "video", "music",
+    "image", "picture", "illustration", "illustrate", "logo", "cover", "video", "music",
     "song", "track", "story", "comic",
 )
 
@@ -52,8 +52,15 @@ def select_tools_for_query(
     if len(raw_q) > 1600:
         raw_q = raw_q[:1200] + "\n" + raw_q[-400:]
     low = raw_q.lower().replace("ё", "е")
-    app_build_request = _is_creation_request(low, _APP_BUILD_TERMS)
-    creative_output_request = _is_creation_request(low, _CREATIVE_OUTPUT_TERMS)
+    # Share the same task classifier used by prompt guidance so tool availability
+    # cannot drift from the behavior instructions shown to the model.
+    task_profile = detect_task_profile(low)
+    app_build_request = (
+        task_profile == "appgen" or _is_creation_request(low, _APP_BUILD_TERMS)
+    )
+    creative_output_request = (
+        task_profile == "studio" or _is_creation_request(low, _CREATIVE_OUTPUT_TERMS)
+    )
     is_game = any(k in low for k in ("игр", "майнкрафт", "minecraft", "game", "игровой мост"))
     game_tools = {"game_connect", "game_command", "game_status", "game_disconnect"}
     filtered = tools if is_game else [
@@ -106,7 +113,7 @@ def select_tools_for_query(
             "utility", "calculator", "software", "app",
         )
     )
-    if _prog_create or any(k in low for k in ("код", "скрипт", "python", "питон", "провер", "вирус", "ссылк", "url", "безопас", "песочниц", "навык", "skill", "mcp", "cli", "наук", "научн", "пакет", "библиотек", "аудит", "надзирател", "страж", "guard", "whitelist", "белый спис", "белые спис", "белых спис", "белом спис", "белым спис", "ревью", "gate", "архитект", "карта", "баг", "охот", "подбер", "установ", "code", "script", "function", "bug", "error", "refactor")):
+    if task_profile == "code" or _prog_create or any(k in low for k in ("код", "скрипт", "python", "питон", "провер", "вирус", "ссылк", "url", "безопас", "песочниц", "навык", "skill", "mcp", "cli", "наук", "научн", "пакет", "библиотек", "аудит", "надзирател", "страж", "guard", "whitelist", "белый спис", "белые спис", "белых спис", "белом спис", "белым спис", "ревью", "gate", "архитект", "карта", "баг", "охот", "подбер", "установ", "code", "script", "function", "bug", "error", "refactor")):
         keep.update({"analyze_code", "bug_hunters", "code_review_gate", "code_action", "code_agent", "sandbox_run", "sandbox_python", "sandbox_list", "sandbox_files", "sandbox_status", "sandbox_verify_patch", "check_url", "reverse_audit", "codebase_security_audit", "supervisor_guard_status", "supervisor_adapt_whitelist", "list_skills", "skill_forge", "mcp_bridge", "cli_hands", "sci_packages", "archmap_status", "archmap_generate", "helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_harden_audit", "vault_secrets"})
     if any(k in low for k in ("helix", "хеликс", "немо", "nemo", "compass", "компас", "eval", "оцен", "метрик", "harden", "редтим", "redteam", "war-game", "джейлбрейк", "jailbreak", "инъекц", "промпт", "prompt", "pii", "утечк", "секрет", "сейф", "env", ".env", "парол", "токен", "ключ", "vault", "аноним", "обезлич", "трейс", "trace", "синтез", "датасет", "switchyard", "гардрейл", "guardrail", "bleu", "f1")):
         keep.update({"helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_compass_analyze", "helix_eval_run", "helix_harden_audit", "helix_prompt_master", "helix_synth_dataset", "vault_secrets"})
