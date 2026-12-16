@@ -188,7 +188,7 @@ const mixerSeatProbe = {
   shinBend: seatProbeBones.shinL.node.quaternion.angleTo(new THREE.Quaternion()),
 };
 const runMixerFallbackProbe = (name, actions = {}, gesture = 1.0) => {
-  const bones = Object.fromEntries(['armL', 'armR', 'foreL', 'foreR', 'handR'].map((role) => [role, makeMixerBone()]));
+  const bones = Object.fromEntries(['armL', 'armR', 'foreL', 'foreR', 'handR', 'hips', 'thighL', 'thighR', 'shinL', 'shinR', 'spine'].map((role) => [role, makeMixerBone()]));
   const before = Object.fromEntries(Object.entries(bones).map(([role, rec]) => [role, rec.node.quaternion.clone()]));
   const envelope = probe().applyMixerGestureFallback(bones, { name, env: 0.96, phase: 0.5 }, actions, { gesture });
   const peakAngles = Object.fromEntries(Object.entries(bones).map(([role, rec]) => [role, before[role].angleTo(rec.node.quaternion)]));
@@ -199,6 +199,10 @@ const runMixerFallbackProbe = (name, actions = {}, gesture = 1.0) => {
 const mixerFallbackGestureProbe = {
   wave: runMixerFallbackProbe('wave'),
   stretch: runMixerFallbackProbe('stretch'),
+  thumbs: runMixerFallbackProbe('thumbs'),
+  crouch: runMixerFallbackProbe('crouch'),
+  authoredThumbs: runMixerFallbackProbe('thumbs', { thumbs: {} }),
+  authoredCrouch: runMixerFallbackProbe('crouch', { crouch: {} }),
   waveAtStart: probe().applyMixerGestureFallback({}, { name: 'wave', env: 1, phase: 0 }, {}, { gesture: 1 }),
   waveAtEnd: probe().applyMixerGestureFallback({}, { name: 'wave', env: 1, phase: 1 }, {}, { gesture: 1 }),
   stretchAtEnd: probe().applyMixerGestureFallback({}, { name: 'stretch', env: 1, phase: 1 }, {}, { gesture: 1 }),
@@ -554,6 +558,19 @@ console.log(JSON.stringify({
     assert fallback["wave"]["peakAngles"]["foreR"] > 0.8
     assert fallback["wave"]["peakAngles"]["handR"] > 0.01
     assert fallback["stretch"]["envelope"]["stretchLift"] > 0.9
+    assert fallback["thumbs"]["envelope"]["thumbsLift"] > 0.9
+    assert fallback["thumbs"]["peakAngles"]["armR"] > 0.5
+    assert fallback["thumbs"]["peakAngles"]["foreR"] > 0.8
+    assert fallback["thumbs"]["peakAngles"]["handR"] > 0.1
+    assert fallback["crouch"]["envelope"]["crouchLift"] > 0.9
+    assert fallback["crouch"]["peakAngles"]["hips"] > 0.15
+    assert fallback["crouch"]["peakAngles"]["thighL"] > 0.3
+    assert fallback["crouch"]["peakAngles"]["shinL"] > 0.5
+    assert fallback["crouch"]["peakAngles"]["spine"] > 0.05
+    assert fallback["authoredThumbs"]["envelope"]["thumbsLift"] == 0
+    assert fallback["authoredThumbs"]["peakAngles"]["armR"] == 0
+    assert fallback["authoredCrouch"]["envelope"]["crouchLift"] == 0
+    assert fallback["authoredCrouch"]["peakAngles"]["thighL"] == 0
     assert fallback["waveAtStart"]["waveLift"] == 0
     assert fallback["waveAtEnd"]["waveLift"] == 0
     assert fallback["stretchAtEnd"]["stretchLift"] == 0

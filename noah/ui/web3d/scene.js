@@ -2956,6 +2956,10 @@ function applyMixerGestureFallback(bones, actInfo, actions = {}, motionProfile =
   const waveWrist = Math.sin((phase - 0.22) * Math.PI * 5.2 - 0.55) * waveSwing;
   const stretchEnv = name === 'stretch' && !actions.stretch ? env : 0.0;
   const stretchLift = stretchEnv * Math.min(smoothstep(0.0, 0.22, phase), 1.0 - smoothstep(0.82, 1.0, phase));
+  const thumbsEnv = name === 'thumbs' && !actions.thumbs ? env : 0.0;
+  const thumbsLift = thumbsEnv * Math.min(smoothstep(0.0, 0.18, phase), 1.0 - smoothstep(0.82, 1.0, phase));
+  const crouchEnv = name === 'crouch' && !actions.crouch ? env : 0.0;
+  const crouchLift = crouchEnv * Math.min(smoothstep(0.0, 0.20, phase), 1.0 - smoothstep(0.80, 1.0, phase));
 
   if (bones && waveLift > 0.005) {
     if (bones.armR) setMixerAdditiveDelta(bones.armR, -0.58 * waveLift * gesture, 0.14 * waveLift, -0.98 * waveLift * gesture);
@@ -2969,7 +2973,20 @@ function applyMixerGestureFallback(bones, actInfo, actions = {}, motionProfile =
     if (bones.foreL) setMixerAdditiveDelta(bones.foreL, -0.34 * stretchLift * gesture, 0, 0);
     if (bones.foreR) setMixerAdditiveDelta(bones.foreR, -0.34 * stretchLift * gesture, 0, 0);
   }
-  return { waveLift, waveSwing, stretchLift };
+  if (bones && thumbsLift > 0.005) {
+    if (bones.armR) setMixerAdditiveDelta(bones.armR, -0.34 * thumbsLift * gesture, 0.08 * thumbsLift, -0.62 * thumbsLift * gesture);
+    if (bones.foreR) setMixerAdditiveDelta(bones.foreR, -0.96 * thumbsLift * gesture, 0, 0);
+    if (bones.handR) setMixerAdditiveDelta(bones.handR, 0.12 * thumbsLift, 0, 0);
+  }
+  if (bones && crouchLift > 0.005) {
+    if (bones.hips) setMixerAdditiveDelta(bones.hips, 0.18 * crouchLift, 0, 0);
+    if (bones.thighL) setMixerAdditiveDelta(bones.thighL, -0.42 * crouchLift * gesture, 0, 0.025 * crouchLift);
+    if (bones.thighR) setMixerAdditiveDelta(bones.thighR, -0.42 * crouchLift * gesture, 0, -0.025 * crouchLift);
+    if (bones.shinL) setMixerAdditiveDelta(bones.shinL, 0.66 * crouchLift * gesture, 0, 0);
+    if (bones.shinR) setMixerAdditiveDelta(bones.shinR, 0.66 * crouchLift * gesture, 0, 0);
+    if (bones.spine) setMixerAdditiveDelta(bones.spine, -0.10 * crouchLift, 0, 0);
+  }
+  return { waveLift, waveSwing, stretchLift, thumbsLift, crouchLift };
 }
 
 function stepHumanoidBones(bones, fingers, nowS, dt, snapPose, pointerActive, breathCycle, swayX, swayY, torsoTurnY, torsoTiltZ, actInfo = { name: '', env: 0, phase: 0 }) {
@@ -3847,6 +3864,8 @@ function stepLiveness(nowS, dt) {
       const gestureFallback = applyMixerGestureFallback(glbRig && glbRig.bones, actInfo, clipCtrl.actions, mixerMotionProfile);
       const waveLift = gestureFallback.waveLift;
       const stretchLift = gestureFallback.stretchLift;
+      const thumbsLift = gestureFallback.thumbsLift;
+      const crouchLift = gestureFallback.crouchLift;
       const idleBreath = Math.sin(breathCycle) * 0.012 * mixerMotionProfile.breath;
       const idleSway = Math.sin(nowS * 0.63 + 0.4) * 0.008 * mixerMotionProfile.idle;
       const speechNod = state.speaking
@@ -3856,7 +3875,8 @@ function stepLiveness(nowS, dt) {
 
       if (glbRig && glbRig.bones) {
 
-        if (bowEnvMix > 0.005 || waveEnvMix > 0.005 || stretchLift > 0.005 || presEnvMix > 0.005 || seatMotion.sitBlend > 0.005
+        if (bowEnvMix > 0.005 || waveEnvMix > 0.005 || stretchLift > 0.005 || thumbsLift > 0.005 || crouchLift > 0.005
+          || presEnvMix > 0.005 || seatMotion.sitBlend > 0.005
           || Math.abs(sitSettle) > 0.005 || sitLead > 0.005 || Math.abs(idleBreath) > 0.001
           || Math.abs(speechNod) > 0.001) {
           if (glbRig.bones.spine) {
@@ -3873,7 +3893,7 @@ function stepLiveness(nowS, dt) {
               glbRig.bones.chest,
               bowEnvMix * 0.22 - sitSettle * 0.28 + seatMotion.seatSway * 0.16 + sitLead * 0.52
                 - (seatMotion.proceduralSeat ? seatMotion.sitBlend * 0.025 : 0.0) + idleBreath * 0.62 + speechNod * 0.36
-                + stretchLift * 0.08,
+                + stretchLift * 0.08 - crouchLift * 0.04,
               presEnvMix * 0.08 + idleSway * 0.24,
               seatMotion.seatSway * 0.18,
             );
