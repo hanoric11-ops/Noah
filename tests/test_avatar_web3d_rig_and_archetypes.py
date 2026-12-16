@@ -134,7 +134,7 @@ const rawSrc = fs.readFileSync(path.join(root, 'scene.js'), 'utf8')
   .replace(/import \* as THREE from .*?;/, 'const THREE = globalThis.__THREE__;')
   .replace(/import \{ GLTFLoader \} from .*?;/, 'const { GLTFLoader } = globalThis.__ADDONS__;')
   .replace(/import \{ VRMLoaderPlugin, VRMUtils \} from .*?;/, 'const { VRMLoaderPlugin, VRMUtils } = globalThis.__THREE_VRM__;')
-  + '\nglobalThis.__PROBE_R__ = () => ({ vrmRig, glbRig, currentVrm, activeRoot, state, poseCur, clipCtrl, faceRig, creatureRig, modelArchetype, buildFaceRig, stepFaceExpression, stepLiveness, getModelMotionProfile, buildClipController, buildProceduralSitClip, applyMixerGestureFallback, getMixerImpulseFallbacks, createWorldAlignedAxes, setMixerAdditiveDelta, stepMixerSeatedLegs, undoMixerAdditives, setFaceRig: (next) => { faceRig = next; }, setMixerTestRig: ({ root, rig, testMixer, controller, archetype }) => { activeRoot = root; glbRig = rig; mixer = testMixer; clipCtrl = controller; modelArchetype = archetype; currentVrm = null; vrmRig = null; creatureRig = null; fallbackRig = null; roboArmRig = null; secondarySprings = []; faceRig = buildFaceRig(root, null, rig.bones, archetype); } });\n';
+  + '\nglobalThis.__PROBE_R__ = () => ({ vrmRig, glbRig, currentVrm, activeRoot, state, poseCur, clipCtrl, faceRig, creatureRig, modelArchetype, buildFaceRig, stepFaceExpression, stepLiveness, activeActionEnvelope, getModelMotionProfile, buildClipController, buildProceduralSitClip, applyMixerGestureFallback, getMixerImpulseFallbacks, createWorldAlignedAxes, setMixerAdditiveDelta, stepMixerSeatedLegs, undoMixerAdditives, setFaceRig: (next) => { faceRig = next; }, setMixerTestRig: ({ root, rig, testMixer, controller, archetype }) => { activeRoot = root; glbRig = rig; mixer = testMixer; clipCtrl = controller; modelArchetype = archetype; currentVrm = null; vrmRig = null; creatureRig = null; fallbackRig = null; roboArmRig = null; secondarySprings = []; faceRig = buildFaceRig(root, null, rig.bones, archetype); } });\n';
 
 vm.runInThisContext(rawSrc, { filename: 'scene.js' });
 const api = globalThis.window.NoahAvatarAPI;
@@ -565,9 +565,29 @@ const mixerFrameGestureProbe = {
   authoredThumbs: runMixerFrameGesture('thumbs', true, 'armR'),
   authoredCrouch: runMixerFrameGesture('crouch', true, 'shinL'),
 };
+const runInterruptedMixerGesture = (interrupt) => {
+  frameController.actions = {}; frameController.currentRole = 'idle'; frameController.oneshotUntil = 0;
+  probe().state.actionName = ''; probe().state.actionUntil = 0; probe().state.sitting = false;
+  probe().state.perched = false; probe().state.sleeping = false; probe().state.speaking = false;
+  probe().state.moveSpeed = 0; probe().state.nextAutoActionAt = 1e9; probe().state.nextIdleVariantAt = 1e9;
+  api.triggerAction('wave', 0.8);
+  for (let i = 0; i < 5; i++) { t += 0.05; mockMs = t * 1000; probe().stepLiveness(t, 0.05); }
+  if (interrupt === 'walk') api.setMoving(0.8, 0, 80);
+  else if (interrupt === 'sit') api.setSitting(true);
+  else if (interrupt === 'speech') api.setSpeaking(true, 0.7);
+  for (let i = 0; i < 35; i++) { t += 0.05; mockMs = t * 1000; probe().stepLiveness(t, 0.05); }
+  const env = probe().state.actionUntil <= t ? 0 : probe().activeActionEnvelope(t).env;
+  return { env, role: frameController.currentRole, finite: mixerFrameBones.armR.node.quaternion.toArray().every(Number.isFinite) };
+};
+const interruptedGestureProbe = {
+  walk: runInterruptedMixerGesture('walk'),
+  sit: runInterruptedMixerGesture('sit'),
+  speech: runInterruptedMixerGesture('speech'),
+};
 
 console.log(JSON.stringify({
   mixerFrameGestureProbe,
+  interruptedGestureProbe,
   generatedSitClipInfo,
   rejectedGeneratedSit,
   locomotionOnlyHasNoIdle,
@@ -616,6 +636,9 @@ console.log(JSON.stringify({
 
     assert {"idle", "wave", "bow", "think", "stretch", "look_around", "present", "crouch", "sit", "sleep"}.issubset(set(data["mappedClipRoles"]))
     assert data["locomotionOnlyHasNoIdle"] is True
+    for event, result in data["interruptedGestureProbe"].items():
+        assert result["env"] == 0, (event, result)
+        assert result["finite"] is True, (event, result)
     frame_gestures = data["mixerFrameGestureProbe"]
     for gesture in ("wave", "stretch", "thumbs", "crouch"):
         assert frame_gestures[gesture]["peak"] > 0.2, (gesture, frame_gestures[gesture])
