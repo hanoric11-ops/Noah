@@ -134,7 +134,7 @@ const rawSrc = fs.readFileSync(path.join(root, 'scene.js'), 'utf8')
   .replace(/import \* as THREE from .*?;/, 'const THREE = globalThis.__THREE__;')
   .replace(/import \{ GLTFLoader \} from .*?;/, 'const { GLTFLoader } = globalThis.__ADDONS__;')
   .replace(/import \{ VRMLoaderPlugin, VRMUtils \} from .*?;/, 'const { VRMLoaderPlugin, VRMUtils } = globalThis.__THREE_VRM__;')
-  + '\nglobalThis.__PROBE_R__ = () => ({ vrmRig, glbRig, currentVrm, activeRoot, state, poseCur, clipCtrl, faceRig, creatureRig, modelArchetype, buildFaceRig, stepFaceExpression, stepLiveness, getModelMotionProfile, buildClipController, buildProceduralSitClip, applyMixerGestureFallback, getMixerImpulseFallbacks, createWorldAlignedAxes, setMixerAdditiveDelta, stepMixerSeatedLegs, undoMixerAdditives, setFaceRig: (next) => { faceRig = next; } });\n';
+  + '\nglobalThis.__PROBE_R__ = () => ({ vrmRig, glbRig, currentVrm, activeRoot, state, poseCur, clipCtrl, faceRig, creatureRig, modelArchetype, buildFaceRig, stepFaceExpression, stepLiveness, activeActionEnvelope, getModelMotionProfile, buildClipController, buildProceduralSitClip, applyMixerGestureFallback, getMixerImpulseFallbacks, createWorldAlignedAxes, setMixerAdditiveDelta, stepMixerSeatedLegs, undoMixerAdditives, setFaceRig: (next) => { faceRig = next; }, setMixerTestRig: ({ root, rig, testMixer, controller, archetype }) => { activeRoot = root; glbRig = rig; mixer = testMixer; clipCtrl = controller; modelArchetype = archetype; currentVrm = null; vrmRig = null; creatureRig = null; fallbackRig = null; roboArmRig = null; secondarySprings = []; faceRig = buildFaceRig(root, null, rig.bones, archetype); } });\n';
 
 vm.runInThisContext(rawSrc, { filename: 'scene.js' });
 const api = globalThis.window.NoahAvatarAPI;
@@ -512,7 +512,82 @@ for (const st of ['android', 'aria-3d', 'seed-san', 'cat-cc0', 'dragon-cc0']) {
   };
 }
 
+const mixerFrameRoot = new THREE.Group();
+const mixerFrameBones = {};
+for (const role of ['hips', 'thighL', 'thighR', 'shinL', 'shinR', 'armL', 'armR', 'foreL', 'foreR', 'handR', 'spine', 'chest', 'neck', 'head']) {
+  const node = new THREE.Bone(); node.name = `Frame_${role}`; mixerFrameRoot.add(node);
+  mixerFrameBones[role] = createWorldAlignedAxes(node, node.quaternion);
+}
+const frameRig = { bones: mixerFrameBones, isHumanoidRig: true, baseY: 0, baseRotY: 0 };
+const frameController = {
+  actions: {}, currentRole: 'idle', oneshotUntil: 0,
+  play(role) { this.currentRole = role; },
+};
+probe().setMixerTestRig({
+  root: mixerFrameRoot,
+  rig: frameRig,
+  testMixer: { update() {} },
+  controller: frameController,
+  archetype: { archetype: 'humanoid', subtype: 'human_vrm', features: {} },
+});
+const runMixerFrameGesture = (name, authored = false, trackedRole = 'armR') => {
+  frameController.actions = authored ? { [name]: {} } : {};
+  frameController.currentRole = 'idle'; frameController.oneshotUntil = 0;
+  probe().state.actionName = ''; probe().state.actionUntil = 0; probe().state.sitting = false;
+  probe().state.perched = false; probe().state.sleeping = false; probe().state.speaking = false;
+  probe().state.moveSpeed = 0; probe().state.nodImpulse = 0; probe().state.shakeImpulse = 0;
+  probe().state.nextAutoActionAt = 1e9; probe().state.nextIdleVariantAt = 1e9; probe().state.nextSaccadeAt = 1e9;
+  const tracked = mixerFrameBones[trackedRole].node;
+  const base = tracked.quaternion.clone();
+  let peak = 0;
+  mockMs = t * 1000;
+  api.triggerAction(name, 0.8);
+  for (let i = 0; i < 24; i++) {
+    t += 0.05; mockMs = t * 1000; probe().stepLiveness(t, 0.05);
+    peak = Math.max(peak, base.angleTo(tracked.quaternion));
+  }
+  const settled = base.angleTo(tracked.quaternion);
+  return { peak, settled, finalRole: frameController.currentRole };
+};
+const mixerFrameGestureProbe = {
+  wave: runMixerFrameGesture('wave', false, 'armR'),
+  stretch: runMixerFrameGesture('stretch', false, 'armR'),
+  thumbs: runMixerFrameGesture('thumbs', false, 'armR'),
+  crouch: runMixerFrameGesture('crouch', false, 'shinL'),
+  bow: runMixerFrameGesture('bow', false, 'spine'),
+  lookAround: runMixerFrameGesture('look_around', false, 'head'),
+  present: runMixerFrameGesture('present', false, 'armR'),
+  think: runMixerFrameGesture('think', false, 'head'),
+  nod: runMixerFrameGesture('nod', false, 'head'),
+  shake: runMixerFrameGesture('shake', false, 'head'),
+  authoredWave: runMixerFrameGesture('wave', true, 'armR'),
+  authoredStretch: runMixerFrameGesture('stretch', true, 'armR'),
+  authoredThumbs: runMixerFrameGesture('thumbs', true, 'armR'),
+  authoredCrouch: runMixerFrameGesture('crouch', true, 'shinL'),
+};
+const runInterruptedMixerGesture = (interrupt) => {
+  frameController.actions = {}; frameController.currentRole = 'idle'; frameController.oneshotUntil = 0;
+  probe().state.actionName = ''; probe().state.actionUntil = 0; probe().state.sitting = false;
+  probe().state.perched = false; probe().state.sleeping = false; probe().state.speaking = false;
+  probe().state.moveSpeed = 0; probe().state.nextAutoActionAt = 1e9; probe().state.nextIdleVariantAt = 1e9;
+  api.triggerAction('wave', 0.8);
+  for (let i = 0; i < 5; i++) { t += 0.05; mockMs = t * 1000; probe().stepLiveness(t, 0.05); }
+  if (interrupt === 'walk') api.setMoving(0.8, 0, 80);
+  else if (interrupt === 'sit') api.setSitting(true);
+  else if (interrupt === 'speech') api.setSpeaking(true, 0.7);
+  for (let i = 0; i < 35; i++) { t += 0.05; mockMs = t * 1000; probe().stepLiveness(t, 0.05); }
+  const env = probe().state.actionUntil <= t ? 0 : probe().activeActionEnvelope(t).env;
+  return { env, role: frameController.currentRole, finite: mixerFrameBones.armR.node.quaternion.toArray().every(Number.isFinite) };
+};
+const interruptedGestureProbe = {
+  walk: runInterruptedMixerGesture('walk'),
+  sit: runInterruptedMixerGesture('sit'),
+  speech: runInterruptedMixerGesture('speech'),
+};
+
 console.log(JSON.stringify({
+  mixerFrameGestureProbe,
+  interruptedGestureProbe,
   generatedSitClipInfo,
   rejectedGeneratedSit,
   locomotionOnlyHasNoIdle,
@@ -561,6 +636,17 @@ console.log(JSON.stringify({
 
     assert {"idle", "wave", "bow", "think", "stretch", "look_around", "present", "crouch", "sit", "sleep"}.issubset(set(data["mappedClipRoles"]))
     assert data["locomotionOnlyHasNoIdle"] is True
+    for event, result in data["interruptedGestureProbe"].items():
+        assert result["env"] == 0, (event, result)
+        assert result["finite"] is True, (event, result)
+    frame_gestures = data["mixerFrameGestureProbe"]
+    for gesture in ("wave", "stretch", "thumbs", "crouch"):
+        assert frame_gestures[gesture]["peak"] > 0.2, (gesture, frame_gestures[gesture])
+        assert frame_gestures[gesture]["settled"] < 1e-5, (gesture, frame_gestures[gesture])
+    for gesture, threshold in (("bow", 0.05), ("lookAround", 0.05), ("present", 0.2), ("think", 0.025), ("nod", 0.025), ("shake", 0.05)):
+        assert frame_gestures[gesture]["peak"] > threshold, (gesture, frame_gestures[gesture])
+    for gesture in ("authoredWave", "authoredStretch", "authoredThumbs", "authoredCrouch"):
+        assert frame_gestures[gesture]["peak"] < 1e-5, (gesture, frame_gestures[gesture])
     assert data["generatedSitClipInfo"]["name"] == "Noah_Auto_Sit"
     assert data["rejectedGeneratedSit"] == {"nonHumanoid": True, "incompleteSkeleton": True}
     assert data["generatedSitClipInfo"]["trackCount"] >= 6
