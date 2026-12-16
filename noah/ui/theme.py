@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import re
+
 from noah.ui import icons as _icons
 
 # ============================================================ цветовые токены
@@ -341,8 +343,7 @@ def make_qss(scale: int = 100) -> str:
     def _px(m: "re.Match[str]") -> str:
         return f"{max(1, round(int(m.group(1)) * k))}px"
 
-    import re as _re
-    return _re.sub(r"(\d+)px", _px, qss)
+    return re.sub(r"(\d+)px", _px, qss)
 
 
 QSS = make_qss(100)

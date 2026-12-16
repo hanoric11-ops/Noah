@@ -377,7 +377,7 @@ class _PanelSettingsCoreMixin:
             hl.setWordWrap(True)
             fls2.addRow(hl)
             iv.addWidget(gb)
-            _spec_boxes.append(gb)
+            spec_boxes.append(gb)
             self._settings_extra.append(gb)
             self._spec_widgets[role] = {"enabled": cb_on, "provider": cmb,
                                         "key": ed_key, "model": ed_model,
