@@ -2802,13 +2802,20 @@ function activeActionEnvelope(nowS) {
   return { name: state.actionName, env, phase: t };
 }
 
+function dampingAlpha(dt, speed, snap = false) {
+  if (snap) return 1.0;
+  // Exponential damping keeps response consistent across refresh rates. Clamp
+  // long gaps so a resumed tab does not produce a one-frame pose snap.
+  const safeDt = Math.min(0.1, Math.max(0.0, Number(dt) || 0.0));
+  return 1.0 - Math.exp(-Math.max(0.0, Number(speed) || 0.0) * safeDt);
+}
+
 function smoothPoseVal(key, target, dt, speed = 10.0, snap = false) {
   if (snap || poseCur[key] === undefined) {
     poseCur[key] = target;
     return target;
   }
-  const k = Math.min(1.0, Math.max(0.0, dt) * speed);
-  poseCur[key] += (target - poseCur[key]) * k;
+  poseCur[key] += (target - poseCur[key]) * dampingAlpha(dt, speed);
   return poseCur[key];
 }
 
@@ -3494,8 +3501,7 @@ function stepCreatureBehavior(cRig, arch, nowS, pointerActive, breathCycle, sway
       if (cRig.baseScale) {
         activeRoot.scale.set(cRig.baseScale.x * pulse, cRig.baseScale.y * pulse, cRig.baseScale.z * pulse);
       }
-      const moveYaw = state.moveSpeed > 0.05 ? THREE.MathUtils.clamp(state.moveVx * 0.55, -0.65, 0.65) : 0.0;
-      activeRoot.rotation.y = (state.baseRootRotY || 0) + state.orbitYaw + moveYaw + swayY * 1.15;
+      activeRoot.rotation.y = (state.baseRootRotY || 0) + state.orbitYaw + state.moveYaw + swayY * 1.15;
       activeRoot.rotation.x = THREE.MathUtils.clamp(swayX * 0.65 + state.orbitPitch * 0.45, -0.35, 0.35);
       activeRoot.rotation.z = Math.sin(nowS * 0.8) * 0.05 + moodP.headRoll * 0.5;
     } else if (arch.subtype === 'slime_spirit') {
@@ -3508,8 +3514,7 @@ function stepCreatureBehavior(cRig, arch, nowS, pointerActive, breathCycle, sway
       const hover = (arch.subtype === 'crystal_totem' ? Math.sin(nowS * 1.6) * 0.032 : Math.sin(nowS * 1.4) * 0.008)
         + (state.speaking ? state.mouth * 0.014 : 0.0) + tapK * 0.028;
       activeRoot.position.y = (cRig.basePos ? cRig.basePos.y : 0) + hover;
-      const moveYaw = state.moveSpeed > 0.05 ? THREE.MathUtils.clamp(state.moveVx * 0.55, -0.65, 0.65) : 0.0;
-      activeRoot.rotation.y = (state.baseRootRotY || 0) + state.orbitYaw + moveYaw + swayY * 0.72;
+      activeRoot.rotation.y = (state.baseRootRotY || 0) + state.orbitYaw + state.moveYaw + swayY * 0.72;
       activeRoot.rotation.x = THREE.MathUtils.clamp(swayX * 0.32 + state.orbitPitch * 0.32, -0.18, 0.18);
     }
   }
@@ -3683,7 +3688,7 @@ function stepLiveness(nowS, dt) {
     state.blink = Math.max(0.0, state.blink - dt * 11);
   }
 
-  const emoBlend = snapPose ? 1.0 : Math.min(1.0, dt * 8.5);
+  const emoBlend = dampingAlpha(dt, 8.5, snapPose);
   for (const key of ['neutral', 'happy', 'curious', 'focused', 'alert']) {
     const target = state.emotion === key ? 1.0 : 0.0;
     state.emoWeights[key] += (target - state.emoWeights[key]) * emoBlend;
@@ -3736,11 +3741,11 @@ function stepLiveness(nowS, dt) {
     state.nextSaccadeAt = nowS + (attentive ? 1.0 : 0.85) + Math.random() * (attentive ? 1.45 : 2.0);
   }
   if (pointerActive) {
-    const ptrBlend = snapPose ? 1.0 : Math.min(1.0, dt * 10.5);
+    const ptrBlend = dampingAlpha(dt, 10.5, snapPose);
     state.lookX += (state.pointerX - state.lookX) * ptrBlend;
     state.lookY += (state.pointerY - state.lookY) * ptrBlend;
   } else {
-    const sacBlend = snapPose ? 1.0 : Math.min(1.0, dt * 13.5);
+    const sacBlend = dampingAlpha(dt, 13.5, snapPose);
     state.lookX += (state.saccadeX - state.lookX) * sacBlend;
     state.lookY += (state.saccadeY - state.lookY) * sacBlend;
   }
@@ -3750,19 +3755,19 @@ function stepLiveness(nowS, dt) {
   if (state.petImpulse > 0.001) state.petImpulse = Math.max(0.0, state.petImpulse - dt * 1.4);
   if (state.tapImpulse > 0.001) state.tapImpulse = Math.max(0.0, state.tapImpulse - dt * 1.9);
   if (state.proactivePulse > 0.001) state.proactivePulse = Math.max(0.0, state.proactivePulse - dt * 0.55);
-  state.beatLevel += (state.beatTarget - state.beatLevel) * Math.min(1.0, dt * 16.0);
+  state.beatLevel += (state.beatTarget - state.beatLevel) * dampingAlpha(dt, 16.0);
   state.beatTarget = Math.max(0.0, state.beatTarget - dt * 2.5);
   if (state.sleeping) state.blink = Math.max(state.blink, 0.94);
 
   if (nowS >= state.orbitHoldUntil) {
-    const decay = Math.max(0.0, 1.0 - dt * 3.0);
+    const decay = 1.0 - dampingAlpha(dt, 3.0);
     state.orbitTargetYaw *= decay;
     state.orbitTargetPitch *= decay;
     if (Math.abs(state.orbitTargetYaw) < 0.002) state.orbitTargetYaw = 0.0;
     if (Math.abs(state.orbitTargetPitch) < 0.002) state.orbitTargetPitch = 0.0;
   }
-  state.orbitYaw += (state.orbitTargetYaw - state.orbitYaw) * Math.min(1.0, dt * 12.0);
-  state.orbitPitch += (state.orbitTargetPitch - state.orbitPitch) * Math.min(1.0, dt * 12.0);
+  state.orbitYaw += (state.orbitTargetYaw - state.orbitYaw) * dampingAlpha(dt, 12.0);
+  state.orbitPitch += (state.orbitTargetPitch - state.orbitPitch) * dampingAlpha(dt, 12.0);
   const nodAngle = Math.sin(state.nodImpulse * Math.PI * 2.0) * state.nodImpulse * 0.15;
 
   // Естественное речевое дыхание с короткими паузами вдоха каждые ~3.8 с
@@ -3774,10 +3779,10 @@ function stepLiveness(nowS, dt) {
       * phraseBreathGate,
   );
   const targetMouth = state.speaking ? Math.max(0.08, Math.min(1.0, state.speakLevel * syllableEnv)) : 0.0;
-  const mouthBlend = snapPose ? 1.0 : Math.min(1.0, dt * 22.0);
+  const mouthBlend = dampingAlpha(dt, 22.0, snapPose);
   state.mouth += (targetMouth - state.mouth) * mouthBlend;
   const targetWidth = state.speaking ? (0.48 + 0.45 * Math.sin(nowS * 11.2 + 0.7)) : 0.5;
-  state.mouthWidth += (targetWidth - state.mouthWidth) * (snapPose ? 1.0 : Math.min(1.0, dt * 14.0));
+  state.mouthWidth += (targetWidth - state.mouthWidth) * dampingAlpha(dt, 14.0, snapPose);
 
   const breathRate = state.sleeping ? 0.95 : (1.65 * moodP.breathSpeed);
   const breathCycle = (Math.sin(nowS * breathRate) * 0.72 + Math.sin(nowS * 0.67 * moodP.breathSpeed) * 0.28)
@@ -3810,6 +3815,10 @@ function stepLiveness(nowS, dt) {
     const pxSpeed = Math.max(40.0, Number(state.movePxPerSec) || 68.0);
     state.walkCycle += dt * (pxSpeed / 115.0) * Math.PI * 2.0;
   }
+  const moveYawTarget = state.moveSpeed > 0.05
+    ? THREE.MathUtils.clamp(state.moveVx * 0.55, -0.65, 0.65)
+    : 0.0;
+  state.moveYaw = smoothPoseVal('moveYaw', moveYawTarget, dt, 6.0, snapPose);
 
   if (fallbackRig) {
     fallbackRig.core.position.y = 1.25 + Math.sin(nowS * 2.0) * 0.03 + state.mouth * 0.04;
@@ -3839,8 +3848,7 @@ function stepLiveness(nowS, dt) {
     stepVrmSpringWind(nowS);
     stepFaceExpression(nowS);
     if (activeRoot) {
-      const moveYaw = state.moveSpeed > 0.05 ? THREE.MathUtils.clamp(state.moveVx * 0.55, -0.65, 0.65) : 0.0;
-      activeRoot.rotation.y = state.baseRootRotY + state.orbitYaw + moveYaw;
+      activeRoot.rotation.y = state.baseRootRotY + state.orbitYaw + state.moveYaw;
       activeRoot.rotation.x = state.orbitPitch * 0.45;
     }
     currentVrm.update(dt);
@@ -3969,8 +3977,7 @@ function stepLiveness(nowS, dt) {
       stepSecondarySprings(dt, nowS);
       stepRoboManipulator(nowS, actInfo);
       stepFaceExpression(nowS);
-      const moveYaw = state.moveSpeed > 0.05 ? THREE.MathUtils.clamp(state.moveVx * 0.55, -0.65, 0.65) : 0.0;
-      activeRoot.rotation.y = state.baseRootRotY + state.orbitYaw + moveYaw;
+      activeRoot.rotation.y = state.baseRootRotY + state.orbitYaw + state.moveYaw;
       activeRoot.rotation.x = THREE.MathUtils.clamp(state.orbitPitch * 0.35, -0.14, 0.14);
     } else if (glbRig && glbRig.isHumanoidRig) {
       stepHumanoidBones(glbRig.bones, glbRig.fingers, nowS, dt, snapPose, pointerActive, breathCycle, swayX, swayY, torsoTurnY, torsoTiltZ, actInfo);
@@ -3980,16 +3987,14 @@ function stepLiveness(nowS, dt) {
       stepSecondarySprings(dt, nowS);
       stepRoboManipulator(nowS, actInfo);
       stepFaceExpression(nowS);
-      const moveYaw = state.moveSpeed > 0.05 ? THREE.MathUtils.clamp(state.moveVx * 0.55, -0.65, 0.65) : 0.0;
-      activeRoot.rotation.y = state.baseRootRotY + state.orbitYaw + moveYaw;
+      activeRoot.rotation.y = state.baseRootRotY + state.orbitYaw + state.moveYaw;
       activeRoot.rotation.x = THREE.MathUtils.clamp(state.orbitPitch * 0.38, -0.16, 0.16);
     } else if (creatureRig) {
       stepCreatureBehavior(creatureRig, modelArchetype, nowS, pointerActive, breathCycle, swayX, swayY, actInfo);
       stepSecondarySprings(dt, nowS);
       stepFaceExpression(nowS);
       if (!(modelArchetype && (modelArchetype.archetype === 'sphere' || modelArchetype.archetype === 'object'))) {
-        const moveYaw = state.moveSpeed > 0.05 ? THREE.MathUtils.clamp(state.moveVx * 0.55, -0.65, 0.65) : 0.0;
-        activeRoot.rotation.y = state.baseRootRotY + state.orbitYaw + moveYaw;
+          activeRoot.rotation.y = state.baseRootRotY + state.orbitYaw + state.moveYaw;
         activeRoot.rotation.x = THREE.MathUtils.clamp(state.orbitPitch * 0.38, -0.16, 0.16);
       }
     } else {

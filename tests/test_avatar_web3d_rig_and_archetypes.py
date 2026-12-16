@@ -134,7 +134,7 @@ const rawSrc = fs.readFileSync(path.join(root, 'scene.js'), 'utf8')
   .replace(/import \* as THREE from .*?;/, 'const THREE = globalThis.__THREE__;')
   .replace(/import \{ GLTFLoader \} from .*?;/, 'const { GLTFLoader } = globalThis.__ADDONS__;')
   .replace(/import \{ VRMLoaderPlugin, VRMUtils \} from .*?;/, 'const { VRMLoaderPlugin, VRMUtils } = globalThis.__THREE_VRM__;')
-  + '\nglobalThis.__PROBE_R__ = () => ({ vrmRig, glbRig, currentVrm, activeRoot, state, poseCur, clipCtrl, faceRig, creatureRig, modelArchetype, buildFaceRig, stepFaceExpression, stepLiveness, stepFingerArticulation, activeActionEnvelope, getModelMotionProfile, buildClipController, buildProceduralSitClip, applyMixerGestureFallback, getMixerImpulseFallbacks, createWorldAlignedAxes, setMixerAdditiveDelta, stepMixerSeatedLegs, undoMixerAdditives, setFaceRig: (next) => { faceRig = next; }, setMixerTestRig: ({ root, rig, testMixer, controller, archetype }) => { activeRoot = root; glbRig = rig; mixer = testMixer; clipCtrl = controller; modelArchetype = archetype; currentVrm = null; vrmRig = null; creatureRig = null; fallbackRig = null; roboArmRig = null; secondarySprings = []; faceRig = buildFaceRig(root, null, rig.bones, archetype); } });\n';
+  + '\nglobalThis.__PROBE_R__ = () => ({ vrmRig, glbRig, currentVrm, activeRoot, state, poseCur, clipCtrl, faceRig, creatureRig, modelArchetype, smoothPoseVal, dampingAlpha, buildFaceRig, stepFaceExpression, stepLiveness, stepFingerArticulation, activeActionEnvelope, getModelMotionProfile, buildClipController, buildProceduralSitClip, applyMixerGestureFallback, getMixerImpulseFallbacks, createWorldAlignedAxes, setMixerAdditiveDelta, stepMixerSeatedLegs, undoMixerAdditives, setFaceRig: (next) => { faceRig = next; }, setMixerTestRig: ({ root, rig, testMixer, controller, archetype }) => { activeRoot = root; glbRig = rig; mixer = testMixer; clipCtrl = controller; modelArchetype = archetype; currentVrm = null; vrmRig = null; creatureRig = null; fallbackRig = null; roboArmRig = null; secondarySprings = []; faceRig = buildFaceRig(root, null, rig.bones, archetype); } });\n';
 
 vm.runInThisContext(rawSrc, { filename: 'scene.js' });
 const api = globalThis.window.NoahAvatarAPI;
@@ -565,6 +565,20 @@ const mixerFrameGestureProbe = {
   authoredThumbs: runMixerFrameGesture('thumbs', true, 'armR'),
   authoredCrouch: runMixerFrameGesture('crouch', true, 'shinL'),
 };
+const smoothingAtRate = (hz) => {
+  const key = `rateProbe:${hz}`;
+  delete probe().poseCur[key];
+  const dt = 1 / hz;
+  let value = probe().smoothPoseVal(key, 1, dt, 8, true);
+  for (let i = 0; i < hz; i++) value = probe().smoothPoseVal(key, 0, dt, 8, false);
+  return value;
+};
+const smoothingRateProbe = {
+  at30: smoothingAtRate(30), at60: smoothingAtRate(60), at120: smoothingAtRate(120),
+  gaze30: (() => { let x = 1; for (let i = 0; i < 30; i++) x += (0 - x) * probe().dampingAlpha(1 / 30, 10); return x; })(),
+  gaze60: (() => { let x = 1; for (let i = 0; i < 60; i++) x += (0 - x) * probe().dampingAlpha(1 / 60, 10); return x; })(),
+  gaze120: (() => { let x = 1; for (let i = 0; i < 120; i++) x += (0 - x) * probe().dampingAlpha(1 / 120, 10); return x; })(),
+};
 const fingerNode = new THREE.Bone();
 const fingerProbe = [{
   node: fingerNode,
@@ -606,11 +620,23 @@ const interruptedGestureProbe = {
   sit: runInterruptedMixerGesture('sit'),
   speech: runInterruptedMixerGesture('speech'),
 };
+probe().state.nextAutoActionAt = 1e9;
+probe().state.nextIdleVariantAt = 1e9;
+probe().state.moveSpeed = 0.8;
+probe().state.moveVx = 1.0;
+t += 1 / 60; mockMs = t * 1000; probe().stepLiveness(t, 1 / 60);
+const movingTurn = probe().state.moveYaw;
+probe().state.moveSpeed = 0;
+t += 1 / 60; mockMs = t * 1000; probe().stepLiveness(t, 1 / 60);
+const stoppingTurn = probe().state.moveYaw;
+const turnTransitionProbe = { movingTurn, stoppingTurn };
 
 console.log(JSON.stringify({
   mixerFrameGestureProbe,
   fingerTransitionProbe,
+  smoothingRateProbe,
   interruptedGestureProbe,
+  turnTransitionProbe,
   generatedSitClipInfo,
   rejectedGeneratedSit,
   locomotionOnlyHasNoIdle,
@@ -659,9 +685,16 @@ console.log(JSON.stringify({
 
     assert {"idle", "wave", "bow", "think", "stretch", "look_around", "present", "crouch", "sit", "sleep"}.issubset(set(data["mappedClipRoles"]))
     assert data["locomotionOnlyHasNoIdle"] is True
+    turn = data["turnTransitionProbe"]
+    assert 0 < turn["stoppingTurn"] < turn["movingTurn"] < 0.55, turn
     for event, result in data["interruptedGestureProbe"].items():
         assert result["env"] == 0, (event, result)
         assert result["finite"] is True, (event, result)
+    smoothing = data["smoothingRateProbe"]
+    values = [smoothing["at30"], smoothing["at60"], smoothing["at120"]]
+    assert max(values) - min(values) < 1e-9, smoothing
+    gaze = [smoothing["gaze30"], smoothing["gaze60"], smoothing["gaze120"]]
+    assert max(gaze) - min(gaze) < 1e-9, smoothing
     finger_transition = data["fingerTransitionProbe"]
     assert finger_transition["waveStep"] < 0.08
     assert finger_transition["returnStep"] < 0.08
