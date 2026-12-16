@@ -1333,9 +1333,15 @@ class Web3DAssetServer:
             owner = self
 
             class _Handler(BaseHTTPRequestHandler):
-                protocol_version = "HTTP/1.1"
+                # Chromium keeps HTTP/1.1 asset connections alive. With the
+                # default ThreadingHTTPServer that leaves one Python thread
+                # blocked per connection; WebEngine can open enough parallel
+                # sockets to exhaust thread/stack resources on Windows. These
+                # tiny loopback assets are safer as one-request HTTP/1.0 replies.
+                protocol_version = "HTTP/1.0"
 
                 def do_GET(self) -> None:  # noqa: N802
+                    self.close_connection = True
                     target = owner._resolve_target(self.path)
                     if target is None:
                         body = b"Not Found"

@@ -86,6 +86,18 @@ def test_stage51_web3d_asset_server_and_custom_vrm(tmp_path, monkeypatch):
         port = srv.start()
         assert port > 0
 
+        # WebEngine may request many local assets concurrently. Ensure this
+        # server does not retain one ThreadingHTTPServer worker per keep-alive
+        # socket (a native Windows failure observed in user crash logs).
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+        conn.request("GET", "/index.html", headers={"Connection": "keep-alive"})
+        response = conn.getresponse()
+        assert response.status == 200
+        response.read()
+        assert response.will_close is True
+        conn.close()
+
         code, ctype, body = _http_get(f"http://127.0.0.1:{port}/index.html")
         assert code == 200 and "text/html" in ctype
         assert b"NoahAvatarAPI" in body or b"scene.js" in body
