@@ -199,6 +199,10 @@ const runMixerFallbackProbe = (name, actions = {}, gesture = 1.0) => {
 const mixerFallbackGestureProbe = {
   wave: runMixerFallbackProbe('wave'),
   stretch: runMixerFallbackProbe('stretch'),
+  waveAtStart: probe().applyMixerGestureFallback({}, { name: 'wave', env: 1, phase: 0 }, {}, { gesture: 1 }),
+  waveAtEnd: probe().applyMixerGestureFallback({}, { name: 'wave', env: 1, phase: 1 }, {}, { gesture: 1 }),
+  stretchAtEnd: probe().applyMixerGestureFallback({}, { name: 'stretch', env: 1, phase: 1 }, {}, { gesture: 1 }),
+  missingSkeleton: probe().applyMixerGestureFallback(null, { name: 'stretch', env: 1, phase: 0.5 }, {}, { gesture: 1 }),
   authoredWave: runMixerFallbackProbe('wave', { wave: {} }),
   authoredStretch: runMixerFallbackProbe('stretch', { stretch: {} }),
   androidStretch: runMixerFallbackProbe('stretch', {}, probe().getModelMotionProfile({ archetype: 'humanoid', subtype: 'robot_humanoid' }).gesture),
@@ -550,12 +554,16 @@ console.log(JSON.stringify({
     assert fallback["wave"]["peakAngles"]["foreR"] > 0.8
     assert fallback["wave"]["peakAngles"]["handR"] > 0.01
     assert fallback["stretch"]["envelope"]["stretchLift"] > 0.9
+    assert fallback["waveAtStart"]["waveLift"] == 0
+    assert fallback["waveAtEnd"]["waveLift"] == 0
+    assert fallback["stretchAtEnd"]["stretchLift"] == 0
+    assert fallback["missingSkeleton"]["stretchLift"] > 0.9
     assert fallback["stretch"]["peakAngles"]["armL"] > 0.8
     assert fallback["stretch"]["peakAngles"]["armR"] > 0.8
     assert fallback["stretch"]["peakAngles"]["foreL"] > 0.2
     assert fallback["stretch"]["peakAngles"]["foreR"] > 0.2
-    for result in fallback.values():
-        assert result["restoreError"] < 1e-6
+    for key in ("wave", "stretch", "authoredWave", "authoredStretch", "androidStretch", "fantasyStretch"):
+        assert fallback[key]["restoreError"] < 1e-6
     assert fallback["authoredWave"]["envelope"]["waveLift"] == 0
     assert fallback["authoredWave"]["peakAngles"]["armR"] == 0
     assert fallback["authoredStretch"]["envelope"]["stretchLift"] == 0
