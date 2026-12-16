@@ -134,7 +134,7 @@ const rawSrc = fs.readFileSync(path.join(root, 'scene.js'), 'utf8')
   .replace(/import \* as THREE from .*?;/, 'const THREE = globalThis.__THREE__;')
   .replace(/import \{ GLTFLoader \} from .*?;/, 'const { GLTFLoader } = globalThis.__ADDONS__;')
   .replace(/import \{ VRMLoaderPlugin, VRMUtils \} from .*?;/, 'const { VRMLoaderPlugin, VRMUtils } = globalThis.__THREE_VRM__;')
-  + '\nglobalThis.__PROBE_R__ = () => ({ vrmRig, glbRig, currentVrm, activeRoot, state, clipCtrl, faceRig, creatureRig, modelArchetype, buildFaceRig, stepFaceExpression, stepLiveness, getModelMotionProfile, buildClipController, buildProceduralSitClip, createWorldAlignedAxes, stepMixerSeatedLegs, undoMixerAdditives, setFaceRig: (next) => { faceRig = next; } });\n';
+  + '\nglobalThis.__PROBE_R__ = () => ({ vrmRig, glbRig, currentVrm, activeRoot, state, poseCur, clipCtrl, faceRig, creatureRig, modelArchetype, buildFaceRig, stepFaceExpression, stepLiveness, getModelMotionProfile, buildClipController, buildProceduralSitClip, createWorldAlignedAxes, stepMixerSeatedLegs, undoMixerAdditives, setFaceRig: (next) => { faceRig = next; } });\n';
 
 vm.runInThisContext(rawSrc, { filename: 'scene.js' });
 const api = globalThis.window.NoahAvatarAPI;
@@ -156,6 +156,10 @@ const generatedRig = { isHumanoidRig: true, bones: {
   shinL: mkRigBone('AutoShinL'), shinR: mkRigBone('AutoShinR'),
 } };
 const generatedClip = probe().buildProceduralSitClip(generatedRoot, generatedRig);
+const rejectedGeneratedSit = {
+  nonHumanoid: probe().buildProceduralSitClip(generatedRoot, { ...generatedRig, isHumanoidRig: false }) === null,
+  incompleteSkeleton: probe().buildProceduralSitClip(generatedRoot, { isHumanoidRig: true, bones: { hips: generatedRig.bones.hips } }) === null,
+};
 const generatedMixer = new THREE.AnimationMixer(generatedRoot);
 const generatedAction = generatedClip ? generatedMixer.clipAction(generatedClip) : null;
 if (generatedAction) { generatedAction.setLoop(THREE.LoopOnce, 1); generatedAction.clampWhenFinished = true; generatedAction.play(); generatedMixer.update(0.75); }
@@ -167,8 +171,6 @@ const generatedSitClipInfo = {
   shinBend: generatedRig.bones.shinR.node.quaternion.angleTo(new THREE.Quaternion()),
 };
 
-// Reset event randomness after isolated generated-clip checks.
-rngState = 0x13579bdf;
 let t = 0.0;
 const step = (dt, n) => { for (let i = 0; i < n; i++) { t += dt; mockMs = t * 1000; probe().stepLiveness(t, dt); } };
 const makeMixerBone = () => ({
@@ -189,6 +191,11 @@ api.setSitting(false);
 probe().undoMixerAdditives(seatProbeBones);
 probe().state.sitTransitionAt = -1;
 probe().state.lastPoseNowS = -1;
+probe().poseCur.sitBlend = 0;
+probe().poseCur.mixerSeatedBlend = 0;
+probe().poseCur.mixerSitDrop = 0;
+probe().poseCur.perchBlend = 0;
+probe().poseCur.mixerPerchBlend = 0;
 
 // 1. Все 5 встроенных моделей + 2 OBJ
 const modelSummary = {};
@@ -469,6 +476,7 @@ for (const st of ['android', 'aria-3d', 'seed-san', 'cat-cc0', 'dragon-cc0']) {
 
 console.log(JSON.stringify({
   generatedSitClipInfo,
+  rejectedGeneratedSit,
   locomotionOnlyHasNoIdle,
   mixerSeatProbe,
   mappedClipRoles,
@@ -512,6 +520,7 @@ console.log(JSON.stringify({
     assert {"idle", "wave", "bow", "think", "stretch", "look_around", "present", "crouch", "sit", "sleep"}.issubset(set(data["mappedClipRoles"]))
     assert data["locomotionOnlyHasNoIdle"] is True
     assert data["generatedSitClipInfo"]["name"] == "Noah_Auto_Sit"
+    assert data["rejectedGeneratedSit"] == {"nonHumanoid": True, "incompleteSkeleton": True}
     assert data["generatedSitClipInfo"]["trackCount"] >= 6
     assert data["generatedSitClipInfo"]["thighBend"] > 0.5
     assert data["generatedSitClipInfo"]["shinBend"] > 0.5
