@@ -554,6 +554,12 @@ const mixerFrameGestureProbe = {
   stretch: runMixerFrameGesture('stretch', false, 'armR'),
   thumbs: runMixerFrameGesture('thumbs', false, 'armR'),
   crouch: runMixerFrameGesture('crouch', false, 'shinL'),
+  bow: runMixerFrameGesture('bow', false, 'spine'),
+  lookAround: runMixerFrameGesture('look_around', false, 'head'),
+  present: runMixerFrameGesture('present', false, 'armR'),
+  think: runMixerFrameGesture('think', false, 'head'),
+  nod: runMixerFrameGesture('nod', false, 'head'),
+  shake: runMixerFrameGesture('shake', false, 'head'),
   authoredWave: runMixerFrameGesture('wave', true, 'armR'),
   authoredStretch: runMixerFrameGesture('stretch', true, 'armR'),
   authoredThumbs: runMixerFrameGesture('thumbs', true, 'armR'),
@@ -614,6 +620,8 @@ console.log(JSON.stringify({
     for gesture in ("wave", "stretch", "thumbs", "crouch"):
         assert frame_gestures[gesture]["peak"] > 0.2, (gesture, frame_gestures[gesture])
         assert frame_gestures[gesture]["settled"] < 1e-5, (gesture, frame_gestures[gesture])
+    for gesture, threshold in (("bow", 0.05), ("lookAround", 0.05), ("present", 0.2), ("think", 0.025), ("nod", 0.025), ("shake", 0.05)):
+        assert frame_gestures[gesture]["peak"] > threshold, (gesture, frame_gestures[gesture])
     for gesture in ("authoredWave", "authoredStretch", "authoredThumbs", "authoredCrouch"):
         assert frame_gestures[gesture]["peak"] < 1e-5, (gesture, frame_gestures[gesture])
     assert data["generatedSitClipInfo"]["name"] == "Noah_Auto_Sit"
