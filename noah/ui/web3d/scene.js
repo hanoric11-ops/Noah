@@ -2221,16 +2221,25 @@ function clipHasRealMotion(clip) {
 function buildClipController(animations, animMixer) {
   if (!animations || !animations.length || !animMixer) return null;
   const byRole = {};
+  const token = '(?:^|[|:/_.\\s-])';
+  const end = '(?:$|[|:/_.\\s-])';
   const matchers = [
-    ['idle', /(?:^|\|)(flying_idle|idle|breath|stand)/i],
-    ['walk', /(?:^|\|)(walking|walk|running|run|fast_flying)/i],
-    ['wave', /(?:^|\|)(wave|hi|greet)/i],
-    ['dance', /(?:^|\|)(dance|celebrate)/i],
-    ['yes', /(?:^|\|)(yes|nod)/i],
-    ['no', /(?:^|\|)(no)/i],
-    ['thumbs', /(?:^|\|)(thumbsup|thumbs_up|jump)/i],
-    ['sit', /(?:^|\|)(sitting|sit|sleep)/i],
-    ['bite', /(?:^|\|)(bite_front|bite|talk|speak|chatter)/i],
+    ['idle', new RegExp(`${token}(flying[ _-]?idle|idle|breath|stand)${end}`, 'i')],
+    ['walk', new RegExp(`${token}(walking|walk|running|run|fast[ _-]?flying)${end}`, 'i')],
+    ['wave', new RegExp(`${token}(wave|hi|greet)${end}`, 'i')],
+    ['dance', new RegExp(`${token}(dance|celebrate)${end}`, 'i')],
+    ['yes', new RegExp(`${token}(yes|nod)${end}`, 'i')],
+    ['no', new RegExp(`${token}(no|shake[ _-]?head)${end}`, 'i')],
+    ['thumbs', new RegExp(`${token}(thumbs?[ _-]?up|thumbsup)${end}`, 'i')],
+    ['sit', new RegExp(`${token}(sitting|sit)${end}`, 'i')],
+    ['sleep', new RegExp(`${token}(sleep|sleeping|lie[ _-]?down)${end}`, 'i')],
+    ['bite', new RegExp(`${token}(bite[ _-]?front|bite|talk|speak|chatter)${end}`, 'i')],
+    ['bow', new RegExp(`${token}(bow|bowing)${end}`, 'i')],
+    ['think', new RegExp(`${token}(think|thinking|ponder)${end}`, 'i')],
+    ['stretch', new RegExp(`${token}(stretch|stretching|yawn)${end}`, 'i')],
+    ['look_around', new RegExp(`${token}(look[ _-]?around|lookaround|glance[ _-]?around)${end}`, 'i')],
+    ['present', new RegExp(`${token}(present|presenting|point|showcase)${end}`, 'i')],
+    ['crouch', new RegExp(`${token}(crouch|crouching|kneel|kneeling)${end}`, 'i')],
   ];
   for (const clip of animations) {
     if (!clip || (clip.duration || 0) < 0.25) continue;
@@ -2239,7 +2248,7 @@ function buildClipController(animations, animMixer) {
       if (!byRole[role] && re.test(nm) && clipHasRealMotion(clip)) {
         const act = animMixer.clipAction(clip);
         // Short "sit" clips are commonly transition moves, not idles: play them once and hold the landed pose.
-        const oneShot = role === 'wave' || role === 'thumbs' || role === 'yes' || role === 'no'
+        const oneShot = ['wave', 'thumbs', 'yes', 'no', 'bow', 'think', 'stretch', 'look_around', 'present', 'crouch'].includes(role)
           || (role === 'sit' && (clip.duration || 0) <= 1.2);
         if (oneShot) {
           act.setLoop(THREE.LoopOnce, 1);
@@ -2252,14 +2261,16 @@ function buildClipController(animations, animMixer) {
     }
   }
   if (!byRole.idle) {
-    for (const clip of animations) {
-      const nm = String(clip.name || '').toLowerCase();
-      if (!/(death|hit|die)/.test(nm) && clipHasRealMotion(clip)) {
-        const act = animMixer.clipAction(clip);
-        act.setLoop(THREE.LoopRepeat, Infinity);
-        byRole.idle = act;
-        break;
-      }
+    // Never use locomotion or a one-shot gesture as the idle loop. If a pack
+    // has no named neutral clip, use an unclassified continuous clip if present;
+    // otherwise let procedural posing run without a mixer controller.
+    const viable = animations.filter((clip) => clip && (clip.duration || 0) >= 0.25 && clipHasRealMotion(clip));
+    const excludedIdle = /(death|hit|die|walk|run|fly|dance|celebrat|wave|greet|nod|yes|no|thumb|jump|sit|sleep|bow|think|stretch|crouch|kneel|attack|punch|kick)/i;
+    const fallback = viable.find((clip) => !excludedIdle.test(String(clip.name || '')));
+    if (fallback) {
+      const act = animMixer.clipAction(fallback);
+      act.setLoop(THREE.LoopRepeat, Infinity);
+      byRole.idle = act;
     }
   }
   if (!byRole.idle) return null;
@@ -2565,6 +2576,34 @@ function applyAccentColor() {
   }
 }
 
+// Model-aware motion tuning: preserve the same intent but adapt its scale to the
+// avatar's construction. Deliberately does not infer gender from appearance; the
+// rig's actual proportions/joints and declared archetype do the adaptation.
+function getModelMotionProfile(arch = modelArchetype) {
+  const subtype = String((arch && arch.subtype) || state.subtype || '').toLowerCase();
+  const archetype = String((arch && arch.archetype) || state.archetype || 'humanoid').toLowerCase();
+  const mechanical = subtype.includes('robot') || subtype.includes('android') || subtype.includes('mech');
+  const fantastical = archetype === 'fantasy';
+  const features = (arch && arch.features) || {};
+  // Geometry-derived scaling gives tall/slender and broad/compact rigs subtly
+  // different reach and idle cadence without guessing sex or changing anatomy.
+  const aspectYX = THREE.MathUtils.clamp(Number(features.aspectYX) || 2.2, 1.0, 4.0);
+  const aspectXZ = THREE.MathUtils.clamp(Number(features.aspectXZ) || 0.42, 0.12, 1.2);
+  const statureGain = THREE.MathUtils.clamp(1.0 + (aspectYX - 2.2) * 0.035, 0.92, 1.08);
+  const buildGain = THREE.MathUtils.clamp(1.0 + (0.42 - aspectXZ) * 0.08, 0.94, 1.06);
+  const appendageCount = Number(Boolean(arch && arch.hasWings))
+    + Number(Boolean(arch && arch.hasTail)) + Number(Boolean(arch && arch.hasEars));
+  return {
+    mechanical,
+    statureGain,
+    buildGain,
+    breath: mechanical ? 0.28 : (archetype === 'animal' ? 0.84 : 1.0),
+    gesture: (mechanical ? 0.76 : (fantastical ? 1.08 : 1.0)) * statureGain * buildGain,
+    idle: (mechanical ? 0.68 : (fantastical ? 1.12 : 1.0)) / statureGain,
+    appendage: (mechanical ? 0.72 : 1.0) * (appendageCount > 0 ? 1.0 : 0.92),
+  };
+}
+
 function getMoodProfile(mood = 'calm') {
   switch (String(mood || 'calm').toLowerCase()) {
     case 'cheerful':
@@ -2797,7 +2836,7 @@ function seatedLegMotion(nowS) {
   };
 }
 
-function stepMixerSeatedLegs(bones, nowS, dt) {
+function stepMixerSeatedLegs(bones, nowS, dt, proceduralSeat = false) {
   if (!bones) return { sitBlend: 0.0, perchBlend: 0.0, seatSway: 0.0 };
   const transitionDt = Math.min(Math.max(0.0, dt), 0.08);
   const sitBlend = smoothPoseVal('mixerSeatedBlend', state.sitting ? 1.0 : 0.0, transitionDt, state.sitting ? 4.6 : 6.0, false);
@@ -2806,6 +2845,21 @@ function stepMixerSeatedLegs(bones, nowS, dt) {
   if (sitBlend <= 0.001) return { sitBlend, perchBlend, seatSway };
 
   const leg = seatedLegMotion(nowS);
+  // Models with an animation mixer but no sitting clip still need a real seated
+  // base pose; additive joint bends layer over their current idle/walk skeleton.
+  if (proceduralSeat) {
+    const thighAngle = -(1.02 - 0.18 * perchBlend) * sitBlend;
+    const shinAngle = (1.20 - 0.20 * perchBlend) * sitBlend;
+    if (bones.hips) setMixerAdditiveDelta(bones.hips, -0.055 * sitBlend, 0, 0);
+    // A slight mirrored inward turn keeps the knees closer together, while
+    // independent side sway prevents the pose from looking rigid or crossed.
+    if (bones.thighL) setMixerAdditiveDelta(bones.thighL, thighAngle, 0.045 * sitBlend, 0.018 * sitBlend);
+    if (bones.thighR) setMixerAdditiveDelta(bones.thighR, thighAngle, -0.045 * sitBlend, -0.018 * sitBlend);
+    if (bones.shinL) setMixerAdditiveDelta(bones.shinL, shinAngle, 0, 0);
+    if (bones.shinR) setMixerAdditiveDelta(bones.shinR, shinAngle, 0, 0);
+    if (bones.footL) setMixerAdditiveDelta(bones.footL, 0.10 * sitBlend, 0, 0);
+    if (bones.footR) setMixerAdditiveDelta(bones.footR, 0.10 * sitBlend, 0, 0);
+  }
   // Ordinary seated idles keep a restrained foot fidget; perching lets the lower legs swing more freely.
   const legActivity = sitBlend * (0.28 + 0.72 * perchBlend);
   if (bones.hips) setMixerAdditiveDelta(
@@ -2837,6 +2891,7 @@ function stepHumanoidBones(bones, fingers, nowS, dt, snapPose, pointerActive, br
   const wFocused = state.emoWeights.focused || 0;
   const wAlert = state.emoWeights.alert || 0;
   const sp = state.speaking ? Math.max(0.22, state.speakLevel) : 0.0;
+  const motionStyle = getModelMotionProfile(modelArchetype);
   const nodTap = Math.sin(state.nodImpulse * Math.PI) * state.nodImpulse;
   const walkAmt = Math.min(1.0, state.moveSpeed);
   const walkPhase = state.walkCycle;
@@ -2881,8 +2936,8 @@ function stepHumanoidBones(bones, fingers, nowS, dt, snapPose, pointerActive, br
   const habitShift = smoothPoseVal('habitShift', habitShiftTarget * standFactor, dt, 2.2, snapPose);
   const habitRoll = smoothPoseVal('habitRoll', habitTiltTarget, dt, 2.4, snapPose);
   const tapBounce = Math.sin((state.tapImpulse || 0) * Math.PI) * (state.tapImpulse || 0) * 0.032 * standFactor;
-  const shiftPhase = nowS * (isActing ? 0.90 : 0.52);
-  const weightShift = (Math.sin(shiftPhase) * 0.015 + Math.cos(nowS * 0.27) * 0.005) * standFactor
+  const shiftPhase = nowS * (isActing ? 0.90 : 0.52) * motionStyle.idle;
+  const weightShift = (Math.sin(shiftPhase) * 0.015 + Math.cos(nowS * 0.27 * motionStyle.idle) * 0.005) * standFactor
     + habitShift + walkEff * Math.cos(walkPhase) * 0.014 + waveCounterSway;
   const kneeBounce = (Math.abs(Math.sin(shiftPhase)) * 0.018
     + wHappy * Math.abs(Math.sin(nowS * 3.0)) * 0.026
@@ -2924,9 +2979,9 @@ function stepHumanoidBones(bones, fingers, nowS, dt, snapPose, pointerActive, br
   // Ноги с анатомическими пределами и смешением сидения/приседа/свешивания на окне
   const perchKickL = legMotion.swingL * legActivity;
   const perchKickR = legMotion.swingR * legActivity;
-  const shinSitAngle = 1.48 - perchBlend * 0.44;
+  const shinSitAngle = 1.42 - perchBlend * 0.38;
   const thighPitchL = THREE.MathUtils.clamp(
-    -standKneeL * 0.48 - strideL - sitBlend * 1.44 - crouchBlend * 1.18 - perchKickL * 0.12,
+    -standKneeL * 0.48 - strideL - sitBlend * 1.32 - crouchBlend * 1.18 - perchKickL * 0.12,
     -1.75,
     0.45,
   );
@@ -2939,7 +2994,7 @@ function stepHumanoidBones(bones, fingers, nowS, dt, snapPose, pointerActive, br
   );
 
   const thighPitchR = THREE.MathUtils.clamp(
-    -standKneeR * 0.48 - strideR - sitBlend * 1.44 - crouchBlend * 1.18 - perchKickR * 0.12,
+    -standKneeR * 0.48 - strideR - sitBlend * 1.32 - crouchBlend * 1.18 - perchKickR * 0.12,
     -1.75,
     0.45,
   );
@@ -2951,12 +3006,13 @@ function stepHumanoidBones(bones, fingers, nowS, dt, snapPose, pointerActive, br
     0.65,
   );
 
-  if (bones.thighL) applyWorldPoseDelta(bones.thighL, thighPitchL, 0.035 + sitBlend * 0.06, 0.022 + sitBlend * 0.07);
+  // Keep knees gently aligned inward while seated; avoid the wide-legged default pose.
+  if (bones.thighL) applyWorldPoseDelta(bones.thighL, thighPitchL, 0.035 + sitBlend * 0.06, 0.022 + sitBlend * 0.025);
   if (bones.shinL) applyWorldPoseDelta(bones.shinL, shinPitchL, 0, 0);
   if (bones.footL) applyWorldPoseDelta(bones.footL, footPitchL, 0, 0);
   if (bones.toeL) applyWorldPoseDelta(bones.toeL, walkEff * stanceL * 0.36 + legMotion.footL * legActivity * 0.22, 0, 0);
 
-  if (bones.thighR) applyWorldPoseDelta(bones.thighR, thighPitchR, -0.035 - sitBlend * 0.06, -0.022 - sitBlend * 0.07);
+  if (bones.thighR) applyWorldPoseDelta(bones.thighR, thighPitchR, -0.035 - sitBlend * 0.06, -0.022 - sitBlend * 0.025);
   if (bones.shinR) applyWorldPoseDelta(bones.shinR, shinPitchR, 0, 0);
   if (bones.footR) applyWorldPoseDelta(bones.footR, footPitchR, 0, 0);
   if (bones.toeR) applyWorldPoseDelta(bones.toeR, walkEff * stanceR * 0.36 + legMotion.footR * legActivity * 0.22, 0, 0);
@@ -2991,7 +3047,7 @@ function stepHumanoidBones(bones, fingers, nowS, dt, snapPose, pointerActive, br
     );
   }
 
-  const breathArm = breathCycle * 0.04;
+  const breathArm = breathCycle * 0.04 * motionStyle.breath;
   let armLFwd = 0.08 + breathArm * 0.35 + Math.sin(nowS * 0.85) * 0.04 + poseWaveA * 0.08 - strideL * 0.64;
   let armLOut = 0.05 + breathArm * 0.35 + poseWaveA * 0.05;
   let armLYaw = 0.10 + poseWaveA * 0.08;
@@ -3029,17 +3085,18 @@ function stepHumanoidBones(bones, fingers, nowS, dt, snapPose, pointerActive, br
     const cadA = Math.sin(nowS * 2.15) * 0.5 + 0.5;
     const cadB = Math.sin(nowS * 1.45 + 0.85) * 0.5 + 0.5;
     const phrasePulse = Math.max(0.0, Math.sin(nowS * 0.92 + 0.3)) * 0.55 + 0.45;
-    armRFwd += sp * (0.24 + 0.18 * cadA * phrasePulse);
-    armROut += sp * (0.14 + 0.09 * Math.sin(nowS * 1.75));
-    armRYaw -= sp * (0.14 + 0.14 * Math.sin(nowS * 1.4));
-    foreRFlex += sp * (0.64 + 0.24 * Math.sin(nowS * 2.25 - 0.35) * phrasePulse);
-    handRWave += sp * (0.28 * Math.sin(nowS * 3.3 - 0.6));
+    const conversationalGain = motionStyle.gesture;
+    armRFwd += sp * conversationalGain * (0.24 + 0.18 * cadA * phrasePulse);
+    armROut += sp * conversationalGain * (0.14 + 0.09 * Math.sin(nowS * 1.75));
+    armRYaw -= sp * conversationalGain * (0.14 + 0.14 * Math.sin(nowS * 1.4));
+    foreRFlex += sp * conversationalGain * (0.64 + 0.24 * Math.sin(nowS * 2.25 - 0.35) * phrasePulse);
+    handRWave += sp * conversationalGain * (0.28 * Math.sin(nowS * 3.3 - 0.6));
 
-    armLFwd += sp * (0.14 + 0.12 * cadB);
-    armLOut += sp * (0.08 + 0.06 * Math.cos(nowS * 1.35));
-    armLYaw += sp * (0.10 * Math.cos(nowS * 1.55));
-    foreLFlex += sp * (0.46 + 0.18 * Math.sin(nowS * 1.85 + 0.9));
-    handLWave += sp * (0.20 * Math.cos(nowS * 2.9));
+    armLFwd += sp * conversationalGain * (0.14 + 0.12 * cadB);
+    armLOut += sp * conversationalGain * (0.08 + 0.06 * Math.cos(nowS * 1.35));
+    armLYaw += sp * conversationalGain * (0.10 * Math.cos(nowS * 1.55));
+    foreLFlex += sp * conversationalGain * (0.46 + 0.18 * Math.sin(nowS * 1.85 + 0.9));
+    handLWave += sp * conversationalGain * (0.20 * Math.cos(nowS * 2.9));
     fingerMode = 'speak';
   } else if (isThink || actInfo.name === 'think') {
     const tk = actInfo.name === 'think' ? Math.max(0.75, actInfo.env) : 1.0;
@@ -3200,6 +3257,7 @@ function stepCreatureBehavior(cRig, arch, nowS, pointerActive, breathCycle, sway
   if (!cRig) return;
   const sp = state.speaking ? Math.max(0.22, state.speakLevel) : 0.0;
   const moodP = getMoodProfile(state.mood);
+  const motionStyle = getModelMotionProfile(arch);
   const tapK = state.tapImpulse || 0;
   const proK = state.hasProactiveHint ? 1.0 : 0.0;
   const happyBoost = (1.0 + (state.emoWeights.happy || 0) * 1.4 + state.petImpulse * 2.2 + tapK * 1.6 + proK * 0.35)
@@ -3209,9 +3267,9 @@ function stepCreatureBehavior(cRig, arch, nowS, pointerActive, breathCycle, sway
 
   // Хвост (волна по цепочке костей)
   if (cRig.tailChain && cRig.tailChain.length) {
-    const tailFreq = 2.6 * happyBoost + sp * 1.4 + (state.hovered ? 0.9 : 0.0);
-    const tailAmp = 0.22 + (state.emoWeights.happy || 0) * 0.24 + state.petImpulse * 0.26 + tapK * 0.22
-      + (state.hovered ? 0.08 : 0.0) + proK * 0.09;
+    const tailFreq = (2.6 * happyBoost + sp * 1.4 + (state.hovered ? 0.9 : 0.0)) * motionStyle.appendage;
+    const tailAmp = (0.22 + (state.emoWeights.happy || 0) * 0.24 + state.petImpulse * 0.26 + tapK * 0.22
+      + (state.hovered ? 0.08 : 0.0) + proK * 0.09) * motionStyle.appendage;
     cRig.tailChain.forEach((seg, idx) => {
       if (!seg) return;
       const phase = nowS * tailFreq - idx * 0.58;
@@ -3228,8 +3286,8 @@ function stepCreatureBehavior(cRig, arch, nowS, pointerActive, breathCycle, sway
   // Крылья (драконы, птицы, феи)
   const wingBaseFreq = (arch && arch.subtype === 'bird') ? 3.2 : 1.7;
   const wingFreq = (wingBaseFreq + walkAmt * 2.8 + (actInfo.name === 'celebrate' ? 2.6 : 0.0) + sp * 0.6 + tapK * 2.2)
-    * (state.mood === 'tired' ? 0.78 : 1.0);
-  const wingAmp = 0.24 + walkAmt * 0.22 + (actInfo.name === 'celebrate' ? actInfo.env * 0.32 : 0.0) + tapK * 0.20 + proK * 0.06;
+    * (state.mood === 'tired' ? 0.78 : 1.0) * motionStyle.appendage;
+  const wingAmp = (0.24 + walkAmt * 0.22 + (actInfo.name === 'celebrate' ? actInfo.env * 0.32 : 0.0) + tapK * 0.20 + proK * 0.06) * motionStyle.appendage;
   if (cRig.wingLChain && cRig.wingLChain.length) {
     cRig.wingLChain.forEach((seg, idx) => {
       if (!seg) return;
@@ -3469,9 +3527,13 @@ function stepLiveness(nowS, dt) {
       state.blink = Math.sin(((ph - (bDur + 0.09)) / 0.12) * Math.PI);
     } else if (!state.doubleBlinkPending || ph >= (bDur + 0.21)) {
       state.blink = 0.0;
-      const roll = Math.abs(Math.sin(nowS * 3.17));
-      state.doubleBlinkPending = !state.doubleBlinkPending && roll > 0.72;
-      state.nextBlinkAt = nowS + (state.mood === 'tired' ? 2.0 : 2.4) + roll * 2.1;
+      // Event-level variation avoids a clockwork blink loop without introducing
+      // per-frame randomness or disturbing expression transitions.
+      const tired = state.mood === 'tired';
+      state.doubleBlinkPending = Math.random() < (tired ? 0.10 : 0.18);
+      const minGap = tired ? 2.1 : 2.6;
+      const maxGap = tired ? 4.0 : 5.8;
+      state.nextBlinkAt = nowS + minGap + Math.random() * (maxGap - minGap);
     } else {
       state.blink = 0.0;
     }
@@ -3486,10 +3548,10 @@ function stepLiveness(nowS, dt) {
   }
 
   if (state.aiState === 'idle' && !state.speaking && !state.sitting && nowS >= state.nextAutoActionAt && nowS >= state.actionUntil) {
-    const roll = Math.abs(Math.sin(nowS * 1.7));
+    const roll = Math.random();
     if (state.hasProactiveHint) {
       state.nodImpulse = 0.78;
-      state.nextAutoActionAt = nowS + 10.5 + roll * 4.0;
+      state.nextAutoActionAt = nowS + 10.5 + Math.random() * 4.0;
     } else {
       if (roll < 0.35) {
         state.nodImpulse = 0.85;
@@ -3502,30 +3564,34 @@ function stepLiveness(nowS, dt) {
         state.actionDuration = 2.6;
         state.actionUntil = nowS + 2.6;
       }
-      state.nextAutoActionAt = nowS + 18.0 + Math.abs(Math.cos(nowS * 0.9)) * 12.0;
+      // Long, varied pauses avoid a metronomic pet-like loop; proactive cues keep
+      // their existing independent path and are never suppressed by this timer.
+      state.nextAutoActionAt = nowS + 18.0 + Math.random() * 12.0;
     }
   }
 
   if (nowS >= state.nextIdleVariantAt) {
-    state.idlePoseVariant = (state.idlePoseVariant + 1) % 4;
-    state.nextIdleVariantAt = nowS + 8.5 + Math.abs(Math.sin(nowS * 0.73)) * 5.0;
+    state.idlePoseVariant = Math.floor(Math.random() * 4);
+    state.nextIdleVariantAt = nowS + 8.5 + Math.random() * 5.0;
   }
 
   const pointerActive = nowS < state.pointerUntil;
   if (!pointerActive && nowS >= state.nextSaccadeAt) {
     if (state.aiState === 'thinking') {
-      state.saccadeX = 0.42 * (Math.sin(nowS * 0.91) >= 0 ? 1 : -1);
-      state.saccadeY = 0.24 + Math.cos(nowS * 1.1) * 0.08;
+      state.saccadeX = (Math.random() < 0.5 ? -1 : 1) * (0.26 + Math.random() * 0.18);
+      state.saccadeY = 0.13 + Math.random() * 0.16;
     } else if (state.speaking || state.aiState === 'listening' || state.hasProactiveHint) {
-      // Живой eye-contact с микро-саккадами между глазами собеседника
-      state.saccadeX = Math.sin(nowS * 1.65) * 0.09;
-      state.saccadeY = 0.04 + Math.cos(nowS * 1.15) * 0.035;
+      // Keep attention near the conversation partner, with occasional small
+      // off-axis glances instead of a perfectly fixed stare.
+      const glance = Math.random() < 0.22;
+      state.saccadeX = (Math.random() * 2.0 - 1.0) * (glance ? 0.16 : 0.075);
+      state.saccadeY = (Math.random() * 2.0 - 1.0) * (glance ? 0.09 : 0.035);
     } else {
-      state.saccadeX = (Math.sin(nowS * 2.13) * 0.34 + Math.cos(nowS * 3.47) * 0.12) * moodP.swayMul;
-      state.saccadeY = Math.cos(nowS * 1.71) * 0.16;
+      state.saccadeX = (Math.random() * 2.0 - 1.0) * 0.34 * moodP.swayMul;
+      state.saccadeY = (Math.random() * 2.0 - 1.0) * 0.16;
     }
-    state.nextSaccadeAt = nowS + ((state.speaking || state.aiState === 'listening') ? 1.10 : 0.85)
-      + (Math.cos(nowS * 1.37) + 1.0) * 0.80;
+    const attentive = state.speaking || state.aiState === 'listening' || state.hasProactiveHint;
+    state.nextSaccadeAt = nowS + (attentive ? 1.0 : 0.85) + Math.random() * (attentive ? 1.45 : 2.0);
   }
   if (pointerActive) {
     const ptrBlend = snapPose ? 1.0 : Math.min(1.0, dt * 10.5);
@@ -3647,18 +3713,20 @@ function stepLiveness(nowS, dt) {
         desired = 'sit';
       } else if (state.beatLevel > 0.25 && clipCtrl.actions.dance) {
         desired = 'dance';
-      } else if (state.sleeping && clipCtrl.actions.sit) {
-        desired = 'sit';
-      } else if (state.aiState === 'thinking' && clipCtrl.actions.sit) {
-        desired = 'sit';
+      } else if (state.sleeping && (clipCtrl.actions.sleep || clipCtrl.actions.sit)) {
+        desired = clipCtrl.actions.sleep ? 'sleep' : 'sit';
+      } else if (state.aiState === 'thinking' && clipCtrl.actions.think) {
+        desired = 'think';
       } else if (state.speaking && clipCtrl.actions.bite && modelArchetype && modelArchetype.archetype !== 'humanoid') {
         desired = 'bite';
       } else if (actInfo.env > 0.1) {
         if (actInfo.name === 'wave' && clipCtrl.actions.wave) desired = 'wave';
         else if ((actInfo.name === 'celebrate' || actInfo.name === 'dance') && clipCtrl.actions.dance) desired = 'dance';
         else if (actInfo.name === 'sit' && clipCtrl.actions.sit) desired = 'sit';
+        else if (actInfo.name === 'stretch' && clipCtrl.actions.stretch) desired = 'stretch';
         else if (actInfo.name === 'stretch' && clipCtrl.actions.thumbs) desired = 'thumbs';
         else if (actInfo.name === 'shake' && clipCtrl.actions.no) desired = 'no';
+        else if (['bow', 'think', 'look_around', 'present', 'crouch'].includes(actInfo.name) && clipCtrl.actions[actInfo.name]) desired = actInfo.name;
       }
       if (desired !== clipCtrl.currentRole && nowS >= clipCtrl.oneshotUntil) {
         clipCtrl.play(desired, 0.24, 0.0);
@@ -3667,7 +3735,7 @@ function stepLiveness(nowS, dt) {
       if (glbRig && glbRig.bones) undoMixerAdditives(glbRig.bones);
       mixer.update(dt);
       const seatMotion = (glbRig && glbRig.isHumanoidRig)
-        ? stepMixerSeatedLegs(glbRig.bones, nowS, dt)
+        ? stepMixerSeatedLegs(glbRig.bones, nowS, dt, !clipCtrl.actions.sit)
         : { sitBlend: 0.0, perchBlend: 0.0, seatSway: 0.0 };
       const sitSettle = sitTransitionBounce(nowS);
       const sitLead = sitTransitionLead(nowS);
@@ -4024,7 +4092,9 @@ window.NoahAvatarAPI = {
       if (act === 'wave' && clipCtrl.actions.wave) clipCtrl.play('wave', 0.2, dur);
       else if ((act === 'celebrate' || act === 'dance') && clipCtrl.actions.dance) clipCtrl.play('dance', 0.2, dur);
       else if (act === 'sit' && clipCtrl.actions.sit) clipCtrl.play('sit', 0.24, dur);
+      else if (act === 'stretch' && clipCtrl.actions.stretch) clipCtrl.play('stretch', 0.2, dur);
       else if (act === 'stretch' && clipCtrl.actions.thumbs) clipCtrl.play('thumbs', 0.2, dur);
+      else if (['bow', 'think', 'look_around', 'present', 'crouch'].includes(act) && clipCtrl.actions[act]) clipCtrl.play(act, 0.2, dur);
     }
   },
   setOrbit(yawDelta = 0, pitchDelta = 0) {
@@ -4092,6 +4162,7 @@ window.NoahAvatarAPI = {
       subtype: state.subtype,
       archetypeLabelRu: state.archetypeLabelRu,
       archetypeConfidence: state.archetypeConfidence,
+      motionProfile: getModelMotionProfile(modelArchetype),
       fps: state.fps,
       triangles: state.triangles,
       bonesCount: Math.max(Object.keys(bonesMap).length, glbRig ? (glbRig.allBonesCount || 0) : 0),
