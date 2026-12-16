@@ -39,6 +39,12 @@ if "%NOAH_VER%"=="unknown" set "NOAH_VER=?"
 echo Noah folder: %~dp0
 echo Noah version: %NOAH_VER%
 echo [%date% %time%] version: %NOAH_VER%>>"%BOOTLOG%"
+rem Prefer the packaged GUI executable when this checkout has been built.
+rem The source-Python path below remains a developer fallback only.
+set "NOAH_EXE="
+if exist "%~dp0dist\Noah\Noah.exe" set "NOAH_EXE=%~dp0dist\Noah\Noah.exe"
+if not defined NOAH_EXE if exist "%~dp0Noah.exe" set "NOAH_EXE=%~dp0Noah.exe"
+if defined NOAH_EXE goto run_exe
 if not exist "noah\__init__.py" goto nopackage
 set "PYEXE="
 call :pick_tk
@@ -52,6 +58,15 @@ echo Working Python not found. Double-click Noah_FixPython.bat first,
 echo then send the text of this window to Noah in the chat.
 pause
 exit /b 1
+
+:run_exe
+echo Noah GUI executable: %NOAH_EXE%
+echo [%date% %time%] exe: %NOAH_EXE%>>"%BOOTLOG%"
+"%NOAH_EXE%"
+set "RC=%ERRORLEVEL%"
+>>"%BOOTLOG%" echo [%date% %time%] Noah.exe exit code: %RC%
+if not "%RC%"=="0" goto failed
+goto :eof
 
 :run
 echo Python: %PYEXE%
