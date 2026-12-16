@@ -134,7 +134,7 @@ const rawSrc = fs.readFileSync(path.join(root, 'scene.js'), 'utf8')
   .replace(/import \* as THREE from .*?;/, 'const THREE = globalThis.__THREE__;')
   .replace(/import \{ GLTFLoader \} from .*?;/, 'const { GLTFLoader } = globalThis.__ADDONS__;')
   .replace(/import \{ VRMLoaderPlugin, VRMUtils \} from .*?;/, 'const { VRMLoaderPlugin, VRMUtils } = globalThis.__THREE_VRM__;')
-  + '\nglobalThis.__PROBE_R__ = () => ({ vrmRig, glbRig, currentVrm, activeRoot, state, poseCur, clipCtrl, faceRig, creatureRig, modelArchetype, buildFaceRig, stepFaceExpression, stepLiveness, getModelMotionProfile, buildClipController, buildProceduralSitClip, createWorldAlignedAxes, stepMixerSeatedLegs, undoMixerAdditives, setFaceRig: (next) => { faceRig = next; } });\n';
+  + '\nglobalThis.__PROBE_R__ = () => ({ vrmRig, glbRig, currentVrm, activeRoot, state, poseCur, clipCtrl, faceRig, creatureRig, modelArchetype, buildFaceRig, stepFaceExpression, stepLiveness, getModelMotionProfile, buildClipController, buildProceduralSitClip, applyMixerGestureFallback, createWorldAlignedAxes, stepMixerSeatedLegs, undoMixerAdditives, setFaceRig: (next) => { faceRig = next; } });\n';
 
 vm.runInThisContext(rawSrc, { filename: 'scene.js' });
 const api = globalThis.window.NoahAvatarAPI;
@@ -186,6 +186,23 @@ for (let i = 0; i < 60; i++) {
 const mixerSeatProbe = {
   thighBend: seatProbeBones.thighL.node.quaternion.angleTo(new THREE.Quaternion()),
   shinBend: seatProbeBones.shinL.node.quaternion.angleTo(new THREE.Quaternion()),
+};
+const runMixerFallbackProbe = (name, actions = {}, gesture = 1.0) => {
+  const bones = Object.fromEntries(['armL', 'armR', 'foreL', 'foreR', 'handR'].map((role) => [role, makeMixerBone()]));
+  const before = Object.fromEntries(Object.entries(bones).map(([role, rec]) => [role, rec.node.quaternion.clone()]));
+  const envelope = probe().applyMixerGestureFallback(bones, { name, env: 0.96, phase: 0.5 }, actions, { gesture });
+  const peakAngles = Object.fromEntries(Object.entries(bones).map(([role, rec]) => [role, before[role].angleTo(rec.node.quaternion)]));
+  probe().undoMixerAdditives(bones);
+  const restoreError = Math.max(...Object.entries(bones).map(([role, rec]) => before[role].angleTo(rec.node.quaternion)));
+  return { envelope, peakAngles, restoreError };
+};
+const mixerFallbackGestureProbe = {
+  wave: runMixerFallbackProbe('wave'),
+  stretch: runMixerFallbackProbe('stretch'),
+  authoredWave: runMixerFallbackProbe('wave', { wave: {} }),
+  authoredStretch: runMixerFallbackProbe('stretch', { stretch: {} }),
+  androidStretch: runMixerFallbackProbe('stretch', {}, probe().getModelMotionProfile({ archetype: 'humanoid', subtype: 'robot_humanoid' }).gesture),
+  fantasyStretch: runMixerFallbackProbe('stretch', {}, probe().getModelMotionProfile({ archetype: 'fantasy', subtype: 'dragon' }).gesture),
 };
 api.setSitting(false);
 probe().undoMixerAdditives(seatProbeBones);
@@ -479,6 +496,7 @@ console.log(JSON.stringify({
   rejectedGeneratedSit,
   locomotionOnlyHasNoIdle,
   mixerSeatProbe,
+  mixerFallbackGestureProbe,
   mappedClipRoles,
   modelSummary,
   aria: {
@@ -526,6 +544,24 @@ console.log(JSON.stringify({
     assert data["generatedSitClipInfo"]["shinBend"] > 0.5
     assert data["mixerSeatProbe"]["thighBend"] > 0.5
     assert data["mixerSeatProbe"]["shinBend"] > 0.5
+    fallback = data["mixerFallbackGestureProbe"]
+    assert fallback["wave"]["envelope"]["waveLift"] > 0.9
+    assert fallback["wave"]["peakAngles"]["armR"] > 0.5
+    assert fallback["wave"]["peakAngles"]["foreR"] > 0.8
+    assert fallback["wave"]["peakAngles"]["handR"] > 0.01
+    assert fallback["stretch"]["envelope"]["stretchLift"] > 0.9
+    assert fallback["stretch"]["peakAngles"]["armL"] > 0.8
+    assert fallback["stretch"]["peakAngles"]["armR"] > 0.8
+    assert fallback["stretch"]["peakAngles"]["foreL"] > 0.2
+    assert fallback["stretch"]["peakAngles"]["foreR"] > 0.2
+    for result in fallback.values():
+        assert result["restoreError"] < 1e-6
+    assert fallback["authoredWave"]["envelope"]["waveLift"] == 0
+    assert fallback["authoredWave"]["peakAngles"]["armR"] == 0
+    assert fallback["authoredStretch"]["envelope"]["stretchLift"] == 0
+    assert fallback["authoredStretch"]["peakAngles"]["armL"] == 0
+    assert fallback["androidStretch"]["peakAngles"]["armL"] < fallback["stretch"]["peakAngles"]["armL"]
+    assert fallback["fantasyStretch"]["peakAngles"]["armL"] > fallback["stretch"]["peakAngles"]["armL"]
     ms = data["modelSummary"]
     assert ms["android"]["archetype"] == "humanoid" and ms["android"]["subtype"] == "robot_humanoid"
     assert ms["android"]["mouthSource"] == "expressive-fallback"

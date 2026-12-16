@@ -2945,6 +2945,33 @@ function stepMixerSeatedLegs(bones, nowS, dt, proceduralSeat = false) {
   return { sitBlend, perchBlend, seatSway, proceduralSeat: Boolean(proceduralSeat) };
 }
 
+function applyMixerGestureFallback(bones, actInfo, actions = {}, motionProfile = { gesture: 1.0 }) {
+  const name = String((actInfo && actInfo.name) || '');
+  const env = THREE.MathUtils.clamp(Number(actInfo && actInfo.env) || 0.0, 0.0, 1.0);
+  const phase = THREE.MathUtils.clamp(Number(actInfo && actInfo.phase) || 0.0, 0.0, 1.0);
+  const gesture = THREE.MathUtils.clamp(Number(motionProfile && motionProfile.gesture) || 1.0, 0.65, 1.25);
+  const waveEnv = name === 'wave' && !actions.wave ? env : 0.0;
+  const waveLift = waveEnv * Math.min(smoothstep(0.0, 0.22, phase), 1.0 - smoothstep(0.76, 1.0, phase));
+  const waveSwing = smoothstep(0.18, 0.30, phase) * (1.0 - smoothstep(0.72, 0.84, phase));
+  const waveWrist = Math.sin((phase - 0.22) * Math.PI * 5.2 - 0.55) * waveSwing;
+  const stretchEnv = name === 'stretch' && !actions.stretch ? env : 0.0;
+  const stretchLift = stretchEnv * Math.min(smoothstep(0.0, 0.22, phase), 1.0 - smoothstep(0.82, 1.0, phase));
+
+  if (bones && waveLift > 0.005) {
+    if (bones.armR) setMixerAdditiveDelta(bones.armR, -0.58 * waveLift * gesture, 0.14 * waveLift, -0.98 * waveLift * gesture);
+    if (bones.foreR) setMixerAdditiveDelta(bones.foreR, -(1.28 + 0.24 * waveWrist) * waveLift * gesture, 0, 0);
+    if (bones.handR) setMixerAdditiveDelta(bones.handR, 0, waveWrist * 0.36 * waveLift, 0);
+    if (bones.armL) setMixerAdditiveDelta(bones.armL, 0.025 * waveLift, 0, -0.03 * waveLift);
+  }
+  if (bones && stretchLift > 0.005) {
+    if (bones.armL) setMixerAdditiveDelta(bones.armL, -0.45 * stretchLift * gesture, 0, -1.05 * stretchLift * gesture);
+    if (bones.armR) setMixerAdditiveDelta(bones.armR, -0.45 * stretchLift * gesture, 0, 1.05 * stretchLift * gesture);
+    if (bones.foreL) setMixerAdditiveDelta(bones.foreL, -0.34 * stretchLift * gesture, 0, 0);
+    if (bones.foreR) setMixerAdditiveDelta(bones.foreR, -0.34 * stretchLift * gesture, 0, 0);
+  }
+  return { waveLift, waveSwing, stretchLift };
+}
+
 function stepHumanoidBones(bones, fingers, nowS, dt, snapPose, pointerActive, breathCycle, swayX, swayY, torsoTurnY, torsoTiltZ, actInfo = { name: '', env: 0, phase: 0 }) {
   if (!bones) return;
   const isThink = state.aiState === 'thinking';
@@ -3817,11 +3844,9 @@ function stepLiveness(nowS, dt) {
       const presEnvMix = (actInfo.name === 'present' && !clipCtrl.actions.present) ? actInfo.env : 0.0;
       const thinkEnvMix = (actInfo.name === 'think' && !clipCtrl.actions.think) ? actInfo.env : 0.0;
       const mixerMotionProfile = getModelMotionProfile(modelArchetype);
-      const wavePhase = waveEnvMix > 0.0 ? THREE.MathUtils.clamp(actInfo.phase, 0.0, 1.0) : 0.0;
-      const waveLift = waveEnvMix * Math.min(smoothstep(0.0, 0.22, wavePhase), 1.0 - smoothstep(0.76, 1.0, wavePhase));
-      const waveSwing = smoothstep(0.18, 0.30, wavePhase) * (1.0 - smoothstep(0.72, 0.84, wavePhase));
-      const waveWrist = Math.sin((wavePhase - 0.22) * Math.PI * 5.2 - 0.55) * waveSwing;
-      const stretchLift = stretchEnvMix * Math.min(smoothstep(0.0, 0.22, actInfo.phase), 1.0 - smoothstep(0.82, 1.0, actInfo.phase));
+      const gestureFallback = applyMixerGestureFallback(glbRig && glbRig.bones, actInfo, clipCtrl.actions, mixerMotionProfile);
+      const waveLift = gestureFallback.waveLift;
+      const stretchLift = gestureFallback.stretchLift;
       const idleBreath = Math.sin(breathCycle) * 0.012 * mixerMotionProfile.breath;
       const idleSway = Math.sin(nowS * 0.63 + 0.4) * 0.008 * mixerMotionProfile.idle;
       const speechNod = state.speaking
@@ -3830,19 +3855,7 @@ function stepLiveness(nowS, dt) {
         : 0.0;
 
       if (glbRig && glbRig.bones) {
-        if (waveLift > 0.005) {
-          if (glbRig.bones.armR) setMixerAdditiveDelta(glbRig.bones.armR, -0.58 * waveLift * mixerMotionProfile.gesture, 0.14 * waveLift, -0.98 * waveLift * mixerMotionProfile.gesture);
-          if (glbRig.bones.foreR) setMixerAdditiveDelta(glbRig.bones.foreR, -(1.28 + 0.24 * waveWrist) * waveLift * mixerMotionProfile.gesture, 0, 0);
-          if (glbRig.bones.handR) setMixerAdditiveDelta(glbRig.bones.handR, 0, waveWrist * 0.36 * waveLift, 0);
-          if (glbRig.bones.armL) setMixerAdditiveDelta(glbRig.bones.armL, 0.025 * waveLift, 0, -0.03 * waveLift);
-        }
-        if (stretchLift > 0.005) {
-          const stretchGain = mixerMotionProfile.gesture;
-          if (glbRig.bones.armL) setMixerAdditiveDelta(glbRig.bones.armL, -0.45 * stretchLift * stretchGain, 0, -1.05 * stretchLift * stretchGain);
-          if (glbRig.bones.armR) setMixerAdditiveDelta(glbRig.bones.armR, -0.45 * stretchLift * stretchGain, 0, 1.05 * stretchLift * stretchGain);
-          if (glbRig.bones.foreL) setMixerAdditiveDelta(glbRig.bones.foreL, -0.34 * stretchLift * stretchGain, 0, 0);
-          if (glbRig.bones.foreR) setMixerAdditiveDelta(glbRig.bones.foreR, -0.34 * stretchLift * stretchGain, 0, 0);
-        }
+
         if (bowEnvMix > 0.005 || waveEnvMix > 0.005 || stretchLift > 0.005 || presEnvMix > 0.005 || seatMotion.sitBlend > 0.005
           || Math.abs(sitSettle) > 0.005 || sitLead > 0.005 || Math.abs(idleBreath) > 0.001
           || Math.abs(speechNod) > 0.001) {
