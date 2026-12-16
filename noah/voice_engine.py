@@ -745,19 +745,13 @@ class BlueMouth:
             try:
                 self.ensure()
                 self._warmed = True
-                # Тихий предпрогрев ONNX-сессий (GPU / CPU int8) в фоне до первой фразы
-                if getattr(self, "ready", False) and hasattr(self, "_load_tts"):
-                    with self._lock:
-                        try:
-                            self._load_g2p()
-                            self._load_tts()
-                            self._load_style()
-                        except Exception:
-                            pass
-                prov = getattr(self, "_active_provider", "CPUExecutionProvider")
-                dev_note = "GPU " + prov if prov in ("CUDAExecutionProvider", "DmlExecutionProvider") else "процессор, int8"
-                journal.log("bluetts", f"голос «{self._voice}» готов "
-                                      f"(Blue TTS v3, ONNX, {dev_note})")
+                # Do not initialize ONNX Runtime from the startup warmup thread.
+                # STT (GigaAM) may be creating its own ONNX session at the same
+                # time; some Windows runtimes crash natively during concurrent
+                # provider/DLL initialization. TTS sessions are created lazily
+                # by synthesize(), after startup, on the first actual utterance.
+                journal.log("bluetts", f"файлы голоса «{self._voice}» готовы; "
+                                      "ONNX-сессия загрузится при первой озвучке")
             except Exception as e:                        # noqa: BLE001
                 self._failed = str(e)[:200]
                 journal.log("bluetts", f"не готов (не критично): {self._failed}")
