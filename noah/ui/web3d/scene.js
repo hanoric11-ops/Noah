@@ -1507,7 +1507,11 @@ function setMixerAdditiveDelta(boneRec, rx, ry, rz) {
     qAdd.multiply(_tmpQ1);
   }
   boneRec.node.quaternion.multiply(qAdd);
-  boneRec._prevAddQ = qAdd;
+  // Several independent fallback layers may target the same joint in one frame
+  // (for example, a seated sway plus a crouch gesture). Track their composed
+  // rotation so the next frame can remove the complete additive stack.
+  if (boneRec._prevAddQ) boneRec._prevAddQ.multiply(qAdd);
+  else boneRec._prevAddQ = qAdd.clone();
 }
 
 function undoMixerAdditives(bonesMap) {

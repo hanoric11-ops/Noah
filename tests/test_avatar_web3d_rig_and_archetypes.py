@@ -134,7 +134,7 @@ const rawSrc = fs.readFileSync(path.join(root, 'scene.js'), 'utf8')
   .replace(/import \* as THREE from .*?;/, 'const THREE = globalThis.__THREE__;')
   .replace(/import \{ GLTFLoader \} from .*?;/, 'const { GLTFLoader } = globalThis.__ADDONS__;')
   .replace(/import \{ VRMLoaderPlugin, VRMUtils \} from .*?;/, 'const { VRMLoaderPlugin, VRMUtils } = globalThis.__THREE_VRM__;')
-  + '\nglobalThis.__PROBE_R__ = () => ({ vrmRig, glbRig, currentVrm, activeRoot, state, poseCur, clipCtrl, faceRig, creatureRig, modelArchetype, buildFaceRig, stepFaceExpression, stepLiveness, getModelMotionProfile, buildClipController, buildProceduralSitClip, applyMixerGestureFallback, getMixerImpulseFallbacks, createWorldAlignedAxes, stepMixerSeatedLegs, undoMixerAdditives, setFaceRig: (next) => { faceRig = next; } });\n';
+  + '\nglobalThis.__PROBE_R__ = () => ({ vrmRig, glbRig, currentVrm, activeRoot, state, poseCur, clipCtrl, faceRig, creatureRig, modelArchetype, buildFaceRig, stepFaceExpression, stepLiveness, getModelMotionProfile, buildClipController, buildProceduralSitClip, applyMixerGestureFallback, getMixerImpulseFallbacks, createWorldAlignedAxes, setMixerAdditiveDelta, stepMixerSeatedLegs, undoMixerAdditives, setFaceRig: (next) => { faceRig = next; } });\n';
 
 vm.runInThisContext(rawSrc, { filename: 'scene.js' });
 const api = globalThis.window.NoahAvatarAPI;
@@ -196,6 +196,13 @@ const runMixerFallbackProbe = (name, actions = {}, gesture = 1.0) => {
   const restoreError = Math.max(...Object.entries(bones).map(([role, rec]) => before[role].angleTo(rec.node.quaternion)));
   return { envelope, peakAngles, restoreError };
 };
+const additiveStackBone = makeMixerBone();
+const additiveStackBase = additiveStackBone.node.quaternion.clone();
+probe().setMixerAdditiveDelta(additiveStackBone, 0.24, -0.13, 0.08);
+probe().setMixerAdditiveDelta(additiveStackBone, -0.17, 0.09, 0.21);
+const additiveStackAngle = additiveStackBase.angleTo(additiveStackBone.node.quaternion);
+probe().undoMixerAdditives({ stacked: additiveStackBone });
+const additiveStackRestoreError = additiveStackBase.angleTo(additiveStackBone.node.quaternion);
 const mixerImpulseFallbackProbe = {
   missingClips: probe().getMixerImpulseFallbacks(0.8, 0.8, {}, 'idle'),
   authoredGestures: probe().getMixerImpulseFallbacks(0.8, 0.8, { yes: {}, no: {} }, 'yes'),
@@ -510,6 +517,8 @@ console.log(JSON.stringify({
   rejectedGeneratedSit,
   locomotionOnlyHasNoIdle,
   mixerSeatProbe,
+  additiveStackAngle,
+  additiveStackRestoreError,
   mixerImpulseFallbackProbe,
   mixerFallbackGestureProbe,
   mappedClipRoles,
@@ -559,6 +568,8 @@ console.log(JSON.stringify({
     assert data["generatedSitClipInfo"]["shinBend"] > 0.5
     assert data["mixerSeatProbe"]["thighBend"] > 0.5
     assert data["mixerSeatProbe"]["shinBend"] > 0.5
+    assert data["additiveStackAngle"] > 0.2
+    assert data["additiveStackRestoreError"] < 1e-6
     impulse_fallback = data["mixerImpulseFallbackProbe"]
     assert impulse_fallback["missingClips"]["nod"] != 0
     assert impulse_fallback["missingClips"]["shake"] != 0
