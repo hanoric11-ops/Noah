@@ -134,7 +134,7 @@ const rawSrc = fs.readFileSync(path.join(root, 'scene.js'), 'utf8')
   .replace(/import \* as THREE from .*?;/, 'const THREE = globalThis.__THREE__;')
   .replace(/import \{ GLTFLoader \} from .*?;/, 'const { GLTFLoader } = globalThis.__ADDONS__;')
   .replace(/import \{ VRMLoaderPlugin, VRMUtils \} from .*?;/, 'const { VRMLoaderPlugin, VRMUtils } = globalThis.__THREE_VRM__;')
-  + '\nglobalThis.__PROBE_R__ = () => ({ vrmRig, glbRig, currentVrm, activeRoot, state, poseCur, clipCtrl, faceRig, creatureRig, modelArchetype, buildFaceRig, stepFaceExpression, stepLiveness, getModelMotionProfile, buildClipController, buildProceduralSitClip, applyMixerGestureFallback, createWorldAlignedAxes, stepMixerSeatedLegs, undoMixerAdditives, setFaceRig: (next) => { faceRig = next; } });\n';
+  + '\nglobalThis.__PROBE_R__ = () => ({ vrmRig, glbRig, currentVrm, activeRoot, state, poseCur, clipCtrl, faceRig, creatureRig, modelArchetype, buildFaceRig, stepFaceExpression, stepLiveness, getModelMotionProfile, buildClipController, buildProceduralSitClip, applyMixerGestureFallback, getMixerImpulseFallbacks, createWorldAlignedAxes, stepMixerSeatedLegs, undoMixerAdditives, setFaceRig: (next) => { faceRig = next; } });\n';
 
 vm.runInThisContext(rawSrc, { filename: 'scene.js' });
 const api = globalThis.window.NoahAvatarAPI;
@@ -195,6 +195,12 @@ const runMixerFallbackProbe = (name, actions = {}, gesture = 1.0) => {
   probe().undoMixerAdditives(bones);
   const restoreError = Math.max(...Object.entries(bones).map(([role, rec]) => before[role].angleTo(rec.node.quaternion)));
   return { envelope, peakAngles, restoreError };
+};
+const mixerImpulseFallbackProbe = {
+  missingClips: probe().getMixerImpulseFallbacks(0.8, 0.8, {}, 'idle'),
+  authoredGestures: probe().getMixerImpulseFallbacks(0.8, 0.8, { yes: {}, no: {} }, 'yes'),
+  authoredShake: probe().getMixerImpulseFallbacks(0.8, 0.8, { yes: {}, no: {} }, 'no'),
+  availableButIdle: probe().getMixerImpulseFallbacks(0.8, 0.8, { yes: {}, no: {} }, 'idle'),
 };
 const mixerFallbackGestureProbe = {
   wave: runMixerFallbackProbe('wave'),
@@ -504,6 +510,7 @@ console.log(JSON.stringify({
   rejectedGeneratedSit,
   locomotionOnlyHasNoIdle,
   mixerSeatProbe,
+  mixerImpulseFallbackProbe,
   mixerFallbackGestureProbe,
   mappedClipRoles,
   modelSummary,
@@ -552,6 +559,15 @@ console.log(JSON.stringify({
     assert data["generatedSitClipInfo"]["shinBend"] > 0.5
     assert data["mixerSeatProbe"]["thighBend"] > 0.5
     assert data["mixerSeatProbe"]["shinBend"] > 0.5
+    impulse_fallback = data["mixerImpulseFallbackProbe"]
+    assert impulse_fallback["missingClips"]["nod"] != 0
+    assert impulse_fallback["missingClips"]["shake"] != 0
+    assert impulse_fallback["authoredGestures"]["nod"] == 0
+    assert impulse_fallback["authoredGestures"]["shake"] != 0
+    assert impulse_fallback["authoredShake"]["shake"] == 0
+    assert impulse_fallback["authoredShake"]["nod"] != 0
+    assert impulse_fallback["availableButIdle"]["nod"] != 0
+    assert impulse_fallback["availableButIdle"]["shake"] != 0
     fallback = data["mixerFallbackGestureProbe"]
     assert fallback["wave"]["envelope"]["waveLift"] > 0.9
     assert fallback["wave"]["peakAngles"]["armR"] > 0.5

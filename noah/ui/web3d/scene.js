@@ -2945,6 +2945,15 @@ function stepMixerSeatedLegs(bones, nowS, dt, proceduralSeat = false) {
   return { sitBlend, perchBlend, seatSway, proceduralSeat: Boolean(proceduralSeat) };
 }
 
+function getMixerImpulseFallbacks(nodImpulse, shakeImpulse, actions = {}, currentRole = '') {
+  const authoredNodActive = Boolean(actions.yes && currentRole === 'yes');
+  const authoredShakeActive = Boolean(actions.no && currentRole === 'no');
+  return {
+    nod: authoredNodActive ? 0.0 : Math.sin(nodImpulse * Math.PI * 2.0) * nodImpulse * 0.15,
+    shake: authoredShakeActive ? 0.0 : Math.sin(shakeImpulse * Math.PI * 4.0) * shakeImpulse * 0.30,
+  };
+}
+
 function applyMixerGestureFallback(bones, actInfo, actions = {}, motionProfile = { gesture: 1.0 }) {
   const name = String((actInfo && actInfo.name) || '');
   const env = THREE.MathUtils.clamp(Number(actInfo && actInfo.env) || 0.0, 0.0, 1.0);
@@ -3847,6 +3856,12 @@ function stepLiveness(nowS, dt) {
       const seatMotion = (glbRig && glbRig.isHumanoidRig)
         ? stepMixerSeatedLegs(glbRig.bones, nowS, dt, !clipCtrl.actions.sit)
         : { sitBlend: 0.0, perchBlend: 0.0, seatSway: 0.0, proceduralSeat: false };
+      const mixerImpulseFallback = getMixerImpulseFallbacks(
+        state.nodImpulse,
+        state.shakeImpulse,
+        clipCtrl.actions,
+        clipCtrl.currentRole,
+      );
       const sitSettle = sitTransitionBounce(nowS);
       const sitLead = sitTransitionLead(nowS);
       const bowEnvMix = (actInfo.name === 'bow' && !clipCtrl.actions.bow) ? actInfo.env : 0.0;
@@ -3857,7 +3872,7 @@ function stepLiveness(nowS, dt) {
         : 0.0;
       const shakeEnvMix = ((actInfo.name === 'shake' && !clipCtrl.actions.no)
         ? actInfo.env * Math.sin(actInfo.phase * Math.PI * 4.0) * 0.34
-        : 0.0) + Math.sin(state.shakeImpulse * Math.PI * 4.0) * state.shakeImpulse * 0.30;
+        : 0.0) + mixerImpulseFallback.shake;
       const presEnvMix = (actInfo.name === 'present' && !clipCtrl.actions.present) ? actInfo.env : 0.0;
       const thinkEnvMix = (actInfo.name === 'think' && !clipCtrl.actions.think) ? actInfo.env : 0.0;
       const mixerMotionProfile = getModelMotionProfile(modelArchetype);
@@ -3903,7 +3918,8 @@ function stepLiveness(nowS, dt) {
           if (glbRig.bones.armR) setMixerAdditiveDelta(glbRig.bones.armR, -presEnvMix * 0.48, -presEnvMix * 0.20, -presEnvMix * 0.32);
           if (glbRig.bones.foreR) setMixerAdditiveDelta(glbRig.bones.foreR, -presEnvMix * 0.42, 0, 0);
         }
-        const addPitch = swayX - bowEnvMix * 0.10 - thinkEnvMix * 0.06 + (state.sleeping ? 0.12 : 0.0)
+        const addPitch = swayX - nodAngle + mixerImpulseFallback.nod
+          - bowEnvMix * 0.10 - thinkEnvMix * 0.06 + (state.sleeping ? 0.12 : 0.0)
           + seatMotion.seatSway * 0.26 + sitSettle * 0.14 - sitLead * 0.12 + speechNod;
         const addYaw = swayY + lookEnvMix + shakeEnvMix
           + Math.sin(nowS * 0.36 + 0.3) * 0.007 * seatMotion.sitBlend;
