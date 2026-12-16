@@ -3813,16 +3813,19 @@ function stepLiveness(nowS, dt) {
         : 0.0) + Math.sin(state.shakeImpulse * Math.PI * 4.0) * state.shakeImpulse * 0.30;
       const presEnvMix = (actInfo.name === 'present' && !clipCtrl.actions.present) ? actInfo.env : 0.0;
       const thinkEnvMix = (actInfo.name === 'think' && !clipCtrl.actions.think) ? actInfo.env : 0.0;
+      const mixerMotionProfile = getModelMotionProfile(modelArchetype);
+      const idleBreath = Math.sin(breathCycle) * 0.012 * mixerMotionProfile.breath;
+      const idleSway = Math.sin(nowS * 0.63 + 0.4) * 0.008 * mixerMotionProfile.idle;
 
       if (glbRig && glbRig.bones) {
         if (bowEnvMix > 0.005 || presEnvMix > 0.005 || seatMotion.sitBlend > 0.005
-          || Math.abs(sitSettle) > 0.005 || sitLead > 0.005) {
+          || Math.abs(sitSettle) > 0.005 || sitLead > 0.005 || Math.abs(idleBreath) > 0.001) {
           if (glbRig.bones.spine) {
             setMixerAdditiveDelta(
               glbRig.bones.spine,
               bowEnvMix * 0.34 + presEnvMix * 0.08 - sitSettle * 0.18 + seatMotion.seatSway * 0.22 + sitLead * 0.40
-                - (seatMotion.proceduralSeat ? seatMotion.sitBlend * 0.035 : 0.0),
-              presEnvMix * 0.14,
+                - (seatMotion.proceduralSeat ? seatMotion.sitBlend * 0.035 : 0.0) + idleBreath * 0.38,
+              presEnvMix * 0.14 + idleSway * 0.18,
               -seatMotion.seatSway * 0.22,
             );
           }
@@ -3830,8 +3833,8 @@ function stepLiveness(nowS, dt) {
             setMixerAdditiveDelta(
               glbRig.bones.chest,
               bowEnvMix * 0.22 - sitSettle * 0.28 + seatMotion.seatSway * 0.16 + sitLead * 0.52
-                - (seatMotion.proceduralSeat ? seatMotion.sitBlend * 0.025 : 0.0),
-              presEnvMix * 0.08,
+                - (seatMotion.proceduralSeat ? seatMotion.sitBlend * 0.025 : 0.0) + idleBreath * 0.62,
+              presEnvMix * 0.08 + idleSway * 0.24,
               seatMotion.seatSway * 0.18,
             );
           }
