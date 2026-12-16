@@ -3846,7 +3846,6 @@ function stepLiveness(nowS, dt) {
         else if ((actInfo.name === 'celebrate' || actInfo.name === 'dance') && clipCtrl.actions.dance) desired = 'dance';
         else if (actInfo.name === 'sit' && clipCtrl.actions.sit) desired = 'sit';
         else if (actInfo.name === 'stretch' && clipCtrl.actions.stretch) desired = 'stretch';
-        else if (actInfo.name === 'stretch' && clipCtrl.actions.stretch) desired = 'stretch';
         else if (actInfo.name === 'thumbs' && clipCtrl.actions.thumbs) desired = 'thumbs';
         else if (actInfo.name === 'shake' && clipCtrl.actions.no) desired = 'no';
         else if (['bow', 'think', 'look_around', 'present', 'crouch'].includes(actInfo.name) && clipCtrl.actions[actInfo.name]) desired = actInfo.name;
