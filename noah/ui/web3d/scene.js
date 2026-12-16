@@ -1507,7 +1507,11 @@ function setMixerAdditiveDelta(boneRec, rx, ry, rz) {
     qAdd.multiply(_tmpQ1);
   }
   boneRec.node.quaternion.multiply(qAdd);
-  boneRec._prevAddQ = qAdd;
+  // Several independent fallback layers may target the same joint in one frame
+  // (for example, a seated sway plus a crouch gesture). Track their composed
+  // rotation so the next frame can remove the complete additive stack.
+  if (boneRec._prevAddQ) boneRec._prevAddQ.multiply(qAdd);
+  else boneRec._prevAddQ = qAdd.clone();
 }
 
 function undoMixerAdditives(bonesMap) {
@@ -2307,6 +2311,61 @@ function buildClipController(animations, animMixer) {
   return ctrl;
 }
 
+function buildProceduralSitClip(root, rig) {
+  if (!root || !rig || !rig.isHumanoidRig || !rig.bones) return null;
+  const bones = rig.bones;
+  const required = ['hips', 'thighL', 'thighR', 'shinL', 'shinR'];
+  if (!required.every((role) => bones[role] && bones[role].node && bones[role].node.name)) return null;
+  const times = [0.0, 0.22, 0.55, 0.92, 1.40];
+  const blend = [0.0, 0.18, 0.76, 1.0, 1.0];
+  const angles = {
+    hips: [-0.055, 0, 0],
+    thighL: [-1.02, 0.045, 0.018],
+    thighR: [-1.02, -0.045, -0.018],
+    shinL: [1.20, 0, 0],
+    shinR: [1.20, 0, 0],
+    footL: [0.10, 0, 0],
+    footR: [0.10, 0, 0],
+    spine: [-0.035, 0, 0],
+    chest: [-0.025, 0, 0],
+    armL: [-0.20, 0, 0],
+    armR: [-0.20, 0, 0],
+    foreL: [-0.60, 0, 0],
+    foreR: [-0.60, 0, 0],
+  };
+  const tracks = [];
+  const usedNames = new Set();
+  for (const [role, target] of Object.entries(angles)) {
+    const rec = bones[role];
+    if (!rec || !rec.node || usedNames.has(rec.node.name)) continue;
+    usedNames.add(rec.node.name);
+    const values = [];
+    for (const amount of blend) {
+      const q = rec.baseQuat ? rec.baseQuat.clone() : rec.node.quaternion.clone();
+      const axes = [rec.axisX, rec.axisY, rec.axisZ];
+      const order = [1, 0, 2];
+      for (const axisIndex of order) {
+        const radians = target[axisIndex] * amount;
+        if (!axes[axisIndex] || Math.abs(radians) < 1e-5) continue;
+        q.multiply(new THREE.Quaternion().setFromAxisAngle(axes[axisIndex], radians));
+      }
+      values.push(q.x, q.y, q.z, q.w);
+    }
+    tracks.push(new THREE.QuaternionKeyframeTrack(`${rec.node.name}.quaternion`, times, values));
+    if (role === 'hips') {
+      const box = new THREE.Box3().setFromObject(root);
+      const height = Math.max(0.5, box.max.y - box.min.y);
+      const drop = Math.max(0.04, Math.min(0.12, height * 0.07));
+      const base = rec.basePos || rec.node.position;
+      const positions = [];
+      for (const amount of blend) positions.push(base.x, base.y - drop * amount, base.z);
+      tracks.push(new THREE.VectorKeyframeTrack(`${rec.node.name}.position`, times, positions));
+    }
+  }
+  if (tracks.length < 6) return null;
+  return new THREE.AnimationClip('Noah_Auto_Sit', 1.40, tracks);
+}
+
 function armsLookStuckInTPose(rig, root) {
   if (!rig || !rig.bones || !root) return false;
   root.updateMatrixWorld(true);
@@ -2483,6 +2542,16 @@ async function loadExternalModel(url, kindHint = 'auto') {
             mixer = null;
             clipCtrl = null;
             glbRig = bindGlbSkeleton(activeRoot, true);
+          }
+          if (mixer && clipCtrl && glbRig.isHumanoidRig && !clipCtrl.actions.sit) {
+            const generatedSitClip = buildProceduralSitClip(activeRoot, glbRig);
+            if (generatedSitClip) {
+              const sitAction = mixer.clipAction(generatedSitClip);
+              sitAction.setLoop(THREE.LoopOnce, 1);
+              sitAction.clampWhenFinished = true;
+              clipCtrl.actions.sit = sitAction;
+              glbRig.autoSitClip = true;
+            }
           }
           if (!glbRig.hasBones && modelArchetype.shouldAutoRigHumanoid) {
             const riggedOk = autoRigStaticHumanoid(activeRoot);
@@ -2878,6 +2947,59 @@ function stepMixerSeatedLegs(bones, nowS, dt, proceduralSeat = false) {
   if (bones.footR) setMixerAdditiveDelta(bones.footR, leg.footR * legActivity, 0, 0);
   if (bones.toeR) setMixerAdditiveDelta(bones.toeR, leg.footR * 0.28 * legActivity, 0, 0);
   return { sitBlend, perchBlend, seatSway, proceduralSeat: Boolean(proceduralSeat) };
+}
+
+function getMixerImpulseFallbacks(nodImpulse, shakeImpulse, actions = {}, currentRole = '') {
+  const authoredNodActive = Boolean(actions.yes && currentRole === 'yes');
+  const authoredShakeActive = Boolean(actions.no && currentRole === 'no');
+  return {
+    nod: authoredNodActive ? 0.0 : Math.sin(nodImpulse * Math.PI * 2.0) * nodImpulse * 0.15,
+    shake: authoredShakeActive ? 0.0 : Math.sin(shakeImpulse * Math.PI * 4.0) * shakeImpulse * 0.30,
+  };
+}
+
+function applyMixerGestureFallback(bones, actInfo, actions = {}, motionProfile = { gesture: 1.0 }) {
+  const name = String((actInfo && actInfo.name) || '');
+  const env = THREE.MathUtils.clamp(Number(actInfo && actInfo.env) || 0.0, 0.0, 1.0);
+  const phase = THREE.MathUtils.clamp(Number(actInfo && actInfo.phase) || 0.0, 0.0, 1.0);
+  const gesture = THREE.MathUtils.clamp(Number(motionProfile && motionProfile.gesture) || 1.0, 0.65, 1.25);
+  const waveEnv = name === 'wave' && !actions.wave ? env : 0.0;
+  const waveLift = waveEnv * Math.min(smoothstep(0.0, 0.22, phase), 1.0 - smoothstep(0.76, 1.0, phase));
+  const waveSwing = smoothstep(0.18, 0.30, phase) * (1.0 - smoothstep(0.72, 0.84, phase));
+  const waveWrist = Math.sin((phase - 0.22) * Math.PI * 5.2 - 0.55) * waveSwing;
+  const stretchEnv = name === 'stretch' && !actions.stretch ? env : 0.0;
+  const stretchLift = stretchEnv * Math.min(smoothstep(0.0, 0.22, phase), 1.0 - smoothstep(0.82, 1.0, phase));
+  const thumbsEnv = name === 'thumbs' && !actions.thumbs ? env : 0.0;
+  const thumbsLift = thumbsEnv * Math.min(smoothstep(0.0, 0.18, phase), 1.0 - smoothstep(0.82, 1.0, phase));
+  const crouchEnv = name === 'crouch' && !actions.crouch ? env : 0.0;
+  const crouchLift = crouchEnv * Math.min(smoothstep(0.0, 0.20, phase), 1.0 - smoothstep(0.80, 1.0, phase));
+
+  if (bones && waveLift > 0.005) {
+    if (bones.armR) setMixerAdditiveDelta(bones.armR, -0.58 * waveLift * gesture, 0.14 * waveLift, -0.98 * waveLift * gesture);
+    if (bones.foreR) setMixerAdditiveDelta(bones.foreR, -(1.28 + 0.24 * waveWrist) * waveLift * gesture, 0, 0);
+    if (bones.handR) setMixerAdditiveDelta(bones.handR, 0, waveWrist * 0.36 * waveLift, 0);
+    if (bones.armL) setMixerAdditiveDelta(bones.armL, 0.025 * waveLift, 0, -0.03 * waveLift);
+  }
+  if (bones && stretchLift > 0.005) {
+    if (bones.armL) setMixerAdditiveDelta(bones.armL, -0.45 * stretchLift * gesture, 0, -1.05 * stretchLift * gesture);
+    if (bones.armR) setMixerAdditiveDelta(bones.armR, -0.45 * stretchLift * gesture, 0, 1.05 * stretchLift * gesture);
+    if (bones.foreL) setMixerAdditiveDelta(bones.foreL, -0.34 * stretchLift * gesture, 0, 0);
+    if (bones.foreR) setMixerAdditiveDelta(bones.foreR, -0.34 * stretchLift * gesture, 0, 0);
+  }
+  if (bones && thumbsLift > 0.005) {
+    if (bones.armR) setMixerAdditiveDelta(bones.armR, -0.34 * thumbsLift * gesture, 0.08 * thumbsLift, -0.62 * thumbsLift * gesture);
+    if (bones.foreR) setMixerAdditiveDelta(bones.foreR, -0.96 * thumbsLift * gesture, 0, 0);
+    if (bones.handR) setMixerAdditiveDelta(bones.handR, 0.12 * thumbsLift, 0, 0);
+  }
+  if (bones && crouchLift > 0.005) {
+    if (bones.hips) setMixerAdditiveDelta(bones.hips, 0.18 * crouchLift, 0, 0);
+    if (bones.thighL) setMixerAdditiveDelta(bones.thighL, -0.42 * crouchLift * gesture, 0, 0.025 * crouchLift);
+    if (bones.thighR) setMixerAdditiveDelta(bones.thighR, -0.42 * crouchLift * gesture, 0, -0.025 * crouchLift);
+    if (bones.shinL) setMixerAdditiveDelta(bones.shinL, 0.66 * crouchLift * gesture, 0, 0);
+    if (bones.shinR) setMixerAdditiveDelta(bones.shinR, 0.66 * crouchLift * gesture, 0, 0);
+    if (bones.spine) setMixerAdditiveDelta(bones.spine, -0.10 * crouchLift, 0, 0);
+  }
+  return { waveLift, waveSwing, stretchLift, thumbsLift, crouchLift };
 }
 
 function stepHumanoidBones(bones, fingers, nowS, dt, snapPose, pointerActive, breathCycle, swayX, swayY, torsoTurnY, torsoTiltZ, actInfo = { name: '', env: 0, phase: 0 }) {
@@ -3724,7 +3846,8 @@ function stepLiveness(nowS, dt) {
         else if ((actInfo.name === 'celebrate' || actInfo.name === 'dance') && clipCtrl.actions.dance) desired = 'dance';
         else if (actInfo.name === 'sit' && clipCtrl.actions.sit) desired = 'sit';
         else if (actInfo.name === 'stretch' && clipCtrl.actions.stretch) desired = 'stretch';
-        else if (actInfo.name === 'stretch' && clipCtrl.actions.thumbs) desired = 'thumbs';
+        else if (actInfo.name === 'stretch' && clipCtrl.actions.stretch) desired = 'stretch';
+        else if (actInfo.name === 'thumbs' && clipCtrl.actions.thumbs) desired = 'thumbs';
         else if (actInfo.name === 'shake' && clipCtrl.actions.no) desired = 'no';
         else if (['bow', 'think', 'look_around', 'present', 'crouch'].includes(actInfo.name) && clipCtrl.actions[actInfo.name]) desired = actInfo.name;
       }
@@ -3737,27 +3860,50 @@ function stepLiveness(nowS, dt) {
       const seatMotion = (glbRig && glbRig.isHumanoidRig)
         ? stepMixerSeatedLegs(glbRig.bones, nowS, dt, !clipCtrl.actions.sit)
         : { sitBlend: 0.0, perchBlend: 0.0, seatSway: 0.0, proceduralSeat: false };
+      const mixerImpulseFallback = getMixerImpulseFallbacks(
+        state.nodImpulse,
+        state.shakeImpulse,
+        clipCtrl.actions,
+        clipCtrl.currentRole,
+      );
       const sitSettle = sitTransitionBounce(nowS);
       const sitLead = sitTransitionLead(nowS);
       const bowEnvMix = (actInfo.name === 'bow' && !clipCtrl.actions.bow) ? actInfo.env : 0.0;
+      const waveEnvMix = (actInfo.name === 'wave' && !clipCtrl.actions.wave) ? actInfo.env : 0.0;
+      const stretchEnvMix = (actInfo.name === 'stretch' && !clipCtrl.actions.stretch) ? actInfo.env : 0.0;
       const lookEnvMix = (actInfo.name === 'look_around' && !clipCtrl.actions.look_around)
         ? actInfo.env * Math.sin(actInfo.phase * Math.PI * 2.0) * 0.44
         : 0.0;
       const shakeEnvMix = ((actInfo.name === 'shake' && !clipCtrl.actions.no)
         ? actInfo.env * Math.sin(actInfo.phase * Math.PI * 4.0) * 0.34
-        : 0.0) + Math.sin(state.shakeImpulse * Math.PI * 4.0) * state.shakeImpulse * 0.30;
+        : 0.0) + mixerImpulseFallback.shake;
       const presEnvMix = (actInfo.name === 'present' && !clipCtrl.actions.present) ? actInfo.env : 0.0;
       const thinkEnvMix = (actInfo.name === 'think' && !clipCtrl.actions.think) ? actInfo.env : 0.0;
+      const mixerMotionProfile = getModelMotionProfile(modelArchetype);
+      const gestureFallback = applyMixerGestureFallback(glbRig && glbRig.bones, actInfo, clipCtrl.actions, mixerMotionProfile);
+      const waveLift = gestureFallback.waveLift;
+      const stretchLift = gestureFallback.stretchLift;
+      const thumbsLift = gestureFallback.thumbsLift;
+      const crouchLift = gestureFallback.crouchLift;
+      const idleBreath = Math.sin(breathCycle) * 0.012 * mixerMotionProfile.breath;
+      const idleSway = Math.sin(nowS * 0.63 + 0.4) * 0.008 * mixerMotionProfile.idle;
+      const speechNod = state.speaking
+        ? (Math.sin(nowS * 5.1) + 0.28 * Math.sin(nowS * 8.7 + 0.8))
+          * 0.018 * Math.max(0.22, state.speakLevel) * mixerMotionProfile.gesture
+        : 0.0;
 
       if (glbRig && glbRig.bones) {
-        if (bowEnvMix > 0.005 || presEnvMix > 0.005 || seatMotion.sitBlend > 0.005
-          || Math.abs(sitSettle) > 0.005 || sitLead > 0.005) {
+
+        if (bowEnvMix > 0.005 || waveEnvMix > 0.005 || stretchLift > 0.005 || thumbsLift > 0.005 || crouchLift > 0.005
+          || presEnvMix > 0.005 || seatMotion.sitBlend > 0.005
+          || Math.abs(sitSettle) > 0.005 || sitLead > 0.005 || Math.abs(idleBreath) > 0.001
+          || Math.abs(speechNod) > 0.001) {
           if (glbRig.bones.spine) {
             setMixerAdditiveDelta(
               glbRig.bones.spine,
               bowEnvMix * 0.34 + presEnvMix * 0.08 - sitSettle * 0.18 + seatMotion.seatSway * 0.22 + sitLead * 0.40
-                - (seatMotion.proceduralSeat ? seatMotion.sitBlend * 0.035 : 0.0),
-              presEnvMix * 0.14,
+                - (seatMotion.proceduralSeat ? seatMotion.sitBlend * 0.035 : 0.0) + idleBreath * 0.38,
+              presEnvMix * 0.14 + idleSway * 0.18,
               -seatMotion.seatSway * 0.22,
             );
           }
@@ -3765,8 +3911,9 @@ function stepLiveness(nowS, dt) {
             setMixerAdditiveDelta(
               glbRig.bones.chest,
               bowEnvMix * 0.22 - sitSettle * 0.28 + seatMotion.seatSway * 0.16 + sitLead * 0.52
-                - (seatMotion.proceduralSeat ? seatMotion.sitBlend * 0.025 : 0.0),
-              presEnvMix * 0.08,
+                - (seatMotion.proceduralSeat ? seatMotion.sitBlend * 0.025 : 0.0) + idleBreath * 0.62 + speechNod * 0.36
+                + stretchLift * 0.08 - crouchLift * 0.04,
+              presEnvMix * 0.08 + idleSway * 0.24,
               seatMotion.seatSway * 0.18,
             );
           }
@@ -3775,8 +3922,9 @@ function stepLiveness(nowS, dt) {
           if (glbRig.bones.armR) setMixerAdditiveDelta(glbRig.bones.armR, -presEnvMix * 0.48, -presEnvMix * 0.20, -presEnvMix * 0.32);
           if (glbRig.bones.foreR) setMixerAdditiveDelta(glbRig.bones.foreR, -presEnvMix * 0.42, 0, 0);
         }
-        const addPitch = swayX - bowEnvMix * 0.10 - thinkEnvMix * 0.06 + (state.sleeping ? 0.12 : 0.0)
-          + seatMotion.seatSway * 0.26 + sitSettle * 0.14 - sitLead * 0.12;
+        const addPitch = swayX - nodAngle + mixerImpulseFallback.nod
+          - bowEnvMix * 0.10 - thinkEnvMix * 0.06 + (state.sleeping ? 0.12 : 0.0)
+          + seatMotion.seatSway * 0.26 + sitSettle * 0.14 - sitLead * 0.12 + speechNod;
         const addYaw = swayY + lookEnvMix + shakeEnvMix
           + Math.sin(nowS * 0.36 + 0.3) * 0.007 * seatMotion.sitBlend;
         const addRoll = thinkEnvMix * -0.14 + (state.emoWeights.curious || 0) * 0.14
@@ -4179,6 +4327,7 @@ window.NoahAvatarAPI = {
         || (vrmRig && vrmRig.hasBones),
       ),
       autoRigged: Boolean(glbRig && glbRig.autoRigged),
+      autoSitClip: Boolean(glbRig && glbRig.autoSitClip),
       moving: state.moveSpeed > 0.05,
       action: state.actionName,
       clips: clipCtrl ? Object.keys(clipCtrl.actions) : [],
