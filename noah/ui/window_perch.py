@@ -361,8 +361,16 @@ def select_perch_spot(
     seat_offset = int(round(avatar_h * 0.78))
     candidates: list[tuple[float, int, int, str]] = []
 
+    # Window managers can report duplicate/zero-area entries; retain one usable
+    # candidate per native handle and reject windows mostly outside the screen.
+    seen_handles: set[int] = set()
     for win in windows:
-        if win.width < max(280, avatar_w + 180):
+        if win.hwnd in seen_handles or win.width < max(280, avatar_w + 180) or win.height < 120:
+            continue
+        seen_handles.add(win.hwnd)
+        visible_w = max(0, min(win.right, screen.right) - max(win.left, screen.left))
+        visible_h = max(0, min(win.bottom, screen.bottom) - max(win.top, screen.top))
+        if visible_w < max(200, avatar_w + 96) or visible_h < 120:
             continue
         ty = int(win.top) - seat_offset
         if ty < screen.top + 4 or ty + avatar_h > screen.bottom - 10:
@@ -406,8 +414,11 @@ def select_perch_spot(
             if win.is_foreground:
                 score += 40.0
             score -= overlap * 0.02
-            score += min(25.0, win.width / 80.0)
-            score += min(15.0, dist / 90.0)
+            score += min(18.0, win.width / 100.0)
+            # Prefer a nearby spot; the previous inverse preference made remote
+            # windows win despite an otherwise better foreground candidate.
+            if cur_pos is not None:
+                score += max(-18.0, 12.0 - dist / 90.0)
             candidates.append((score, int(tx), int(ty), win.title))
 
     if not candidates:

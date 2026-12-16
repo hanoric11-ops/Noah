@@ -123,18 +123,51 @@ GLTFLoader.prototype.loadAsync = async function(url) {
   return await this.parseAsync(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), path.dirname(fp) + '/');
 };
 
+// Keep event-timed blinks and gaze reproducible while testing animation envelopes.
+let rngState = 0x13579bdf;
+Math.random = () => {
+  rngState = (1664525 * rngState + 1013904223) >>> 0;
+  return rngState / 0x100000000;
+};
+
 const rawSrc = fs.readFileSync(path.join(root, 'scene.js'), 'utf8')
   .replace(/import \* as THREE from .*?;/, 'const THREE = globalThis.__THREE__;')
   .replace(/import \{ GLTFLoader \} from .*?;/, 'const { GLTFLoader } = globalThis.__ADDONS__;')
   .replace(/import \{ VRMLoaderPlugin, VRMUtils \} from .*?;/, 'const { VRMLoaderPlugin, VRMUtils } = globalThis.__THREE_VRM__;')
-  + '\nglobalThis.__PROBE_R__ = () => ({ vrmRig, glbRig, currentVrm, activeRoot, state, clipCtrl, faceRig, creatureRig, modelArchetype, buildFaceRig, stepFaceExpression, stepLiveness, setFaceRig: (next) => { faceRig = next; } });\n';
+  + '\nglobalThis.__PROBE_R__ = () => ({ vrmRig, glbRig, currentVrm, activeRoot, state, clipCtrl, faceRig, creatureRig, modelArchetype, buildFaceRig, stepFaceExpression, stepLiveness, getModelMotionProfile, buildClipController, stepMixerSeatedLegs, undoMixerAdditives, setFaceRig: (next) => { faceRig = next; } });\n';
 
 vm.runInThisContext(rawSrc, { filename: 'scene.js' });
 const api = globalThis.window.NoahAvatarAPI;
 const probe = globalThis.__PROBE_R__;
+const fakeMixer = { clipAction: () => ({ setLoop() { return this; }, play() { return this; } }) };
+const mappedClipRoles = Object.keys(probe().buildClipController(
+  ['Rig|Idle', 'Rig|Wave', 'Rig|Bow', 'Rig|Think', 'Rig|Stretch', 'Rig|Look Around', 'Rig|Present', 'Rig|Crouch', 'Rig|Sitting', 'Rig|Sleep']
+    .map((name) => ({ name, duration: 0.8, tracks: [{ values: [0, 0, 0, 1, 0, 0], getValueSize: () => 3 }] })),
+  fakeMixer,
+).actions);
+const locomotionOnlyHasNoIdle = probe().buildClipController(
+  [{ name: 'Rig|Walk', duration: 0.8, tracks: [{ values: [0, 0, 0, 1, 0, 0], getValueSize: () => 3 }] }],
+  fakeMixer,
+) === null;
 
 let t = 0.0;
 const step = (dt, n) => { for (let i = 0; i < n; i++) { t += dt; mockMs = t * 1000; probe().stepLiveness(t, dt); } };
+const makeMixerBone = () => ({
+  node: { quaternion: new THREE.Quaternion() },
+  axisX: new THREE.Vector3(1, 0, 0), axisY: new THREE.Vector3(0, 1, 0), axisZ: new THREE.Vector3(0, 0, 1),
+});
+const seatProbeBones = { hips: makeMixerBone(), thighL: makeMixerBone(), shinL: makeMixerBone() };
+api.setSitting(true);
+for (let i = 0; i < 60; i++) {
+  probe().undoMixerAdditives(seatProbeBones);
+  probe().stepMixerSeatedLegs(seatProbeBones, i * 0.02, 0.02, true);
+}
+const mixerSeatProbe = {
+  thighBend: seatProbeBones.thighL.node.quaternion.angleTo(new THREE.Quaternion()),
+  shinBend: seatProbeBones.shinL.node.quaternion.angleTo(new THREE.Quaternion()),
+};
+api.setSitting(false);
+probe().undoMixerAdditives(seatProbeBones);
 
 // 1. Все 5 встроенных моделей + 2 OBJ
 const modelSummary = {};
@@ -157,10 +190,12 @@ for (const [st, url] of [
     mouthSource: s.mouthSource,
     fingerCount: s.fingerCount,
     clips: s.clips,
+    motionProfile: s.motionProfile,
     shortSitClamped: Boolean(p.clipCtrl && p.clipCtrl.actions.sit
       && p.clipCtrl.actions.sit.loop === THREE.LoopOnce && p.clipCtrl.actions.sit.clampWhenFinished),
     tailCount: p.creatureRig && p.creatureRig.tailChain ? p.creatureRig.tailChain.length : 0,
     wingCount: p.creatureRig ? (p.creatureRig.wingLChain.length + p.creatureRig.wingRChain.length) : 0,
+    tallProfile: p.getModelMotionProfile({ archetype: 'humanoid', subtype: 'human_rigged', features: { aspectYX: 3.0, aspectXZ: 0.32 } }),
   };
 }
 
@@ -412,6 +447,9 @@ for (const st of ['android', 'aria-3d', 'seed-san', 'cat-cc0', 'dragon-cc0']) {
 }
 
 console.log(JSON.stringify({
+  locomotionOnlyHasNoIdle,
+  mixerSeatProbe,
+  mappedClipRoles,
   modelSummary,
   aria: {
     hipsDrop: Number((hipsStand.y - hipsSit.y).toFixed(3)),
@@ -449,10 +487,18 @@ console.log(JSON.stringify({
     assert r.returncode == 0, f"Node probe failed:\n{r.stderr}\n{r.stdout}"
     data = json.loads(r.stdout.strip().splitlines()[-1])
 
+    assert {"idle", "wave", "bow", "think", "stretch", "look_around", "present", "crouch", "sit", "sleep"}.issubset(set(data["mappedClipRoles"]))
+    assert data["locomotionOnlyHasNoIdle"] is True
+    assert data["mixerSeatProbe"]["thighBend"] > 0.5
+    assert data["mixerSeatProbe"]["shinBend"] > 0.5
     ms = data["modelSummary"]
     assert ms["android"]["archetype"] == "humanoid" and ms["android"]["subtype"] == "robot_humanoid"
     assert ms["android"]["mouthSource"] == "expressive-fallback"
     assert ms["android"]["fingerCount"] >= 12
+    assert ms["android"]["motionProfile"]["mechanical"] is True
+    assert ms["android"]["motionProfile"]["breath"] < 0.5
+    assert ms["aria-3d"]["motionProfile"]["breath"] == 1.0
+    assert ms["dragon-cc0"]["motionProfile"]["gesture"] > ms["aria-3d"]["motionProfile"]["gesture"]
     assert set(["idle", "walk", "sit", "wave", "dance"]).issubset(set(ms["android"]["clips"]))
     assert ms["android"]["shortSitClamped"] is True
 

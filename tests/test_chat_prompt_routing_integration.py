@@ -104,6 +104,38 @@ def test_task_guidance_reaches_real_chat_system_prompt(
     assert expected_tools.issubset(selected_names)
 
 
+def test_compound_app_and_studio_request_reaches_prompt_with_both_guidances() -> None:
+    query = "Build a bakery website with a custom logo"
+    prompt = _build_prompt(_Core("en"), query)
+    system_text = _system_text(prompt)
+
+    assert "For app creation" in system_text
+    assert "For creative work" in system_text
+    selected = select_tools_for_query(get_tools_schema(), query)
+    selected_names = {
+        (tool.get("function") or {}).get("name")
+        for tool in selected or []
+    }
+    assert {"appgen_generate", "studio_generate_image"}.issubset(selected_names)
+    assert "code_agent" not in selected_names
+
+
+def test_compound_app_and_code_request_reaches_prompt_with_both_guidances() -> None:
+    query = "Build a website with a Python script for data import"
+    prompt = _build_prompt(_Core("en"), query)
+    system_text = _system_text(prompt)
+
+    assert "For app creation" in system_text
+    assert "For programming" in system_text
+    selected = select_tools_for_query(get_tools_schema(), query)
+    selected_names = {
+        (tool.get("function") or {}).get("name")
+        for tool in selected or []
+    }
+    assert {"appgen_generate", "code_agent"}.issubset(selected_names)
+    assert "studio_generate_image" not in selected_names
+
+
 def test_informational_product_question_gets_no_task_specific_guidance() -> None:
     prompt = _build_prompt(_Core("en"), "What is Studio?")
 
@@ -145,21 +177,61 @@ def test_unverified_scope_guidance_is_localized(language: str, restricted_text: 
     assert restricted_text in _system_text(prompt)
 
 
-def test_task_guidance_survives_context_compression() -> None:
+@pytest.mark.parametrize(
+    ("query", "language", "scope_tier", "expected"),
+    [
+        ("Create a mobile app for budgeting", "en", "owner", "after system approval"),
+        ("Generate an image of a cat", "en", "owner", "resource-heavy generation"),
+        ("Проверь этот Python-код", "ru", "owner", "обязательного подтверждения"),
+        ("Create a mobile app", "ru", "unverified", "ограниченные инструменты"),
+    ],
+)
+def test_task_guidance_survives_context_compression(
+    query: str,
+    language: str,
+    scope_tier: str,
+    expected: str,
+) -> None:
+    core = _Core(language)
+    core._config["brains"]["local"].update({"num_ctx": 1024, "num_predict": 1024})
+    core._context_compressor = ContextCompressor()
+    scope = (
+        SimpleNamespace(tier=scope_tier, can_read_long_term=False, profile="guest")
+        if scope_tier == "unverified"
+        else None
+    )
+    scoped_mgr = _ScopedMemory() if scope is not None else None
+
+    prompt = _build_prompt(
+        core,
+        query,
+        scope=scope,
+        scoped_mgr=scoped_mgr,
+        is_default_owner=scope is None,
+    )
+
+    guidance_blocks = [
+        str(message.get("content", ""))
+        for message in prompt.messages
+        if message.get("role") == "system" and expected in str(message.get("content", ""))
+    ]
+    assert guidance_blocks
+
+
+def test_compound_task_guidance_blocks_survive_context_compression() -> None:
     core = _Core("en")
     core._config["brains"]["local"].update({"num_ctx": 1024, "num_predict": 1024})
     core._context_compressor = ContextCompressor()
 
-    prompt = _build_prompt(core, "Create a mobile app for budgeting")
+    prompt = _build_prompt(core, "Build a bakery website with a custom logo")
 
     guidance_blocks = [
         str(message.get("content", ""))
         for message in prompt.messages
         if message.get("role") == "system"
-        and "For app creation" in str(message.get("content", ""))
     ]
-    assert guidance_blocks
-    assert any("after system approval" in block for block in guidance_blocks)
+    assert any("For app creation" in block for block in guidance_blocks)
+    assert any("For creative work" in block for block in guidance_blocks)
 
 
 class _RecordingRouter:
@@ -191,6 +263,14 @@ class _RecordingRouter:
         (
             "Generate an image of a cat", "en", "studio", "For creative work",
             {"studio_generate_image"}, {"appgen_generate", "code_agent"}, "owner", True,
+        ),
+        (
+            "Build a bakery website with a custom logo", "en", "appgen", "For app creation",
+            {"appgen_generate", "studio_generate_image"}, {"code_agent"}, "owner", True,
+        ),
+        (
+            "Build a website with a Python script for data import", "en", "appgen", "For app creation",
+            {"appgen_generate", "code_agent"}, {"studio_generate_image"}, "owner", True,
         ),
         (
             "Проверь этот Python-код", "ru", "code", "Для программирования",
@@ -300,6 +380,10 @@ def test_runtime_passes_prompt_profile_and_real_selected_tools(
     )
     if expected_guidance:
         assert expected_guidance in system
+        if "logo" in query.lower():
+            assert "For creative work" in system
+        if "python" in query.lower() and expected_profile == "appgen":
+            assert "For programming" in system
     else:
         assert all(
             instruction not in system
