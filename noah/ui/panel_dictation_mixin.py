@@ -1,6 +1,8 @@
 """Voice dictation and screen translation interactions."""
 from __future__ import annotations
 
+import logging
+
 from noah import APP_NAME
 from noah.ui.panel_helpers import _qicon
 from PySide6.QtWidgets import QApplication
@@ -9,6 +11,8 @@ from PySide6.QtCore import QTimer
 from noah import i18n as i18nmod
 import threading
 from noah import voice_engine as ve
+
+log = logging.getLogger("noah.ui.panel")
 
 
 class _PanelDictationMixin:

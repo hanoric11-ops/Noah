@@ -2845,7 +2845,7 @@ function sitTransitionBounce(nowS) {
 
 const _fingerQ = new THREE.Quaternion();
 
-function stepFingerArticulation(fingers, nowS, sp, poseMode, wHappy, actInfo) {
+function stepFingerArticulation(fingers, nowS, sp, poseMode, wHappy, actInfo, dt = 0.0, snapPose = false) {
   if (!fingers) return;
   const stepSide = (list, sideSign) => {
     if (!list || !list.length) return;
@@ -2860,6 +2860,10 @@ function stepFingerArticulation(fingers, nowS, sp, poseMode, wHappy, actInfo) {
     } else if (poseMode === 'think') {
       baseCurl = 0.58;
       thumbCurl = 0.28;
+    } else if (poseMode === 'thumbs') {
+      baseCurl = 0.76;
+      thumbCurl = -0.12;
+      spreadGain = 0.45;
     } else if (poseMode === 'sit') {
       baseCurl = 0.36;
       thumbCurl = 0.20;
@@ -2882,8 +2886,16 @@ function stepFingerArticulation(fingers, nowS, sp, poseMode, wHappy, actInfo) {
         : (f.digit === 'index' ? 0.80 : (f.digit === 'middle' ? 0.96 : (f.digit === 'ring' ? 1.12 : 1.24)));
       const phMul = f.phalanx === 1 ? 0.95 : (f.phalanx === 2 ? 1.12 : 0.88);
       const rawAngle = (f.digit === 'thumb' ? thumbCurl : baseCurl * dMul * spreadGain + breathTap) * phMul;
-      const clamped = THREE.MathUtils.clamp(rawAngle, -0.08, 1.18);
-      _fingerQ.setFromAxisAngle(f.localBendAxis, clamped);
+      const targetAngle = THREE.MathUtils.clamp(rawAngle, -0.08, 1.18);
+      const side = sideSign > 0 ? 'L' : 'R';
+      const angle = smoothPoseVal(
+        `finger:${side}:${f.digit}:${f.phalanx}`,
+        targetAngle,
+        dt,
+        13.0,
+        snapPose,
+      );
+      _fingerQ.setFromAxisAngle(f.localBendAxis, angle);
       f.node.quaternion.copy(f.baseQuat).multiply(_fingerQ);
     }
   };
@@ -3267,6 +3279,14 @@ function stepHumanoidBones(bones, fingers, nowS, dt, snapPose, pointerActive, br
       foreRFlex = foreRFlex * (1 - liftEnv) + (1.28 + 0.24 * osc * swingGate) * liftEnv;
       handRWave = (0.14 + 0.36 * oscLag * swingGate) * liftEnv;
       fingerMode = 'open';
+    } else if (actInfo.name === 'thumbs') {
+      // Make a readable fist while extending the thumb, including on raw VRM rigs.
+      armRFwd = armRFwd * (1.0 - e) + 0.40 * e;
+      armROut = armROut * (1.0 - e) + 0.30 * e;
+      armRYaw = armRYaw * (1.0 - e) - 0.24 * e;
+      foreRFlex = foreRFlex * (1.0 - e) + 0.92 * e;
+      handRWave = handRWave * (1.0 - e) - 0.36 * e;
+      fingerMode = 'thumbs';
     } else if (actInfo.name === 'celebrate') {
       armLFwd = 0.42 * e; armRFwd = 0.42 * e; armLOut = 1.25 * e; armROut = 1.25 * e;
       foreLFlex = (0.62 + 0.24 * Math.sin(nowS * 8.5)) * e;
@@ -3341,7 +3361,7 @@ function stepHumanoidBones(bones, fingers, nowS, dt, snapPose, pointerActive, br
   if (bones.foreR) applyWorldPoseDelta(bones.foreR, -sRFore, -0.10, 0.05);
   if (bones.handR) applyWorldPoseDelta(bones.handR, -sRHand * 0.35, -sRHand * 0.55, -sRHand);
 
-  stepFingerArticulation(fingers, nowS, sp, fingerMode, wHappy, actInfo);
+  stepFingerArticulation(fingers, nowS, sp, fingerMode, wHappy, actInfo, dt, snapPose);
 
   const shakeWave = (actInfo.name === 'shake' ? actInfo.env * Math.sin(actInfo.phase * Math.PI * 4.0) * 0.34 : 0.0)
     + Math.sin(state.shakeImpulse * Math.PI * 4.0) * state.shakeImpulse * 0.30;

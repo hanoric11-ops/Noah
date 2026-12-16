@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import Qt, QPoint, QEvent, QSize
+from PySide6.QtCore import Qt, QPoint, QEvent, QRect, QSize
 from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor, QRadialGradient, QPen
 from PySide6.QtWidgets import QLayout, QSizePolicy, QComboBox
 from PySide6.QtCore import QObject

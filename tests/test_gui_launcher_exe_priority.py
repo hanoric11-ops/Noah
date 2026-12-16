@@ -36,7 +36,50 @@ def test_panel_helpers_imports_qsize_from_qtcore():
     assert "QSize" in imported_from_core
 
 
+def test_voice_startup_warmup_defers_native_onnx_session(monkeypatch):
+    import threading
+    import noah.voice_engine as voice_engine
+
+    calls = []
+
+    class ImmediateThread:
+        def __init__(self, target, **_kwargs):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    class FakeMouth:
+        ready = True
+        _tts = None
+        _voice = "maya"
+        _active_provider = "CPUExecutionProvider"
+        _failed = None
+        _warmed = False
+        _lock = threading.Lock()
+
+        def ensure(self):
+            calls.append("ensure")
+
+        def _load_g2p(self):
+            calls.append("g2p")
+
+        def _load_tts(self):
+            calls.append("onnx")
+
+        def _load_style(self):
+            calls.append("style")
+
+        ensure_async = voice_engine.BlueMouth.ensure_async
+
+    monkeypatch.setattr(voice_engine, "_WARM_STARTED", threading.Event())
+    monkeypatch.setattr(voice_engine.threading, "Thread", ImmediateThread)
+    FakeMouth().ensure_async(all_voices=False)
+    assert calls == ["ensure"]
+
+
 def test_home_dashboard_retains_cards_used_by_tile_registry():
+
     source = (ROOT / "noah" / "ui" / "panel_home_dashboard_mixin.py").read_text(encoding="utf-8")
     assert "vis_card = self._build_home_vision_card()" in source
     assert "know_card = self._build_home_knowledge_card()" in source

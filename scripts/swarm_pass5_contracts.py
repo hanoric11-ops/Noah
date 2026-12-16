@@ -87,9 +87,12 @@ def main() -> int:
         # 3. Контракт panel.py <-> core.py <-> hub.py и CRLF
         def _test_panel_core_contract():
             p_raw = (ROOT / "noah" / "ui" / "panel.py").read_bytes()
-            assert p_raw.count(b"\r\n") > 5000 and p_raw.replace(b"\r\n", b"").count(b"\n") == 0, "panel.py CRLF нарушен!"
-            p_src = p_raw.decode("utf-8")
-            c_src = (ROOT / "noah" / "core.py").read_text(encoding="utf-8")
+            assert p_raw.count(b"\r\n") > 500 and p_raw.replace(b"\r\n", b"").count(b"\n") == 0, "panel.py CRLF нарушен!"
+            p_src = "\n".join(
+                path.read_text(encoding="utf-8")
+                for path in sorted((ROOT / "noah" / "ui").glob("panel*.py"))
+            )
+            c_src = (ROOT / "noah" / "core_bus.py").read_text(encoding="utf-8")
 
             m = re.search(r"_KNOWN_TYPES\s*=\s*frozenset\(\((.*?)\)\)", c_src, re.S)
             assert m is not None

@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 from noah import BASE_DIR, RESOURCE_DIR
+import logging
 import threading
 from noah import voice as voicemod
+
+log = logging.getLogger("noah.ui.panel")
 
 
 class _PanelAudioDevicesMixin:

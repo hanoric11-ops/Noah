@@ -134,7 +134,7 @@ const rawSrc = fs.readFileSync(path.join(root, 'scene.js'), 'utf8')
   .replace(/import \* as THREE from .*?;/, 'const THREE = globalThis.__THREE__;')
   .replace(/import \{ GLTFLoader \} from .*?;/, 'const { GLTFLoader } = globalThis.__ADDONS__;')
   .replace(/import \{ VRMLoaderPlugin, VRMUtils \} from .*?;/, 'const { VRMLoaderPlugin, VRMUtils } = globalThis.__THREE_VRM__;')
-  + '\nglobalThis.__PROBE_R__ = () => ({ vrmRig, glbRig, currentVrm, activeRoot, state, poseCur, clipCtrl, faceRig, creatureRig, modelArchetype, buildFaceRig, stepFaceExpression, stepLiveness, activeActionEnvelope, getModelMotionProfile, buildClipController, buildProceduralSitClip, applyMixerGestureFallback, getMixerImpulseFallbacks, createWorldAlignedAxes, setMixerAdditiveDelta, stepMixerSeatedLegs, undoMixerAdditives, setFaceRig: (next) => { faceRig = next; }, setMixerTestRig: ({ root, rig, testMixer, controller, archetype }) => { activeRoot = root; glbRig = rig; mixer = testMixer; clipCtrl = controller; modelArchetype = archetype; currentVrm = null; vrmRig = null; creatureRig = null; fallbackRig = null; roboArmRig = null; secondarySprings = []; faceRig = buildFaceRig(root, null, rig.bones, archetype); } });\n';
+  + '\nglobalThis.__PROBE_R__ = () => ({ vrmRig, glbRig, currentVrm, activeRoot, state, poseCur, clipCtrl, faceRig, creatureRig, modelArchetype, buildFaceRig, stepFaceExpression, stepLiveness, stepFingerArticulation, activeActionEnvelope, getModelMotionProfile, buildClipController, buildProceduralSitClip, applyMixerGestureFallback, getMixerImpulseFallbacks, createWorldAlignedAxes, setMixerAdditiveDelta, stepMixerSeatedLegs, undoMixerAdditives, setFaceRig: (next) => { faceRig = next; }, setMixerTestRig: ({ root, rig, testMixer, controller, archetype }) => { activeRoot = root; glbRig = rig; mixer = testMixer; clipCtrl = controller; modelArchetype = archetype; currentVrm = null; vrmRig = null; creatureRig = null; fallbackRig = null; roboArmRig = null; secondarySprings = []; faceRig = buildFaceRig(root, null, rig.bones, archetype); } });\n';
 
 vm.runInThisContext(rawSrc, { filename: 'scene.js' });
 const api = globalThis.window.NoahAvatarAPI;
@@ -565,6 +565,28 @@ const mixerFrameGestureProbe = {
   authoredThumbs: runMixerFrameGesture('thumbs', true, 'armR'),
   authoredCrouch: runMixerFrameGesture('crouch', true, 'shinL'),
 };
+const fingerNode = new THREE.Bone();
+const fingerProbe = [{
+  node: fingerNode,
+  baseQuat: fingerNode.quaternion.clone(),
+  localBendAxis: new THREE.Vector3(1, 0, 0),
+  digit: 'index', phalanx: 1,
+}];
+const fingerState = { L: fingerProbe, R: [] };
+const readFingerAngle = () => fingerNode.quaternion.angleTo(fingerProbe[0].baseQuat);
+probe().stepFingerArticulation(fingerState, t, 0, 'idle', 0, { name: '', env: 0, phase: 0 }, 0.016, true);
+const fingerIdleAngle = readFingerAngle();
+probe().stepFingerArticulation(fingerState, t + 0.016, 0, 'open', 0, { name: 'wave', env: 1, phase: 0.5 }, 0.016, false);
+const fingerWaveAngle = readFingerAngle();
+probe().stepFingerArticulation(fingerState, t + 0.032, 0, 'idle', 0, { name: '', env: 0, phase: 1 }, 0.016, false);
+const fingerReturnAngle = readFingerAngle();
+const fingerTransitionProbe = {
+  idle: fingerIdleAngle,
+  wave: fingerWaveAngle,
+  returned: fingerReturnAngle,
+  waveStep: Math.abs(fingerWaveAngle - fingerIdleAngle),
+  returnStep: Math.abs(fingerReturnAngle - fingerWaveAngle),
+};
 const runInterruptedMixerGesture = (interrupt) => {
   frameController.actions = {}; frameController.currentRole = 'idle'; frameController.oneshotUntil = 0;
   probe().state.actionName = ''; probe().state.actionUntil = 0; probe().state.sitting = false;
@@ -587,6 +609,7 @@ const interruptedGestureProbe = {
 
 console.log(JSON.stringify({
   mixerFrameGestureProbe,
+  fingerTransitionProbe,
   interruptedGestureProbe,
   generatedSitClipInfo,
   rejectedGeneratedSit,
@@ -639,6 +662,9 @@ console.log(JSON.stringify({
     for event, result in data["interruptedGestureProbe"].items():
         assert result["env"] == 0, (event, result)
         assert result["finite"] is True, (event, result)
+    finger_transition = data["fingerTransitionProbe"]
+    assert finger_transition["waveStep"] < 0.08
+    assert finger_transition["returnStep"] < 0.08
     frame_gestures = data["mixerFrameGestureProbe"]
     for gesture in ("wave", "stretch", "thumbs", "crouch"):
         assert frame_gestures[gesture]["peak"] > 0.2, (gesture, frame_gestures[gesture])
@@ -1017,6 +1043,20 @@ api.triggerShake();
 step(0.025, 3);
 const headYawShake = probe().vrmRig.bones.head.node.rotation.y;
 
+const vrmArmBase = probe().vrmRig.bones.armR.node.quaternion.clone();
+const vrmForeBase = probe().vrmRig.bones.foreR.node.quaternion.clone();
+const vrmThumbFinger = probe().vrmRig.fingers.R.find((f) => f.digit === 'thumb' && f.phalanx === 2);
+const vrmIndexFinger = probe().vrmRig.fingers.R.find((f) => f.digit === 'index' && f.phalanx === 2);
+api.triggerAction('thumbs', 0.8);
+step(0.04, 6);
+const thumbFlex = vrmThumbFinger ? vrmThumbFinger.baseQuat.angleTo(vrmThumbFinger.node.quaternion) : 0;
+const indexFlex = vrmIndexFinger ? vrmIndexFinger.baseQuat.angleTo(vrmIndexFinger.node.quaternion) : 0;
+const thumbsMotion = Math.max(
+  vrmArmBase.angleTo(probe().vrmRig.bones.armR.node.quaternion),
+  vrmForeBase.angleTo(probe().vrmRig.bones.foreR.node.quaternion),
+);
+step(0.04, 18);
+
 const rimBefore = probe().rimLight.intensity;
 api.setHovered(true);
 api.setState('acting');
@@ -1034,7 +1074,7 @@ const androidHeadShake = probe().glbRig.bones.head.node.rotation.y;
 
 console.log(JSON.stringify({
   seed: { ok: resSeed.ok, hasRoboArm: stSeed.hasRoboArm, springCount: stSeed.springCount, roboQ0, roboQWave, spring0, springMove },
-  aria: { ok: resAria.ok, springCount: stAria.springCount, windMoved, shinA, shinB, shinDiff: Math.abs(shinA - shinB), headYaw0, headYawShake, shakeDiff: Math.abs(headYawShake - headYaw0), rimBefore, rimAfter, rimColorHex },
+  aria: { ok: resAria.ok, springCount: stAria.springCount, windMoved, shinA, shinB, shinDiff: Math.abs(shinA - shinB), headYaw0, headYawShake, shakeDiff: Math.abs(headYawShake - headYaw0), thumbsMotion, thumbFlex, indexFlex, rimBefore, rimAfter, rimColorHex },
   android: { androidHead0, androidHeadShake, shakeDelta: Math.abs(androidHeadShake - androidHead0) }
 }));
 """;
@@ -1056,6 +1096,8 @@ console.log(JSON.stringify({
     assert aria["windMoved"] > 0.01
     assert aria["shinDiff"] > 0.05
     assert aria["shakeDiff"] > 0.08
+    assert aria["thumbsMotion"] > 0.15
+    assert aria["thumbFlex"] < aria["indexFlex"], aria
     assert aria["rimAfter"] > aria["rimBefore"]
     assert aria["rimColorHex"] != "38bdf8"
 

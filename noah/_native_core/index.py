@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import os
 from pathlib import Path
+from typing import Any
 
 from .registry import _IGNORED_DIRS, _NAT
 

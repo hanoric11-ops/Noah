@@ -398,7 +398,7 @@ class NotificationBubble(QWidget):
 class TitleBar(QFrame):
     """Шапка окна Spatial Shell: эмблема-сфера, центрированный глобальный поиск, Страж, окна."""
 
-    def __init__(self, panel: "Panel"):
+    def __init__(self, panel: QWidget):
         super().__init__(panel)
         self.setObjectName("titlebar")
         self.setFixedHeight(52)
