@@ -3816,10 +3816,15 @@ function stepLiveness(nowS, dt) {
       const mixerMotionProfile = getModelMotionProfile(modelArchetype);
       const idleBreath = Math.sin(breathCycle) * 0.012 * mixerMotionProfile.breath;
       const idleSway = Math.sin(nowS * 0.63 + 0.4) * 0.008 * mixerMotionProfile.idle;
+      const speechNod = state.speaking
+        ? (Math.sin(nowS * 5.1) + 0.28 * Math.sin(nowS * 8.7 + 0.8))
+          * 0.018 * Math.max(0.22, state.speakLevel) * mixerMotionProfile.gesture
+        : 0.0;
 
       if (glbRig && glbRig.bones) {
         if (bowEnvMix > 0.005 || presEnvMix > 0.005 || seatMotion.sitBlend > 0.005
-          || Math.abs(sitSettle) > 0.005 || sitLead > 0.005 || Math.abs(idleBreath) > 0.001) {
+          || Math.abs(sitSettle) > 0.005 || sitLead > 0.005 || Math.abs(idleBreath) > 0.001
+          || Math.abs(speechNod) > 0.001) {
           if (glbRig.bones.spine) {
             setMixerAdditiveDelta(
               glbRig.bones.spine,
@@ -3833,7 +3838,7 @@ function stepLiveness(nowS, dt) {
             setMixerAdditiveDelta(
               glbRig.bones.chest,
               bowEnvMix * 0.22 - sitSettle * 0.28 + seatMotion.seatSway * 0.16 + sitLead * 0.52
-                - (seatMotion.proceduralSeat ? seatMotion.sitBlend * 0.025 : 0.0) + idleBreath * 0.62,
+                - (seatMotion.proceduralSeat ? seatMotion.sitBlend * 0.025 : 0.0) + idleBreath * 0.62 + speechNod * 0.36,
               presEnvMix * 0.08 + idleSway * 0.24,
               seatMotion.seatSway * 0.18,
             );
@@ -3844,7 +3849,7 @@ function stepLiveness(nowS, dt) {
           if (glbRig.bones.foreR) setMixerAdditiveDelta(glbRig.bones.foreR, -presEnvMix * 0.42, 0, 0);
         }
         const addPitch = swayX - bowEnvMix * 0.10 - thinkEnvMix * 0.06 + (state.sleeping ? 0.12 : 0.0)
-          + seatMotion.seatSway * 0.26 + sitSettle * 0.14 - sitLead * 0.12;
+          + seatMotion.seatSway * 0.26 + sitSettle * 0.14 - sitLead * 0.12 + speechNod;
         const addYaw = swayY + lookEnvMix + shakeEnvMix
           + Math.sin(nowS * 0.36 + 0.3) * 0.007 * seatMotion.sitBlend;
         const addRoll = thinkEnvMix * -0.14 + (state.emoWeights.curious || 0) * 0.14
