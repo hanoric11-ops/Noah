@@ -2837,12 +2837,12 @@ function seatedLegMotion(nowS) {
 }
 
 function stepMixerSeatedLegs(bones, nowS, dt, proceduralSeat = false) {
-  if (!bones) return { sitBlend: 0.0, perchBlend: 0.0, seatSway: 0.0 };
+  if (!bones) return { sitBlend: 0.0, perchBlend: 0.0, seatSway: 0.0, proceduralSeat: false };
   const transitionDt = Math.min(Math.max(0.0, dt), 0.08);
   const sitBlend = smoothPoseVal('mixerSeatedBlend', state.sitting ? 1.0 : 0.0, transitionDt, state.sitting ? 4.6 : 6.0, false);
   const perchBlend = smoothPoseVal('mixerPerchBlend', (state.sitting && state.perched) ? 1.0 : 0.0, transitionDt, 4.0, false);
   const seatSway = Math.sin(nowS * 0.47 + 0.55) * 0.011 * sitBlend;
-  if (sitBlend <= 0.001) return { sitBlend, perchBlend, seatSway };
+  if (sitBlend <= 0.001) return { sitBlend, perchBlend, seatSway, proceduralSeat: Boolean(proceduralSeat) };
 
   const leg = seatedLegMotion(nowS);
   // Models with an animation mixer but no sitting clip still need a real seated
@@ -2877,7 +2877,7 @@ function stepMixerSeatedLegs(bones, nowS, dt, proceduralSeat = false) {
   if (bones.shinR) setMixerAdditiveDelta(bones.shinR, leg.swingR * legActivity, 0, 0);
   if (bones.footR) setMixerAdditiveDelta(bones.footR, leg.footR * legActivity, 0, 0);
   if (bones.toeR) setMixerAdditiveDelta(bones.toeR, leg.footR * 0.28 * legActivity, 0, 0);
-  return { sitBlend, perchBlend, seatSway };
+  return { sitBlend, perchBlend, seatSway, proceduralSeat: Boolean(proceduralSeat) };
 }
 
 function stepHumanoidBones(bones, fingers, nowS, dt, snapPose, pointerActive, breathCycle, swayX, swayY, torsoTurnY, torsoTiltZ, actInfo = { name: '', env: 0, phase: 0 }) {
@@ -3736,7 +3736,7 @@ function stepLiveness(nowS, dt) {
       mixer.update(dt);
       const seatMotion = (glbRig && glbRig.isHumanoidRig)
         ? stepMixerSeatedLegs(glbRig.bones, nowS, dt, !clipCtrl.actions.sit)
-        : { sitBlend: 0.0, perchBlend: 0.0, seatSway: 0.0 };
+        : { sitBlend: 0.0, perchBlend: 0.0, seatSway: 0.0, proceduralSeat: false };
       const sitSettle = sitTransitionBounce(nowS);
       const sitLead = sitTransitionLead(nowS);
       const bowEnvMix = (actInfo.name === 'bow' && !clipCtrl.actions.bow) ? actInfo.env : 0.0;
@@ -3755,7 +3755,8 @@ function stepLiveness(nowS, dt) {
           if (glbRig.bones.spine) {
             setMixerAdditiveDelta(
               glbRig.bones.spine,
-              bowEnvMix * 0.34 + presEnvMix * 0.08 - sitSettle * 0.18 + seatMotion.seatSway * 0.22 + sitLead * 0.40,
+              bowEnvMix * 0.34 + presEnvMix * 0.08 - sitSettle * 0.18 + seatMotion.seatSway * 0.22 + sitLead * 0.40
+                - (seatMotion.proceduralSeat ? seatMotion.sitBlend * 0.035 : 0.0),
               presEnvMix * 0.14,
               -seatMotion.seatSway * 0.22,
             );
@@ -3763,7 +3764,8 @@ function stepLiveness(nowS, dt) {
           if (glbRig.bones.chest) {
             setMixerAdditiveDelta(
               glbRig.bones.chest,
-              bowEnvMix * 0.22 - sitSettle * 0.28 + seatMotion.seatSway * 0.16 + sitLead * 0.52,
+              bowEnvMix * 0.22 - sitSettle * 0.28 + seatMotion.seatSway * 0.16 + sitLead * 0.52
+                - (seatMotion.proceduralSeat ? seatMotion.sitBlend * 0.025 : 0.0),
               presEnvMix * 0.08,
               seatMotion.seatSway * 0.18,
             );
