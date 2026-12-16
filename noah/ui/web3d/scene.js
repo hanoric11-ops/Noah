@@ -2307,6 +2307,61 @@ function buildClipController(animations, animMixer) {
   return ctrl;
 }
 
+function buildProceduralSitClip(root, rig) {
+  if (!root || !rig || !rig.isHumanoidRig || !rig.bones) return null;
+  const bones = rig.bones;
+  const required = ['hips', 'thighL', 'thighR', 'shinL', 'shinR'];
+  if (!required.every((role) => bones[role] && bones[role].node && bones[role].node.name)) return null;
+  const times = [0.0, 0.22, 0.55, 0.92, 1.40];
+  const blend = [0.0, 0.18, 0.76, 1.0, 1.0];
+  const angles = {
+    hips: [-0.055, 0, 0],
+    thighL: [-1.02, 0.045, 0.018],
+    thighR: [-1.02, -0.045, -0.018],
+    shinL: [1.20, 0, 0],
+    shinR: [1.20, 0, 0],
+    footL: [0.10, 0, 0],
+    footR: [0.10, 0, 0],
+    spine: [-0.035, 0, 0],
+    chest: [-0.025, 0, 0],
+    armL: [-0.20, 0, 0],
+    armR: [-0.20, 0, 0],
+    foreL: [-0.60, 0, 0],
+    foreR: [-0.60, 0, 0],
+  };
+  const tracks = [];
+  const usedNames = new Set();
+  for (const [role, target] of Object.entries(angles)) {
+    const rec = bones[role];
+    if (!rec || !rec.node || usedNames.has(rec.node.name)) continue;
+    usedNames.add(rec.node.name);
+    const values = [];
+    for (const amount of blend) {
+      const q = rec.baseQuat ? rec.baseQuat.clone() : rec.node.quaternion.clone();
+      const axes = [rec.axisX, rec.axisY, rec.axisZ];
+      const order = [1, 0, 2];
+      for (const axisIndex of order) {
+        const radians = target[axisIndex] * amount;
+        if (!axes[axisIndex] || Math.abs(radians) < 1e-5) continue;
+        q.multiply(new THREE.Quaternion().setFromAxisAngle(axes[axisIndex], radians));
+      }
+      values.push(q.x, q.y, q.z, q.w);
+    }
+    tracks.push(new THREE.QuaternionKeyframeTrack(`${rec.node.name}.quaternion`, times, values));
+    if (role === 'hips') {
+      const box = new THREE.Box3().setFromObject(root);
+      const height = Math.max(0.5, box.max.y - box.min.y);
+      const drop = Math.max(0.04, Math.min(0.12, height * 0.07));
+      const base = rec.basePos || rec.node.position;
+      const positions = [];
+      for (const amount of blend) positions.push(base.x, base.y - drop * amount, base.z);
+      tracks.push(new THREE.VectorKeyframeTrack(`${rec.node.name}.position`, times, positions));
+    }
+  }
+  if (tracks.length < 6) return null;
+  return new THREE.AnimationClip('Noah_Auto_Sit', 1.40, tracks);
+}
+
 function armsLookStuckInTPose(rig, root) {
   if (!rig || !rig.bones || !root) return false;
   root.updateMatrixWorld(true);
@@ -2483,6 +2538,16 @@ async function loadExternalModel(url, kindHint = 'auto') {
             mixer = null;
             clipCtrl = null;
             glbRig = bindGlbSkeleton(activeRoot, true);
+          }
+          if (mixer && clipCtrl && glbRig.isHumanoidRig && !clipCtrl.actions.sit) {
+            const generatedSitClip = buildProceduralSitClip(activeRoot, glbRig);
+            if (generatedSitClip) {
+              const sitAction = mixer.clipAction(generatedSitClip);
+              sitAction.setLoop(THREE.LoopOnce, 1);
+              sitAction.clampWhenFinished = true;
+              clipCtrl.actions.sit = sitAction;
+              glbRig.autoSitClip = true;
+            }
           }
           if (!glbRig.hasBones && modelArchetype.shouldAutoRigHumanoid) {
             const riggedOk = autoRigStaticHumanoid(activeRoot);
@@ -4179,6 +4244,7 @@ window.NoahAvatarAPI = {
         || (vrmRig && vrmRig.hasBones),
       ),
       autoRigged: Boolean(glbRig && glbRig.autoRigged),
+      autoSitClip: Boolean(glbRig && glbRig.autoSitClip),
       moving: state.moveSpeed > 0.05,
       action: state.actionName,
       clips: clipCtrl ? Object.keys(clipCtrl.actions) : [],

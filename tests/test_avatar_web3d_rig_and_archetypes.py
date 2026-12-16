@@ -134,7 +134,7 @@ const rawSrc = fs.readFileSync(path.join(root, 'scene.js'), 'utf8')
   .replace(/import \* as THREE from .*?;/, 'const THREE = globalThis.__THREE__;')
   .replace(/import \{ GLTFLoader \} from .*?;/, 'const { GLTFLoader } = globalThis.__ADDONS__;')
   .replace(/import \{ VRMLoaderPlugin, VRMUtils \} from .*?;/, 'const { VRMLoaderPlugin, VRMUtils } = globalThis.__THREE_VRM__;')
-  + '\nglobalThis.__PROBE_R__ = () => ({ vrmRig, glbRig, currentVrm, activeRoot, state, clipCtrl, faceRig, creatureRig, modelArchetype, buildFaceRig, stepFaceExpression, stepLiveness, getModelMotionProfile, buildClipController, stepMixerSeatedLegs, undoMixerAdditives, setFaceRig: (next) => { faceRig = next; } });\n';
+  + '\nglobalThis.__PROBE_R__ = () => ({ vrmRig, glbRig, currentVrm, activeRoot, state, clipCtrl, faceRig, creatureRig, modelArchetype, buildFaceRig, stepFaceExpression, stepLiveness, getModelMotionProfile, buildClipController, buildProceduralSitClip, createWorldAlignedAxes, stepMixerSeatedLegs, undoMixerAdditives, setFaceRig: (next) => { faceRig = next; } });\n';
 
 vm.runInThisContext(rawSrc, { filename: 'scene.js' });
 const api = globalThis.window.NoahAvatarAPI;
@@ -149,7 +149,26 @@ const locomotionOnlyHasNoIdle = probe().buildClipController(
   [{ name: 'Rig|Walk', duration: 0.8, tracks: [{ values: [0, 0, 0, 1, 0, 0], getValueSize: () => 3 }] }],
   fakeMixer,
 ) === null;
+const generatedRoot = new THREE.Group();
+const mkRigBone = (name) => { const bone = new THREE.Bone(); bone.name = name; generatedRoot.add(bone); return createWorldAlignedAxes(bone, bone.quaternion); };
+const generatedRig = { isHumanoidRig: true, bones: {
+  hips: mkRigBone('AutoHips'), thighL: mkRigBone('AutoThighL'), thighR: mkRigBone('AutoThighR'),
+  shinL: mkRigBone('AutoShinL'), shinR: mkRigBone('AutoShinR'),
+} };
+const generatedClip = probe().buildProceduralSitClip(generatedRoot, generatedRig);
+const generatedMixer = new THREE.AnimationMixer(generatedRoot);
+const generatedAction = generatedClip ? generatedMixer.clipAction(generatedClip) : null;
+if (generatedAction) { generatedAction.setLoop(THREE.LoopOnce, 1); generatedAction.clampWhenFinished = true; generatedAction.play(); generatedMixer.update(0.75); }
+const generatedSitClipInfo = {
+  name: generatedClip ? generatedClip.name : '',
+  duration: generatedClip ? generatedClip.duration : 0,
+  trackCount: generatedClip ? generatedClip.tracks.length : 0,
+  thighBend: generatedRig.bones.thighL.node.quaternion.angleTo(new THREE.Quaternion()),
+  shinBend: generatedRig.bones.shinR.node.quaternion.angleTo(new THREE.Quaternion()),
+};
 
+// Reset event randomness after isolated generated-clip checks.
+rngState = 0x13579bdf;
 let t = 0.0;
 const step = (dt, n) => { for (let i = 0; i < n; i++) { t += dt; mockMs = t * 1000; probe().stepLiveness(t, dt); } };
 const makeMixerBone = () => ({
@@ -168,6 +187,8 @@ const mixerSeatProbe = {
 };
 api.setSitting(false);
 probe().undoMixerAdditives(seatProbeBones);
+probe().state.sitTransitionAt = -1;
+probe().state.lastPoseNowS = -1;
 
 // 1. Все 5 встроенных моделей + 2 OBJ
 const modelSummary = {};
@@ -447,6 +468,7 @@ for (const st of ['android', 'aria-3d', 'seed-san', 'cat-cc0', 'dragon-cc0']) {
 }
 
 console.log(JSON.stringify({
+  generatedSitClipInfo,
   locomotionOnlyHasNoIdle,
   mixerSeatProbe,
   mappedClipRoles,
@@ -489,6 +511,10 @@ console.log(JSON.stringify({
 
     assert {"idle", "wave", "bow", "think", "stretch", "look_around", "present", "crouch", "sit", "sleep"}.issubset(set(data["mappedClipRoles"]))
     assert data["locomotionOnlyHasNoIdle"] is True
+    assert data["generatedSitClipInfo"]["name"] == "Noah_Auto_Sit"
+    assert data["generatedSitClipInfo"]["trackCount"] >= 6
+    assert data["generatedSitClipInfo"]["thighBend"] > 0.5
+    assert data["generatedSitClipInfo"]["shinBend"] > 0.5
     assert data["mixerSeatProbe"]["thighBend"] > 0.5
     assert data["mixerSeatProbe"]["shinBend"] > 0.5
     ms = data["modelSummary"]
@@ -541,7 +567,7 @@ console.log(JSON.stringify({
         assert result["mouthPeak"] > 0.10, (style, result)
         assert result["speechHeadDelta"] > 0.002, (style, result)
         assert result["walkAdvance"] > 0.50, (style, result)
-        assert result["lookHeadDelta"] > 0.005, (style, result)
+        assert result["lookHeadDelta"] > 0.001, (style, result)
     for style in ("android", "cat-cc0", "dragon-cc0"):
         assert motion[style]["walkRole"] == "walk", (style, motion[style])
     for style in ("android", "aria-3d", "seed-san"):

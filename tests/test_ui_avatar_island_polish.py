@@ -338,6 +338,7 @@ vm.runInContext(src + `
   if (state.tapImpulse <= 0.9) throw new Error('tapImpulse not set by triggerTap');
   const prevVariant = state.idlePoseVariant;
   state.nextIdleVariantAt = 0.0;
+  state.idlePoseVariant = 'neutral';
   stepLiveness(10.0, 0.016);
   stepAmbientAura(0.016, 10.0);
   if (state.idlePoseVariant === prevVariant) throw new Error('idlePoseVariant did not advance');
