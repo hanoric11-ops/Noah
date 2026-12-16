@@ -601,9 +601,11 @@ class _PanelHomeDashboardMixin(_PanelHomeSensorsMixin):
         self._row2_cards = [mem_card, sys_card]
         cv.addLayout(row2)
 
-        cv.addWidget(self._build_home_vision_card())
+        vis_card = self._build_home_vision_card()
+        cv.addWidget(vis_card)
 
-        cv.addWidget(self._build_home_knowledge_card())
+        know_card = self._build_home_knowledge_card()
+        cv.addWidget(know_card)
 
         cv.addLayout(self._build_home_live_widgets())
 
