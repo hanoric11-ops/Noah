@@ -139,6 +139,7 @@ def verify_tunnel_client_auth(
     headers: dict[str, str],
     local_token: str,
     trusted_devices: list[str] | tuple[str, ...] | None = None,
+    method: str = "",
 ) -> tuple[bool, int, str]:
     """Сквозная проверка токена устройства и опционального trusted_devices на ПК."""
     if not local_token:
@@ -163,6 +164,28 @@ def verify_tunnel_client_auth(
                 break
 
     ok_master = bool(tok and hmac.compare_digest(tok, local_token))
+
+    # OpenAI-compatible Noah keys may pass through the public relay without
+    # exposing the master device token. The local RemoteServer validates the
+    # same key again; here we only allow the exact API routes/scopes needed.
+    api_key_context = None
+    auth = norm_hdrs.get("authorization", "").strip()
+    bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+    method = str(method or "").upper()
+    api_route = str(path or "") == "/v1/models" or str(path or "") == "/v1/chat/completions"
+    if not ok_master and bearer.startswith("noah_") and api_route:
+        try:
+            from noah.api_keys import authenticate as _authenticate_api_key
+            api_key_context = _authenticate_api_key(bearer)
+        except Exception:
+            api_key_context = None
+        required_scope = "models:read" if str(path or "") == "/v1/models" else "chat:complete"
+        expected_method = "GET" if str(path or "") == "/v1/models" else "POST"
+        if (api_key_context
+                and required_scope in (api_key_context.get("scopes") or [])
+                and method == expected_method):
+            ok_master = True
+
     expected_ptok = derive_app_preview_token(local_token)
     ok_app_preview = bool(
         not ok_master
@@ -173,6 +196,11 @@ def verify_tunnel_client_auth(
     )
     if not ok_master and not ok_app_preview:
         return False, 401, "Неверный или отсутствующий токен устройства (X-Noah-Token)"
+
+    # A valid scoped API key is itself the authorization for this narrow API;
+    # device allowlists apply to the device-token routes, not API clients.
+    if api_key_context and ok_master:
+        return True, 200, ""
 
     allowed_devs = [str(d).strip() for d in (trusted_devices or ()) if str(d).strip()]
     if allowed_devs:
@@ -347,6 +375,7 @@ class RelayTunnelClient:
             headers=headers,
             local_token=self.local_token,
             trusted_devices=self.trusted_devices,
+            method=method,
         )
         if not ok_auth:
             err_body = json.dumps({"ok": False, "error": err_msg}, ensure_ascii=False).encode("utf-8")

@@ -102,6 +102,32 @@ def test_remote_appframe_sandbox_and_scoped_ptok_isolation(tmp_path, monkeypatch
         )
         assert not ok_d and code_d == 401
 
+    # Scoped Noah API keys may traverse the relay on the exact OpenAI routes,
+    # while the local server still performs its own authentication afterwards.
+    from noah import api_keys
+    monkeypatch.setattr(api_keys, "_store_path", lambda: tmp_path / "private_api_keys.json")
+    relay_key = api_keys.create_key(
+        "relay client", scopes=["models:read", "chat:complete"], models=["noah-local"]
+    )["key"]
+    api_headers = {"Authorization": f"Bearer {relay_key}"}
+    ok_models, code_models, _ = verify_tunnel_client_auth(
+        path="/v1/models", method="GET", query="", headers=api_headers,
+        local_token=master_tok, trusted_devices=["only-phone"],
+    )
+    assert ok_models and code_models == 200
+    ok_chat, code_chat, _ = verify_tunnel_client_auth(
+        path="/v1/chat/completions", method="POST", query="", headers=api_headers,
+        local_token=master_tok, trusted_devices=["only-phone"],
+    )
+    assert ok_chat and code_chat == 200
+    for path, method in (("/api/status", "GET"), ("/v1/chat/completions", "GET"),
+                         ("/v1/models", "POST")):
+        ok_api, code_api, _ = verify_tunnel_client_auth(
+            path=path, method=method, query="", headers=api_headers,
+            local_token=master_tok,
+        )
+        assert not ok_api and code_api == 401
+
     # Live RemoteServer check with real app files
     apps_root = tmp_path / "apps"
     demo = apps_root / "demo"
