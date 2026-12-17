@@ -484,6 +484,16 @@ class _PanelSettingsSectionsMixin:
         btn_mob_open.clicked.connect(self._open_mobile_remote_clicked)
         self._reg_i18n(btn_mob_open, "settings.btn.mobile_open", "text")
         _isl_btns.addWidget(btn_mob_open)
+        btn_api_key = QPushButton("🔑 Создать API-ключ Noah для приложений")
+        btn_api_key.setObjectName("ghost")
+        btn_api_key.setCursor(Qt.PointingHandCursor)
+        btn_api_key.clicked.connect(self._create_noah_external_api_key)
+        _isl_btns.addWidget(btn_api_key)
+        btn_api_revoke = QPushButton("Отозвать ключ приложения…")
+        btn_api_revoke.setObjectName("ghost")
+        btn_api_revoke.setCursor(Qt.PointingHandCursor)
+        btn_api_revoke.clicked.connect(self._revoke_noah_external_api_key)
+        _isl_btns.addWidget(btn_api_revoke)
         self._reg_form_row(fit, "Быстрые действия:", _isl_btns, "settings.lbl.island_actions")
 
         self.lbl_mobile_lan = QLabel("")
@@ -531,3 +541,81 @@ class _PanelSettingsSectionsMixin:
         self._reg_i18n(self.cb_autostart, "settings.cb.autostart", "text")
         flu.addRow(self.cb_autostart)
         iv_isl.addWidget(gb_ui)
+
+    def _create_noah_external_api_key(self) -> None:
+        """Create a one-time displayed key for OpenAI-compatible client apps."""
+        from PySide6.QtWidgets import QInputDialog, QMessageBox
+        from noah import api_keys
+        name, ok = QInputDialog.getText(self, "API-ключ Noah", "Имя приложения или устройства:")
+        if not ok:
+            return
+        model_ids = ["noah-local"]
+        try:
+            from noah.brains import Router
+            _router = Router(self.cfg.get("brains") or {}, self.cfg.get("privacy") or {})
+            _info = _router.info()
+            model_ids = list(dict.fromkeys(
+                ["noah-local"] + [str(_info.get(k) or "").strip()
+                                   for k in ("local_model", "cloud_model")
+                                   if str(_info.get(k) or "").strip()]
+            ))
+        except Exception:
+            pass
+        chosen_model, ok = QInputDialog.getItem(
+            self, "Модель для ключа", "Разрешить этому ключу только модель:", model_ids, 0, False,
+        )
+        if not ok:
+            return
+        try:
+            result = api_keys.create_key(
+                name, scopes=["models:read", "chat:complete"], models=[chosen_model],
+            )
+        except (TypeError, ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Не удалось создать ключ", str(exc))
+            return
+        try:
+            from noah.remote import DEFAULT_PORT
+            port = int(((self.cfg.get("remote") or {}).get("port")) or DEFAULT_PORT)
+        except Exception:
+            port = 8800
+        msg = QMessageBox(self)
+        msg.setWindowTitle("API-ключ создан")
+        msg.setIcon(QMessageBox.Information)
+        msg.setText(
+            "Скопируйте ключ сейчас: позже полный секрет показать нельзя.\n\n"
+            f"API key: {result['key']}\n"
+            f"Base URL: http://127.0.0.1:{port}/v1\n"
+            f"Model: {chosen_model}\n\n"
+            "Доступ: только чат и список моделей. Для подключения приложение должно "
+            "работать на этом ПК, а мобильный/remote-пульт Noah — быть запущен. "
+            "Для другого устройства нужен защищённый HTTPS reverse proxy/relay; "
+            "не передавайте ключ по обычному HTTP в LAN/интернет."
+        )
+        msg.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+        copy_btn = msg.addButton("Скопировать ключ", QMessageBox.ActionRole)
+        msg.addButton(QMessageBox.Close)
+        msg.exec()
+        if msg.clickedButton() is copy_btn:
+            try:
+                from PySide6.QtWidgets import QApplication
+                QApplication.clipboard().setText(result["key"])
+            except Exception:
+                pass
+
+    def _revoke_noah_external_api_key(self) -> None:
+        """Revoke a generated external API key without revealing its secret."""
+        from PySide6.QtWidgets import QInputDialog, QMessageBox
+        from noah import api_keys
+        entries = [k for k in api_keys.list_keys() if not k.get("revoked")]
+        if not entries:
+            QMessageBox.information(self, "API-ключи Noah", "Нет активных ключей.")
+            return
+        labels = [f"{k.get('name')} — {k.get('prefix')}…" for k in entries]
+        label, ok = QInputDialog.getItem(self, "Отозвать API-ключ", "Ключ:", labels, 0, False)
+        if not ok:
+            return
+        idx = labels.index(label)
+        if QMessageBox.question(self, "Подтверждение", f"Отозвать ключ «{entries[idx].get('name')}»?") != QMessageBox.Yes:
+            return
+        api_keys.revoke_key(str(entries[idx].get("id") or ""))
+        QMessageBox.information(self, "API-ключ Noah", "Ключ отозван.")

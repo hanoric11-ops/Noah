@@ -438,3 +438,165 @@ def test_remote_openai_compat_and_pairdrop_share(tmp_path):
         srv.stop()
 
 
+
+
+def test_generated_api_key_works_for_openai_clients_and_is_scoped(tmp_path, monkeypatch):
+    import socket
+    from noah import api_keys
+    from noah.paths import set_data_dir_override
+
+    set_data_dir_override(str(tmp_path))
+    monkeypatch.setattr(api_keys, "_store_path", lambda: tmp_path / "private_api_keys.json")
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    srv, admin_token = _start_server(port)
+    srv.state.ask_chat = lambda text, rid: {"ok": True, "answer": f"echo:{text}", "brain": "noah-local"}
+    from noah.remote import _Handler
+    class _FakeConfiguredModel:
+        provider = "fake"
+        requires_api_key = False
+        def chat(self, messages, tools=None, on_delta=None, temperature=None):
+            answer = "direct:" + str(messages[-1]["content"])
+            if on_delta:
+                for part in ("direct:", str(messages[-1]["content"])):
+                    on_delta(part)
+            return (answer, [])
+    class _FakeCloudModel:
+        provider = "fake-cloud"
+        model = "upstream-model-id"
+        base_url = "https://api.example.test/v1"
+        requires_api_key = True
+        def _headers(self):
+            return {"Authorization": "Bearer upstream-secret"}
+    monkeypatch.setattr(_Handler, "_openai_provider_map", lambda self: (None, {
+        "fake-cloud": _FakeCloudModel(), "fake-model": _FakeConfiguredModel()
+    }))
+    try:
+        created = _post(f"http://127.0.0.1:{port}/api/keys", {
+            "action": "create", "name": "Test client", "scopes": ["models:read", "chat:complete"], "models": ["noah-local", "fake-model", "fake-cloud"]
+        }, admin_token)
+        assert created[0] == 201
+        token = created[1]["key"]["key"]
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/models", headers={"Authorization": f"Bearer {token}"})
+        with urllib.request.urlopen(req, timeout=5) as response:
+            models = json.loads(response.read().decode("utf-8"))
+        assert [m["id"] for m in models["data"]] == ["noah-local", "fake-cloud", "fake-model"]
+
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/chat/completions",
+            data=json.dumps({"model": "noah-local", "messages": [{"role": "user", "content": "hello"}]}).encode(),
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=5) as response:
+            answer = json.loads(response.read().decode())
+        assert answer["choices"][0]["message"]["content"] == "echo:hello"
+
+        direct_req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/chat/completions",
+            data=json.dumps({"model": "fake-model", "messages": [
+                {"role": "user", "content": "selected route"}
+            ]}).encode(),
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(direct_req, timeout=5) as response:
+            direct = json.loads(response.read().decode())
+        assert direct["choices"][0]["message"]["content"] == "direct:selected route"
+
+        direct_stream_req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/chat/completions",
+            data=json.dumps({"model": "fake-model", "stream": True, "messages": [
+                {"role": "user", "content": "stream route"}
+            ]}).encode(),
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(direct_stream_req, timeout=5) as response:
+            direct_lines = []
+            while True:
+                line = response.readline().decode()
+                direct_lines.append(line)
+                if line.strip() == "data: [DONE]":
+                    break
+            direct_sse = "".join(direct_lines)
+        assert '"content": "direct:"' in direct_sse
+        assert '"content": "stream route"' in direct_sse
+        assert "data: [DONE]" in direct_sse
+
+        import requests as requests_module
+        class _UpstreamStream:
+            status_code = 200
+            def iter_lines(self, decode_unicode=True):
+                for payload in (
+                    {"choices": [{"delta": {"content": "cloud-"}}]},
+                    {"choices": [{"delta": {"content": "token"}}]},
+                ):
+                    yield ("data: " + json.dumps(payload)).encode()
+                yield b"data: [DONE]"
+            def close(self):
+                pass
+        seen = {}
+        def _fake_post(url, **kwargs):
+            seen.update(url=url, **kwargs)
+            return _UpstreamStream()
+        monkeypatch.setattr(requests_module, "post", _fake_post)
+        from noah import supervisor
+        monkeypatch.setattr(supervisor, "guard_outbound_url", lambda *a, **kw: (True, "ok"))
+        cloud_req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/chat/completions",
+            data=json.dumps({"model": "fake-cloud", "stream": True, "messages": [
+                {"role": "user", "content": "upstream request"}
+            ]}).encode(),
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(cloud_req, timeout=5) as response:
+            cloud_lines = []
+            while True:
+                line = response.readline().decode()
+                cloud_lines.append(line)
+                if line.strip() == "data: [DONE]":
+                    break
+        cloud_sse = "".join(cloud_lines)
+        assert seen["url"] == "https://api.example.test/v1/chat/completions"
+        assert seen["json"]["model"] == "upstream-model-id"
+        assert '"content": "cloud-"' in cloud_sse and '"content": "token"' in cloud_sse
+
+        history_req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/chat/completions",
+            data=json.dumps({"model": "noah-local", "messages": [
+                {"role": "user", "content": "Earlier question"},
+                {"role": "assistant", "content": "Earlier answer"},
+                {"role": "user", "content": "Now continue"},
+            ]}).encode(),
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(history_req, timeout=5) as response:
+            history = json.loads(response.read().decode())
+        assert "Earlier question" in history["choices"][0]["message"]["content"]
+        assert "Now continue" in history["choices"][0]["message"]["content"]
+
+        stream_req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/chat/completions",
+            data=json.dumps({"model": "noah-local", "stream": True, "messages": [
+                {"role": "user", "content": "stream me"}
+            ]}).encode(),
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(stream_req, timeout=5) as response:
+            sse = response.read().decode()
+            assert response.headers.get("Content-Type", "").startswith("text/event-stream")
+        assert "data: [DONE]" in sse
+
+        bad_model = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/chat/completions",
+            data=json.dumps({"model": "not-allowed", "messages": [{"role": "user", "content": "hello"}]}).encode(),
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, method="POST")
+        try:
+            urllib.request.urlopen(bad_model, timeout=5)
+            assert False, "expected model scope rejection"
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 403
+
+        revoked = _post(f"http://127.0.0.1:{port}/api/keys", {"action": "revoke", "id": created[1]["key"]["id"]}, admin_token)
+        assert revoked[0] == 200
+        try:
+            urllib.request.urlopen(req, timeout=5)
+            assert False, "expected revoked key rejection"
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 401
+    finally:
+        srv.stop()
