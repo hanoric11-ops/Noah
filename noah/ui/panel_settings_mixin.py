@@ -44,6 +44,7 @@ from noah import backup as backupmod
 from noah import i18n as i18nmod
 
 from noah import journal
+from noah import config as cfgmod
 
 import os
 import time
@@ -384,6 +385,26 @@ class _PanelSettingsMixin:
         security = QPushButton("Настройки защиты")
         security.clicked.connect(lambda: self._settings_tabs.setCurrentIndex(3))
         row.addWidget(security)
+        try:
+            _privacy_cfg = (cfgmod.load() or {}).get("privacy") or {}
+            _restore = _privacy_cfg.get("pause_restore") if isinstance(_privacy_cfg, dict) else None
+            required = {"wake_enabled", "voice_input", "screen_enabled"}
+            self._privacy_pause_snapshot = (
+                {key: bool(_restore[key]) for key in required}
+                if isinstance(_restore, dict) and required.issubset(_restore) else None
+            )
+        except Exception:
+            self._privacy_pause_snapshot = None
+        self._privacy_pause_btn = QPushButton(
+            "Возобновить микрофон и экран" if self._privacy_pause_snapshot
+            else "Поставить микрофон и экран на паузу"
+        )
+        self._privacy_pause_btn.setToolTip(
+            "Отключает wake word, голосовой ввод по кнопке и наблюдение за экраном. "
+            "Повторное нажатие восстанавливает настройки, сохранённые перед паузой."
+        )
+        self._privacy_pause_btn.clicked.connect(self._toggle_privacy_pause)
+        row.addWidget(self._privacy_pause_btn)
         journal_btn = QPushButton("Открыть журнал действий")
         journal_btn.clicked.connect(lambda: self._switch_page(self.PAGE_LOG))
         row.addWidget(journal_btn)
@@ -392,6 +413,61 @@ class _PanelSettingsMixin:
         layout.addWidget(box)
         layout.addStretch(1)
         self._refresh_access_overview()
+
+    def _toggle_privacy_pause(self) -> None:
+        """Pause microphone and screen watching together; second click restores prior flags."""
+        try:
+            cfg = cfgmod.load() or {}
+            privacy_cfg = cfg.get("privacy")
+            if not isinstance(privacy_cfg, dict):
+                privacy_cfg = {}
+                cfg["privacy"] = privacy_cfg
+            if getattr(self, "_privacy_pause_snapshot", None) is None:
+                voice_cfg = cfg.get("voice") or {}
+                ui_cfg = cfg.get("ui") or {}
+                screen_cfg = cfg.get("screensense") or {}
+                self._privacy_pause_snapshot = {
+                    "wake_enabled": bool(voice_cfg.get("wake_enabled", True)),
+                    "voice_input": bool(ui_cfg.get("voice_input", False)),
+                    "screen_enabled": bool(screen_cfg.get("enabled", True)),
+                }
+                privacy_cfg["pause_restore"] = dict(self._privacy_pause_snapshot)
+                cfg.setdefault("voice", {})["wake_enabled"] = False
+                cfg.setdefault("ui", {})["voice_input"] = False
+                cfg.setdefault("screensense", {})["enabled"] = False
+                paused = True
+            else:
+                snapshot = self._privacy_pause_snapshot
+                privacy_cfg.pop("pause_restore", None)
+                cfg.setdefault("voice", {})["wake_enabled"] = snapshot["wake_enabled"]
+                cfg.setdefault("ui", {})["voice_input"] = snapshot["voice_input"]
+                cfg.setdefault("screensense", {})["enabled"] = snapshot["screen_enabled"]
+                self._privacy_pause_snapshot = None
+                paused = False
+            cfgmod.save(cfg)
+            if hasattr(self, "cb_voice_in"):
+                self.cb_voice_in.setChecked(bool(cfg.get("ui", {}).get("voice_input", False)))
+            if hasattr(self, "cb_ss_on"):
+                self.cb_ss_on.setChecked(bool(cfg.get("screensense", {}).get("enabled", True)))
+            self._set_ears_state(bool(cfg.get("voice", {}).get("wake_enabled", True)))
+            if hasattr(self, "bus"):
+                self.bus.send({"type": "voice.wake_toggle",
+                               "enabled": bool(cfg.get("voice", {}).get("wake_enabled", True))})
+                self.bus.send({"type": "config.updated"})
+            listener = getattr(self, "_listener", None)
+            if paused and listener is not None and getattr(listener, "listening", False):
+                listener.stop()
+                self._speak_state(False)
+            self._privacy_pause_btn.setText(
+                "Возобновить микрофон и экран" if paused
+                else "Поставить микрофон и экран на паузу"
+            )
+            journal.log("приватность", "микрофон и экран поставлены на паузу" if paused
+                        else "настройки микрофона и экрана восстановлены")
+            self._refresh_access_overview()
+        except Exception as exc:
+            journal.error("приватность", "не удалось переключить паузу микрофона и экрана", exc=exc)
+            QMessageBox.warning(self, "Приватность", f"Не удалось применить настройку: {type(exc).__name__}")
 
     def _refresh_access_overview(self) -> None:
         """Refresh the non-secret privacy/access summary from persisted settings."""

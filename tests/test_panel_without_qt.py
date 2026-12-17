@@ -317,6 +317,56 @@ def test_activity_view_filters_local_journal_lines():
         assert panel.log_view.value == "2026-01-01 [!] панель: ошибка запуска"
 
 
+def test_privacy_pause_stops_and_restores_capture_settings(monkeypatch):
+    """The overview pause disables mic/screen options and restores their saved values."""
+    import copy
+    from types import SimpleNamespace
+
+    with stub_qt_panel() as mod:
+        state = {
+            "voice": {"wake_enabled": True},
+            "ui": {"voice_input": True},
+            "screensense": {"enabled": True},
+            "privacy": {},
+        }
+        method_globals = mod.Panel._toggle_privacy_pause.__globals__
+        cfg_module = method_globals["cfgmod"]
+        journal_module = method_globals["journal"]
+        monkeypatch.setattr(cfg_module, "load", lambda: copy.deepcopy(state))
+        def _save(value):
+            state.clear()
+            state.update(copy.deepcopy(value))
+        monkeypatch.setattr(cfg_module, "save", _save)
+        monkeypatch.setattr(journal_module, "log", lambda *a, **k: None)
+        monkeypatch.setattr(journal_module, "error", lambda *a, **k: None)
+
+        calls = []
+        class _Bus:
+            def send(self, payload):
+                calls.append(payload)
+        class _Button:
+            def setText(self, text):
+                self.text = text
+        panel = SimpleNamespace(
+            _privacy_pause_snapshot=None,
+            _privacy_pause_btn=_Button(),
+            bus=_Bus(),
+            _set_ears_state=lambda enabled: calls.append({"wake_ui": enabled}),
+            _refresh_access_overview=lambda: None,
+            _listener=None,
+        )
+        mod.Panel._toggle_privacy_pause(panel)
+        assert state["voice"]["wake_enabled"] is False
+        assert state["ui"]["voice_input"] is False
+        assert state["screensense"]["enabled"] is False
+        assert panel._privacy_pause_btn.text == "Возобновить микрофон и экран"
+        mod.Panel._toggle_privacy_pause(panel)
+        assert state["voice"]["wake_enabled"] is True
+        assert state["ui"]["voice_input"] is True
+        assert state["screensense"]["enabled"] is True
+        assert "pause_restore" not in state["privacy"]
+
+
 def test_bus_dispatch_has_one_handler_for_each_message_type():
     """Диспетчер покрывает все типы сообщений ровно одним специализированным обработчиком."""
     from tests.panel_source import panel_implementation_source
