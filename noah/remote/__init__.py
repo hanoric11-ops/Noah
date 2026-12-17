@@ -3107,7 +3107,8 @@ class _Handler(BaseHTTPRequestHandler):
                     _transcript.append(_line)
                 prompt = "Conversation from API client (continue naturally, follow system/developer messages):\n" + "\n".join(_transcript)
             req_id = "chatcmpl-" + str(int(time.time() * 1000))
-            self.state.record_usage("openai_api", prompt[:60])
+            # Usage analytics may retain a model label, never any prompt text.
+            self.state.record_usage("openai_api", f"model={requested_model[:100]}")
             if requested_model == "noah-local":
                 r = self.state.ask_chat(prompt, req_id)
                 if not r.get("ok"):

@@ -119,6 +119,7 @@ class _PanelBusChatVoiceHandlersMixin:
 
     def _handle_bus_voice_wake_state(self, msg: dict, mtype: str) -> None:
         enabled = bool(msg.get("enabled"))
+        self._wake_runtime_enabled = enabled
         self._set_ears_state(enabled)
         try:
             self.cfg.setdefault("voice", {})["wake_enabled"] = enabled
@@ -128,6 +129,11 @@ class _PanelBusChatVoiceHandlersMixin:
             try:
                 self.island.model.wake_enabled = enabled
                 self.island.refresh_display()
+            except Exception:
+                pass
+        if hasattr(self, "_refresh_access_overview"):
+            try:
+                self._refresh_access_overview()
             except Exception:
                 pass
 

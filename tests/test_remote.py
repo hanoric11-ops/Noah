@@ -456,6 +456,8 @@ def test_generated_api_key_works_for_openai_clients_and_is_scoped(tmp_path, monk
     s.close()
     srv, admin_token = _start_server(port)
     srv.state.ask_chat = lambda text, rid: {"ok": True, "answer": f"echo:{text}", "brain": "noah-local"}
+    usage_events = []
+    srv.state.record_usage = lambda kind, detail="": usage_events.append((kind, detail)) or {"ok": True}
     from noah.remote import _Handler
     class _FakeConfiguredModel:
         provider = "fake"
@@ -599,6 +601,10 @@ def test_generated_api_key_works_for_openai_clients_and_is_scoped(tmp_path, monk
         _audit_text = " ".join(detail for _, _, detail in activity_events)
         for _private in (token, "hello", "selected route", "stream route", "upstream request", "Earlier question", "Now continue"):
             assert _private not in _audit_text
+        _usage_text = " ".join(detail for _, detail in usage_events)
+        for _private in ("hello", "selected route", "stream route", "upstream request", "Earlier question", "Now continue"):
+            assert _private not in _usage_text
+        assert all("model=" in detail for _, detail in usage_events)
 
         revoked = _post(f"http://127.0.0.1:{port}/api/keys", {"action": "revoke", "id": created[1]["key"]["id"]}, admin_token)
         assert revoked[0] == 200

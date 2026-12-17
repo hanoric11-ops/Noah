@@ -477,6 +477,9 @@ class _PanelSettingsMixin:
             ui_cfg = cfg.get("ui") or {}
             screen_cfg = cfg.get("screensense") or {}
             wake = bool(voice_cfg.get("wake_enabled", True))
+            wake_runtime = getattr(self, "_wake_runtime_enabled", None)
+            listener = getattr(self, "_listener", None)
+            manual_mic = bool(getattr(listener, "listening", False)) if listener is not None else False
             voice_input = bool(ui_cfg.get("voice_input", False))
             screen_watch = bool(screen_cfg.get("enabled", True))
             try:
@@ -489,8 +492,10 @@ class _PanelSettingsMixin:
             keys_text = ("не удалось прочитать" if active_keys is None else
                          f"{len(active_keys)} активных" if active_keys else "нет активных")
             lines = [
-                f"Микрофон / wake word: {'включено' if wake else 'выключено'} (режим ожидания имени).",
-                f"Голосовой ввод по кнопке: {'включён' if voice_input else 'выключен'}.",
+                f"Wake word: {'разрешён' if wake else 'выключен'}; состояние ядра: "
+                f"{'слушает' if wake_runtime else 'не слушает' if wake_runtime is False else 'ещё не получено'}.",
+                f"Голосовой ввод по кнопке: {'разрешён' if voice_input else 'выключен'}; "
+                f"сейчас захватывает микрофон: {'да' if manual_mic else 'нет'}.",
                 f"Наблюдение за экраном: {'включено в настройках' if screen_watch else 'выключено'}.",
                 f"Внешние API-ключи Noah: {keys_text}; инструменты/действия через них не разрешены.",
                 "Сетевые порты и UPnP эта панель автоматически не открывает.",
