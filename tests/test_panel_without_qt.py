@@ -252,6 +252,12 @@ def test_panel_module_imports_with_stub_qt():
     """
     with stub_qt_panel() as mod:
         assert hasattr(mod, "Panel")
+        import inspect
+        fit_settings = inspect.signature(mod.Panel._fit_active_settings_tab)
+        assert next(iter(fit_settings.parameters), None) == "self", (
+            "_fit_active_settings_tab must remain an instance method so Qt signal "
+            "connections bind the Panel instance"
+        )
         mro = mod.Panel.__mro__
         assert len(mro) == len(set(mro)), "Panel MRO содержит повторяющиеся классы"
         mro_names = [cls.__name__ for cls in mro]
