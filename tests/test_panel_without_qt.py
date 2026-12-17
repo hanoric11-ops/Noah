@@ -282,6 +282,91 @@ def test_panel_module_imports_with_stub_qt():
         assert not collisions, f"Повторяющиеся методы Panel mixins: {collisions}"
 
 
+def test_activity_view_filters_local_journal_lines():
+    """Activity View filtering stays local and supports categories plus text search."""
+    from types import SimpleNamespace
+
+    class _Filter:
+        def __init__(self, value):
+            self.value = value
+        def currentIndex(self):
+            return self.value
+
+    class _Text:
+        def __init__(self, value):
+            self.value = value
+        def text(self):
+            return self.value
+
+    class _View:
+        def setPlainText(self, value):
+            self.value = value
+
+    with stub_qt_panel() as mod:
+        panel = SimpleNamespace(
+            _activity_lines=[
+                "2026-01-01 [i] голос: уши запущены",
+                "2026-01-01 [!] панель: ошибка запуска",
+                "2026-01-01 [i] api: ключ отозван",
+            ],
+            _activity_filter=_Filter(1),
+            _activity_search=_Text("ошибка"),
+            log_view=_View(),
+        )
+        mod.Panel._render_activity_log(panel)
+        assert panel.log_view.value == "2026-01-01 [!] панель: ошибка запуска"
+
+
+def test_privacy_pause_stops_and_restores_capture_settings(monkeypatch):
+    """The overview pause disables mic/screen options and restores their saved values."""
+    import copy
+    from types import SimpleNamespace
+
+    with stub_qt_panel() as mod:
+        state = {
+            "voice": {"wake_enabled": True},
+            "ui": {"voice_input": True},
+            "screensense": {"enabled": True},
+            "privacy": {},
+        }
+        method_globals = mod.Panel._toggle_privacy_pause.__globals__
+        cfg_module = method_globals["cfgmod"]
+        journal_module = method_globals["journal"]
+        monkeypatch.setattr(cfg_module, "load", lambda: copy.deepcopy(state))
+        def _save(value):
+            state.clear()
+            state.update(copy.deepcopy(value))
+        monkeypatch.setattr(cfg_module, "save", _save)
+        monkeypatch.setattr(journal_module, "log", lambda *a, **k: None)
+        monkeypatch.setattr(journal_module, "error", lambda *a, **k: None)
+
+        calls = []
+        class _Bus:
+            def send(self, payload):
+                calls.append(payload)
+        class _Button:
+            def setText(self, text):
+                self.text = text
+        panel = SimpleNamespace(
+            _privacy_pause_snapshot=None,
+            _privacy_pause_btn=_Button(),
+            bus=_Bus(),
+            _set_ears_state=lambda enabled: calls.append({"wake_ui": enabled}),
+            _refresh_access_overview=lambda: None,
+            _listener=None,
+        )
+        mod.Panel._toggle_privacy_pause(panel)
+        assert state["voice"]["wake_enabled"] is False
+        assert state["ui"]["voice_input"] is False
+        assert state["screensense"]["enabled"] is False
+        assert panel._privacy_pause_btn.text == "Возобновить микрофон и экран"
+        mod.Panel._toggle_privacy_pause(panel)
+        assert state["voice"]["wake_enabled"] is True
+        assert state["ui"]["voice_input"] is True
+        assert state["screensense"]["enabled"] is True
+        assert "pause_restore" not in state["privacy"]
+
+
 def test_bus_dispatch_has_one_handler_for_each_message_type():
     """Диспетчер покрывает все типы сообщений ровно одним специализированным обработчиком."""
     from tests.panel_source import panel_implementation_source

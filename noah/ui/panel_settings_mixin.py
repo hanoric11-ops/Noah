@@ -44,8 +44,10 @@ from noah import backup as backupmod
 from noah import i18n as i18nmod
 
 from noah import journal
+from noah import config as cfgmod
 
 import os
+import time
 
 from noah import supervisor as supervisor_mod
 
@@ -92,6 +94,7 @@ class _PanelSettingsMixin:
         _t1_sc, _t1_cnt, iv_isl = _mk_settings_tab()
         _t2_sc, _t2_cnt, iv_voice = _mk_settings_tab()
         _t3_sc, _t3_cnt, iv_sys = _mk_settings_tab()
+        _t4_sc, _t4_cnt, iv_access = _mk_settings_tab()
         iv = iv_main  # для совместимости создания секций; ниже раскладываем по вкладкам
 
         _spec_boxes, gb_selfdev, gb_usage, gb_integ, gb_ss = self._build_settings_core_sections(w, iv)
@@ -331,6 +334,8 @@ class _PanelSettingsMixin:
         self._settings_tabs.addTab(_t1_sc, "Островок, Обучение и Мобильный")
         self._settings_tabs.addTab(_t2_sc, "Голос и Зрение")
         self._settings_tabs.addTab(_t3_sc, "Ядро, Файлы и Защита")
+        self._build_access_overview(iv_access)
+        self._settings_tabs.addTab(_t4_sc, "Доступ и приватность")
         self._settings_tabs.currentChanged.connect(self._fit_active_settings_tab)
         self._reg_i18n(self._settings_tabs, "settings.tab.main", "tab:0")
         self._reg_i18n(self._settings_tabs, "settings.tab.island", "tab:1")
@@ -353,6 +358,151 @@ class _PanelSettingsMixin:
         self._settings_autosave.timeout.connect(lambda: self._save_settings(silent=True))
         self._bind_settings_autosave()
         return w
+
+    def _build_access_overview(self, layout) -> None:
+        """Single-page, read-only overview of currently enabled privacy access."""
+        box = QGroupBox("Что сейчас разрешено Ною")
+        box_layout = QVBoxLayout(box)
+        box_layout.setSpacing(8)
+        intro = QLabel(
+            "Сводка настроек доступа. Это не означает, что микрофон или экран "
+            "активны прямо сейчас: показаны только включённые режимы и разрешения."
+        )
+        intro.setObjectName("pageSub")
+        intro.setWordWrap(True)
+        box_layout.addWidget(intro)
+        self._access_overview_label = QLabel()
+        self._access_overview_label.setObjectName("pageSub")
+        self._access_overview_label.setWordWrap(True)
+        box_layout.addWidget(self._access_overview_label)
+        row = QHBoxLayout()
+        refresh = QPushButton("Обновить сводку")
+        refresh.clicked.connect(self._refresh_access_overview)
+        row.addWidget(refresh)
+        voice = QPushButton("Настройки голоса и зрения")
+        voice.clicked.connect(lambda: self._settings_tabs.setCurrentIndex(2))
+        row.addWidget(voice)
+        security = QPushButton("Настройки защиты")
+        security.clicked.connect(lambda: self._settings_tabs.setCurrentIndex(3))
+        row.addWidget(security)
+        try:
+            _privacy_cfg = (cfgmod.load() or {}).get("privacy") or {}
+            _restore = _privacy_cfg.get("pause_restore") if isinstance(_privacy_cfg, dict) else None
+            required = {"wake_enabled", "voice_input", "screen_enabled"}
+            self._privacy_pause_snapshot = (
+                {key: bool(_restore[key]) for key in required}
+                if isinstance(_restore, dict) and required.issubset(_restore) else None
+            )
+        except Exception:
+            self._privacy_pause_snapshot = None
+        self._privacy_pause_btn = QPushButton(
+            "Возобновить микрофон и экран" if self._privacy_pause_snapshot
+            else "Поставить микрофон и экран на паузу"
+        )
+        self._privacy_pause_btn.setToolTip(
+            "Отключает wake word, голосовой ввод по кнопке и наблюдение за экраном. "
+            "Повторное нажатие восстанавливает настройки, сохранённые перед паузой."
+        )
+        self._privacy_pause_btn.clicked.connect(self._toggle_privacy_pause)
+        row.addWidget(self._privacy_pause_btn)
+        journal_btn = QPushButton("Открыть журнал действий")
+        journal_btn.clicked.connect(lambda: self._switch_page(self.PAGE_LOG))
+        row.addWidget(journal_btn)
+        row.addStretch(1)
+        box_layout.addLayout(row)
+        layout.addWidget(box)
+        layout.addStretch(1)
+        self._refresh_access_overview()
+
+    def _toggle_privacy_pause(self) -> None:
+        """Pause microphone and screen watching together; second click restores prior flags."""
+        try:
+            cfg = cfgmod.load() or {}
+            privacy_cfg = cfg.get("privacy")
+            if not isinstance(privacy_cfg, dict):
+                privacy_cfg = {}
+                cfg["privacy"] = privacy_cfg
+            if getattr(self, "_privacy_pause_snapshot", None) is None:
+                voice_cfg = cfg.get("voice") or {}
+                ui_cfg = cfg.get("ui") or {}
+                screen_cfg = cfg.get("screensense") or {}
+                self._privacy_pause_snapshot = {
+                    "wake_enabled": bool(voice_cfg.get("wake_enabled", True)),
+                    "voice_input": bool(ui_cfg.get("voice_input", False)),
+                    "screen_enabled": bool(screen_cfg.get("enabled", True)),
+                }
+                privacy_cfg["pause_restore"] = dict(self._privacy_pause_snapshot)
+                cfg.setdefault("voice", {})["wake_enabled"] = False
+                cfg.setdefault("ui", {})["voice_input"] = False
+                cfg.setdefault("screensense", {})["enabled"] = False
+                paused = True
+            else:
+                snapshot = self._privacy_pause_snapshot
+                privacy_cfg.pop("pause_restore", None)
+                cfg.setdefault("voice", {})["wake_enabled"] = snapshot["wake_enabled"]
+                cfg.setdefault("ui", {})["voice_input"] = snapshot["voice_input"]
+                cfg.setdefault("screensense", {})["enabled"] = snapshot["screen_enabled"]
+                self._privacy_pause_snapshot = None
+                paused = False
+            cfgmod.save(cfg)
+            if hasattr(self, "cb_voice_in"):
+                self.cb_voice_in.setChecked(bool(cfg.get("ui", {}).get("voice_input", False)))
+            if hasattr(self, "cb_ss_on"):
+                self.cb_ss_on.setChecked(bool(cfg.get("screensense", {}).get("enabled", True)))
+            self._set_ears_state(bool(cfg.get("voice", {}).get("wake_enabled", True)))
+            if hasattr(self, "bus"):
+                self.bus.send({"type": "voice.wake_toggle",
+                               "enabled": bool(cfg.get("voice", {}).get("wake_enabled", True))})
+                self.bus.send({"type": "config.updated"})
+            listener = getattr(self, "_listener", None)
+            if paused and listener is not None and getattr(listener, "listening", False):
+                listener.stop()
+                self._speak_state(False)
+            self._privacy_pause_btn.setText(
+                "Возобновить микрофон и экран" if paused
+                else "Поставить микрофон и экран на паузу"
+            )
+            journal.log("приватность", "микрофон и экран поставлены на паузу" if paused
+                        else "настройки микрофона и экрана восстановлены")
+            self._refresh_access_overview()
+        except Exception as exc:
+            journal.error("приватность", "не удалось переключить паузу микрофона и экрана", exc=exc)
+            QMessageBox.warning(self, "Приватность", f"Не удалось применить настройку: {type(exc).__name__}")
+
+    def _refresh_access_overview(self) -> None:
+        """Refresh the non-secret privacy/access summary from persisted settings."""
+        try:
+            cfg = cfgmod.load() or {}
+            voice_cfg = cfg.get("voice") or {}
+            ui_cfg = cfg.get("ui") or {}
+            screen_cfg = cfg.get("screensense") or {}
+            wake = bool(voice_cfg.get("wake_enabled", True))
+            wake_runtime = getattr(self, "_wake_runtime_enabled", None)
+            listener = getattr(self, "_listener", None)
+            manual_mic = bool(getattr(listener, "listening", False)) if listener is not None else False
+            voice_input = bool(ui_cfg.get("voice_input", False))
+            screen_watch = bool(screen_cfg.get("enabled", True))
+            try:
+                from noah.api_keys import list_keys
+                active_keys = [key for key in list_keys()
+                               if not key.get("revoked") and
+                               (not key.get("expires_at") or int(key["expires_at"]) > time.time())]
+            except Exception:
+                active_keys = None
+            keys_text = ("не удалось прочитать" if active_keys is None else
+                         f"{len(active_keys)} активных" if active_keys else "нет активных")
+            lines = [
+                f"Wake word: {'разрешён' if wake else 'выключен'}; состояние ядра: "
+                f"{'слушает' if wake_runtime else 'не слушает' if wake_runtime is False else 'ещё не получено'}.",
+                f"Голосовой ввод по кнопке: {'разрешён' if voice_input else 'выключен'}; "
+                f"сейчас захватывает микрофон: {'да' if manual_mic else 'нет'}.",
+                f"Наблюдение за экраном: {'включено в настройках' if screen_watch else 'выключено'}.",
+                f"Внешние API-ключи Noah: {keys_text}; инструменты/действия через них не разрешены.",
+                "Сетевые порты и UPnP эта панель автоматически не открывает.",
+            ]
+            self._access_overview_label.setText("\n".join(lines))
+        except Exception as exc:
+            self._access_overview_label.setText(f"Не удалось обновить сводку: {type(exc).__name__}")
 
     def _bind_settings_autosave(self) -> None:
         """Подключить автосохранение ко всем виджетам настроек."""
@@ -449,9 +599,10 @@ class _PanelSettingsMixin:
         v.addWidget(cap)
         # v0.9.17: чёрный ящик на виду — путь, открыть папку, показать в окне
         self._journal_path = journal.path()
-        _jlbl = QLabel(f"Чёрный ящик: {self._journal_path} — при любом сбое "
-                       f"этот файл и отчёты data/crash_*.log можно прислать, "
-                       f"и причина будет видна.")
+        _jlbl = QLabel(f"Локальный журнал событий: {self._journal_path}. Он не является "
+                       f"полным аудитом прочитанных/изменённых данных; сообщения и содержимое "
+                       f"экрана сюда не записываются. При сбое приложите этот файл и отчёт "
+                       f"data/crash/crash_*.log.")
         _jlbl.setObjectName("pageSub")
         _jlbl.setWordWrap(True)
         v.addWidget(_jlbl)
@@ -467,12 +618,25 @@ class _PanelSettingsMixin:
         _jrow.addWidget(btn_j_show)
         _jrow.addWidget(btn_j_open)
         v.addLayout(_jrow)
+        filter_row = QHBoxLayout()
+        self._activity_filter = QComboBox()
+        self._activity_filter.addItems([
+            "Все события", "Ошибки", "Доступ и сеть", "Голос и экран", "Действия и инструменты",
+        ])
+        self._activity_filter.currentIndexChanged.connect(self._render_activity_log)
+        filter_row.addWidget(self._activity_filter)
+        self._activity_search = QLineEdit()
+        self._activity_search.setPlaceholderText("Фильтр по подсистеме или тексту события…")
+        self._activity_search.textChanged.connect(self._render_activity_log)
+        filter_row.addWidget(self._activity_search, 1)
+        v.addLayout(filter_row)
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
         self.log_view.setStyleSheet(
             "font-family: 'Cascadia Code', 'Consolas', monospace; font-size: 12px;")
-        self.log_view.setPlaceholderText("Здесь появится журнал всех действий Ной с результатами…")
+        self.log_view.setPlaceholderText("Здесь появится журнал событий…")
         v.addWidget(self.log_view)
+        self._activity_lines: list[str] = []
         return w
 
     def _open_journal_folder(self) -> None:
@@ -484,11 +648,30 @@ class _PanelSettingsMixin:
             journal.error("панель", "не удалось открыть папку журналов", exc=e)
 
     def _load_journal_into_view(self) -> None:
-        """Показать последние 200 строк журнала прямо на этой странице."""
+        """Load a privacy-safe event tail, then render the selected Activity View filter."""
         try:
-            self.log_view.setPlainText(journal.tail(200))
+            self._activity_lines = journal.tail(1000).splitlines()
+            self._render_activity_log()
         except Exception as e:
             self.log_view.setPlainText(f"журнал недоступен: {e}")
+
+    def _render_activity_log(self, *_args) -> None:
+        """Filter the local event log without modifying or uploading its contents."""
+        lines = list(getattr(self, "_activity_lines", []))
+        category = self._activity_filter.currentIndex() if hasattr(self, "_activity_filter") else 0
+        query = self._activity_search.text().strip().casefold() if hasattr(self, "_activity_search") else ""
+        groups = {
+            1: (" [!]", "ошибка", "error", "сбой"),
+            2: ("api", "ключ", "доступ", "remote", "relay", "пульт", "сеть"),
+            3: ("голос", "микрофон", "экран", "зрение", "voice", "screensense"),
+            4: ("действие", "инструмент", "action", "tool", "команда"),
+        }
+        markers = groups.get(category, ())
+        visible = [line for line in lines
+                   if (not markers or any(marker in line.casefold() for marker in markers))
+                   and (not query or query in line.casefold())]
+        self.log_view.setPlainText("\\n".join(visible[-1000:]) if visible
+                                   else "Нет событий по выбранному фильтру.")
 
     def _page_scroll(self, inner: QWidget) -> QWidget:
         """Обёртка-прокрутка: ничего не теряется на маленьких окнах."""

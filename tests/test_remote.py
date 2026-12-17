@@ -442,9 +442,12 @@ def test_remote_openai_compat_and_pairdrop_share(tmp_path):
 
 def test_generated_api_key_works_for_openai_clients_and_is_scoped(tmp_path, monkeypatch):
     import socket
-    from noah import api_keys
+    from noah import api_keys, journal
     from noah.paths import set_data_dir_override
 
+    activity_events = []
+    monkeypatch.setattr(journal, "log", lambda where, action, detail="", **kw:
+                        activity_events.append((str(where), str(action), str(detail))))
     set_data_dir_override(str(tmp_path))
     monkeypatch.setattr(api_keys, "_store_path", lambda: tmp_path / "private_api_keys.json")
     s = socket.socket()
@@ -453,6 +456,8 @@ def test_generated_api_key_works_for_openai_clients_and_is_scoped(tmp_path, monk
     s.close()
     srv, admin_token = _start_server(port)
     srv.state.ask_chat = lambda text, rid: {"ok": True, "answer": f"echo:{text}", "brain": "noah-local"}
+    usage_events = []
+    srv.state.record_usage = lambda kind, detail="": usage_events.append((kind, detail)) or {"ok": True}
     from noah.remote import _Handler
     class _FakeConfiguredModel:
         provider = "fake"
@@ -483,6 +488,28 @@ def test_generated_api_key_works_for_openai_clients_and_is_scoped(tmp_path, monk
         with urllib.request.urlopen(req, timeout=5) as response:
             models = json.loads(response.read().decode("utf-8"))
         assert [m["id"] for m in models["data"]] == ["noah-local", "fake-cloud", "fake-model"]
+
+        bad_auth_req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/models",
+            headers={"Authorization": "Bearer noah_invalid_credential_value"})
+        try:
+            urllib.request.urlopen(bad_auth_req, timeout=5)
+            assert False, "expected OpenAI-shaped authentication error"
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 401
+            error = json.loads(exc.read().decode())["error"]
+            assert error["type"] == "authentication_error"
+            assert error["code"] == "invalid_api_key"
+
+        malformed_req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/chat/completions", data=b"{",
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, method="POST")
+        try:
+            urllib.request.urlopen(malformed_req, timeout=5)
+            assert False, "expected OpenAI-shaped JSON parse error"
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 400
+            assert json.loads(exc.read().decode())["error"]["type"] == "invalid_request_error"
 
         req = urllib.request.Request(
             f"http://127.0.0.1:{port}/v1/chat/completions",
@@ -590,6 +617,37 @@ def test_generated_api_key_works_for_openai_clients_and_is_scoped(tmp_path, monk
             assert False, "expected model scope rejection"
         except urllib.error.HTTPError as exc:
             assert exc.code == 403
+
+        assert any(where == "api_activity" and action == "models.list" for where, action, _ in activity_events)
+        assert any(where == "api_activity" and action == "chat.complete" for where, action, _ in activity_events)
+        _audit_text = " ".join(detail for _, _, detail in activity_events)
+        for _private in (token, "hello", "selected route", "stream route", "upstream request", "Earlier question", "Now continue"):
+            assert _private not in _audit_text
+        _usage_text = " ".join(detail for _, detail in usage_events)
+        for _private in ("hello", "selected route", "stream route", "upstream request", "Earlier question", "Now continue"):
+            assert _private not in _usage_text
+        assert all("model=" in detail for _, detail in usage_events)
+
+        # Personal use must not be blocked by a hidden per-minute cap.
+        for _ in range(61):
+            burst_req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/v1/models",
+                headers={"Authorization": f"Bearer {token}"})
+            with urllib.request.urlopen(burst_req, timeout=5) as response:
+                assert response.status == 200
+
+        oversized_req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/chat/completions",
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json",
+                     "Content-Length": str(2 * 1024 * 1024 + 1)}, method="POST")
+        try:
+            urllib.request.urlopen(oversized_req, timeout=5)
+            assert False, "expected OpenAI body-size limit"
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 413
+            payload = json.loads(exc.read().decode())
+            assert payload["error"]["type"] == "request_too_large"
+            assert payload["error"]["code"] == "request_too_large"
 
         revoked = _post(f"http://127.0.0.1:{port}/api/keys", {"action": "revoke", "id": created[1]["key"]["id"]}, admin_token)
         assert revoked[0] == 200

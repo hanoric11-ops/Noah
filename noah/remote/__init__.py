@@ -59,6 +59,7 @@ from noah.remote.sync import (  # noqa: F401
 
 DEFAULT_PORT = 8800
 CHAT_WAIT_S = 30.0
+MAX_OPENAI_REQUEST_BYTES = 2 * 1024 * 1024
 from noah.remote_share import (
     MAX_SHARE_BYTES,
     MAX_SHARE_FILES,
@@ -2178,6 +2179,22 @@ class _Handler(BaseHTTPRequestHandler):
                     return hmac.compare_digest(v, self.state._token)
         return False
 
+    def _log_api_activity(self, action: str, *, model: str = "", outcome: str = "ok") -> None:
+        """Audit generated-key API use without recording prompts, replies, or secrets."""
+        context = getattr(self, "_noah_api_key_context", None)
+        if context is None:
+            return
+        try:
+            from noah import journal
+            key_id = str(context.get("id") or "unknown")[:32]
+            safe_model = " ".join(str(model or "").split())[:100]
+            journal.log(
+                "api_activity", str(action)[:80],
+                detail=f"key_id={key_id} model={safe_model or '-'} outcome={str(outcome)[:32]}",
+            )
+        except Exception:
+            pass
+
     def _api_key_allows(self, scope: str, model: str = "") -> bool:
         context = getattr(self, "_noah_api_key_context", None)
         if context is None:
@@ -2243,6 +2260,14 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(("data: " + json.dumps(payload, ensure_ascii=False) + "\n\n").encode("utf-8"))
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
+        self._log_api_activity("chat.complete", model=getattr(self, "_sse_model", ""), outcome="ok_stream")
+
+    def _openai_error(self, code: int, message: str, *, error_type: str = "invalid_request_error",
+                      error_code: str | None = None) -> None:
+        error = {"message": str(message), "type": str(error_type)}
+        if error_code:
+            error["code"] = str(error_code)
+        self._json(code, {"error": error})
 
     def _json(self, code: int, payload: dict) -> None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -2708,10 +2733,13 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/v1/models":
             if not self._token_ok(parsed):
-                self._json(401, {"error": "токен"})
+                self._openai_error(401, "Invalid Noah API key", error_type="authentication_error",
+                                   error_code="invalid_api_key")
                 return
             if not self._api_key_allows("models:read"):
-                self._json(403, {"error": {"message": "API key scope does not allow model listing", "type": "permission_error"}})
+                self._log_api_activity("models.list", outcome="denied_scope")
+                self._openai_error(403, "API key scope does not allow model listing", error_type="permission_error",
+                                   error_code="insufficient_scope")
                 return
             now = int(time.time())
             models = [{"id": "noah-local", "object": "model", "created": now, "owned_by": "noah"}]
@@ -2727,6 +2755,7 @@ class _Handler(BaseHTTPRequestHandler):
             if key_ctx is not None and key_ctx.get("models"):
                 allowed = set(key_ctx["models"])
                 models = [m for m in models if m.get("id") in allowed]
+            self._log_api_activity("models.list", outcome=f"ok count={len(models)}")
             self._json(200, {"object": "list", "data": models})
             return
         if parsed.path == "/api/share":
@@ -2755,18 +2784,33 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         parsed = urlparse(self.path)
         if not self._token_ok(parsed):
-            self._json(401, {"error": "токен"})
+            if parsed.path.startswith("/v1/"):
+                self._openai_error(401, "Invalid Noah API key", error_type="authentication_error",
+                                   error_code="invalid_api_key")
+            else:
+                self._json(401, {"error": "токен"})
             return
         try:
             n = int(self.headers.get("Content-Length", 0) or 0)
         except Exception:
-            self._json(400, {"error": "некорректный Content-Length"})
+            if parsed.path.startswith("/v1/"):
+                self._openai_error(400, "Invalid Content-Length")
+            else:
+                self._json(400, {"error": "некорректный Content-Length"})
             return
         if n < 0:
-            self._json(400, {"error": "отрицательный Content-Length"})
+            if parsed.path.startswith("/v1/"):
+                self._openai_error(400, "Invalid Content-Length")
+            else:
+                self._json(400, {"error": "отрицательный Content-Length"})
             return
-        if n > 40 * 1024 * 1024:
-            self._json(413, {"error": "слишком большое тело запроса"})
+        max_body = MAX_OPENAI_REQUEST_BYTES if parsed.path == "/v1/chat/completions" else 40 * 1024 * 1024
+        if n > max_body:
+            if parsed.path.startswith("/v1/"):
+                self._openai_error(413, "Request body is too large",
+                                   error_type="request_too_large", error_code="request_too_large")
+            else:
+                self._json(413, {"error": "слишком большое тело запроса"})
             return
         try:
             raw_body = self.rfile.read(n) if n > 0 else b""
@@ -2774,7 +2818,10 @@ class _Handler(BaseHTTPRequestHandler):
             if not isinstance(body, dict):
                 body = {}
         except Exception:
-            self._json(400, {"error": "плохой JSON"})
+            if parsed.path.startswith("/v1/"):
+                self._openai_error(400, "Request body must be valid UTF-8 JSON")
+            else:
+                self._json(400, {"error": "плохой JSON"})
             return
 
         if parsed.path == "/api/keys":
@@ -3022,18 +3069,22 @@ class _Handler(BaseHTTPRequestHandler):
         if parsed.path == "/v1/chat/completions":
             requested_model = str(body.get("model") or "noah-local").strip()
             if not self._api_key_allows("chat:complete", requested_model):
-                self._json(403, {"error": {"message": "API key scope or model permission denied", "type": "permission_error"}})
+                self._log_api_activity("chat.complete", model=requested_model, outcome="denied_scope_or_model")
+                self._openai_error(403, "API key scope or model permission denied", error_type="permission_error",
+                                   error_code="insufficient_scope")
                 return
             try:
                 _router, _model_providers = self._openai_provider_map()
             except Exception:
                 _router, _model_providers = None, {}
             if requested_model != "noah-local" and requested_model not in _model_providers:
-                self._json(400, {"error": {"message": f"model '{requested_model}' is not available", "type": "model_not_found"}})
+                self._log_api_activity("chat.complete", model=requested_model, outcome="model_not_found")
+                self._openai_error(400, f"model '{requested_model}' is not available",
+                                   error_type="invalid_request_error", error_code="model_not_found")
                 return
             msgs = body.get("messages")
             if not isinstance(msgs, list) or not msgs:
-                self._json(400, {"error": {"message": "messages array required"}})
+                self._openai_error(400, "messages must be a non-empty array")
                 return
             user_msgs = []
             for m in msgs:
@@ -3056,13 +3107,15 @@ class _Handler(BaseHTTPRequestHandler):
                     user_msgs.append(txt_m)
             prompt = user_msgs[-1] if user_msgs else ""
             if not prompt:
-                self._json(400, {"error": {"message": "empty user message"}})
+                self._openai_error(400, "messages must contain a non-empty user message")
                 return
             if body.get("tools") or body.get("tool_choice") not in (None, "none"):
-                self._json(400, {"error": {"message": "Tool calling is not enabled for this API key", "type": "unsupported_feature"}})
+                self._openai_error(400, "Tool calling is not supported by this endpoint",
+                                   error_type="invalid_request_error", error_code="unsupported_feature")
                 return
             if body.get("n", 1) != 1:
-                self._json(400, {"error": {"message": "Only n=1 is supported", "type": "unsupported_feature"}})
+                self._openai_error(400, "Only n=1 is supported",
+                                   error_type="invalid_request_error", error_code="unsupported_feature")
                 return
             if requested_model == "noah-local" and len(msgs) > 1:
                 # The local assistant route accepts one prompt, so preserve the
@@ -3081,16 +3134,19 @@ class _Handler(BaseHTTPRequestHandler):
                     _line = f"{_msg['role']}: {_text}"
                     _total += len(_line)
                     if _total > 100_000:
-                        self._json(413, {"error": {"message": "Conversation exceeds the 100k character limit"}})
+                        self._openai_error(413, "Conversation exceeds the 100k character limit",
+                                           error_type="request_too_large", error_code="context_too_large")
                         return
                     _transcript.append(_line)
                 prompt = "Conversation from API client (continue naturally, follow system/developer messages):\n" + "\n".join(_transcript)
             req_id = "chatcmpl-" + str(int(time.time() * 1000))
-            self.state.record_usage("openai_api", prompt[:60])
+            # Usage analytics may retain a model label, never any prompt text.
+            self.state.record_usage("openai_api", f"model={requested_model[:100]}")
             if requested_model == "noah-local":
                 r = self.state.ask_chat(prompt, req_id)
                 if not r.get("ok"):
-                    self._json(504, {"error": {"message": r.get("answer") or "core timeout"}})
+                    self._openai_error(504, r.get("answer") or "Core timeout",
+                                       error_type="server_error", error_code="core_timeout")
                     return
                 ans = str(r.get("answer") or "")
                 mdl_name = str(r.get("brain") or requested_model)
@@ -3156,7 +3212,7 @@ class _Handler(BaseHTTPRequestHandler):
                         _choice = (_up.json().get("choices") or [{}])[0]
                         _message = _choice.get("message") or {}
                         if _message.get("tool_calls"):
-                            self._json(400, {"error": {"message": "This endpoint does not execute model tool calls", "type": "unsupported_feature"}})
+                            self._openai_error(400, "This endpoint does not execute model tool calls", error_type="invalid_request_error", error_code="unsupported_feature")
                             return
                         ans = str(_message.get("content") or "")
                     else:
@@ -3175,27 +3231,30 @@ class _Handler(BaseHTTPRequestHandler):
                         ans = str(_out[0] or "")
                         if len(_out) > 1 and _out[1]:
                             if _sse_started:
-                                self.wfile.write(("data: " + json.dumps({"error": {"message": "Tool calls are unsupported"}}) + "\n\n").encode())
+                                self.wfile.write(("data: " + json.dumps({"error": {"message": "Tool calls are unsupported", "type": "invalid_request_error", "code": "unsupported_feature"}}) + "\n\n").encode())
                                 self.wfile.write(b"data: [DONE]\n\n")
                                 self.wfile.flush()
                             else:
-                                self._json(400, {"error": {"message": "This endpoint does not execute model tool calls", "type": "unsupported_feature"}})
+                                self._openai_error(400, "This endpoint does not execute model tool calls", error_type="invalid_request_error", error_code="unsupported_feature")
                             return
                         if _sse_started:
                             self._sse_finish()
                             return
                     mdl_name = requested_model
                 except Exception as exc:
+                    self._log_api_activity("chat.complete", model=requested_model,
+                                           outcome=f"failed_{type(exc).__name__}")
                     if _sse_started:
                         try:
-                            err = {"error": {"message": f"Selected model failed: {type(exc).__name__}"}}
+                            err = {"error": {"message": f"Selected model failed: {type(exc).__name__}",
+                                              "type": "server_error", "code": "upstream_error"}}
                             self.wfile.write(("data: " + json.dumps(err) + "\n\n").encode("utf-8"))
                             self.wfile.write(b"data: [DONE]\n\n")
                             self.wfile.flush()
                         except Exception:
                             pass
                     else:
-                        self._json(502, {"error": {"message": f"Selected model failed: {type(exc).__name__}", "type": "upstream_error"}})
+                        self._openai_error(502, f"Selected model failed: {type(exc).__name__}", error_type="server_error", error_code="upstream_error")
                     return
             if bool(body.get("stream")):
                 created_ts = int(time.time())
@@ -3232,7 +3291,9 @@ class _Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(sse_body)))
                 self.end_headers()
                 self.wfile.write(sse_body)
+                self._log_api_activity("chat.complete", model=mdl_name, outcome="ok_stream_buffered")
                 return
+            self._log_api_activity("chat.complete", model=mdl_name, outcome="ok")
             self._json(200, {
                 "id": req_id,
                 "object": "chat.completion",
