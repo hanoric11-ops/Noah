@@ -489,6 +489,28 @@ def test_generated_api_key_works_for_openai_clients_and_is_scoped(tmp_path, monk
             models = json.loads(response.read().decode("utf-8"))
         assert [m["id"] for m in models["data"]] == ["noah-local", "fake-cloud", "fake-model"]
 
+        bad_auth_req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/models",
+            headers={"Authorization": "Bearer noah_invalid_credential_value"})
+        try:
+            urllib.request.urlopen(bad_auth_req, timeout=5)
+            assert False, "expected OpenAI-shaped authentication error"
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 401
+            error = json.loads(exc.read().decode())["error"]
+            assert error["type"] == "authentication_error"
+            assert error["code"] == "invalid_api_key"
+
+        malformed_req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/chat/completions", data=b"{",
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, method="POST")
+        try:
+            urllib.request.urlopen(malformed_req, timeout=5)
+            assert False, "expected OpenAI-shaped JSON parse error"
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 400
+            assert json.loads(exc.read().decode())["error"]["type"] == "invalid_request_error"
+
         req = urllib.request.Request(
             f"http://127.0.0.1:{port}/v1/chat/completions",
             data=json.dumps({"model": "noah-local", "messages": [{"role": "user", "content": "hello"}]}).encode(),
@@ -625,6 +647,7 @@ def test_generated_api_key_works_for_openai_clients_and_is_scoped(tmp_path, monk
             assert exc.code == 413
             payload = json.loads(exc.read().decode())
             assert payload["error"]["type"] == "request_too_large"
+            assert payload["error"]["code"] == "request_too_large"
 
         revoked = _post(f"http://127.0.0.1:{port}/api/keys", {"action": "revoke", "id": created[1]["key"]["id"]}, admin_token)
         assert revoked[0] == 200
