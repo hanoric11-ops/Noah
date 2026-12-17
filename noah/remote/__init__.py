@@ -2195,17 +2195,6 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception:
             pass
 
-    def _api_key_rate_allowed(self) -> bool:
-        context = getattr(self, "_noah_api_key_context", None)
-        if context is None:
-            return True  # preserve legacy local token behavior
-        try:
-            from noah.api_keys import check_rate_limit
-            return check_rate_limit(str(context.get("id") or ""))
-        except Exception:
-            # Fail closed if rate-limit state cannot be checked.
-            return False
-
     def _api_key_allows(self, scope: str, model: str = "") -> bool:
         context = getattr(self, "_noah_api_key_context", None)
         if context is None:
@@ -2739,10 +2728,6 @@ class _Handler(BaseHTTPRequestHandler):
             if not self._token_ok(parsed):
                 self._json(401, {"error": "токен"})
                 return
-            if not self._api_key_rate_allowed():
-                self._log_api_activity("models.list", outcome="rate_limited")
-                self._json(429, {"error": {"message": "Too many requests for this Noah API key", "type": "rate_limit_error"}})
-                return
             if not self._api_key_allows("models:read"):
                 self._log_api_activity("models.list", outcome="denied_scope")
                 self._json(403, {"error": {"message": "API key scope does not allow model listing", "type": "permission_error"}})
@@ -2791,10 +2776,6 @@ class _Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         if not self._token_ok(parsed):
             self._json(401, {"error": "токен"})
-            return
-        if parsed.path == "/v1/chat/completions" and not self._api_key_rate_allowed():
-            self._log_api_activity("chat.complete", outcome="rate_limited")
-            self._json(429, {"error": {"message": "Too many requests for this Noah API key", "type": "rate_limit_error"}})
             return
         try:
             n = int(self.headers.get("Content-Length", 0) or 0)

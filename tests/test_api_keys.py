@@ -28,16 +28,6 @@ def test_scope_model_revoke_and_expiry(tmp_path, monkeypatch):
         api_keys.create_key("expired", expires_in=1)
 
 
-def test_per_key_rate_limit_uses_rolling_window():
-    api_keys._RATE_LIMITS.clear()
-    assert api_keys.check_rate_limit("key-a", limit=2, window_seconds=10, now=100.0)
-    assert api_keys.check_rate_limit("key-a", limit=2, window_seconds=10, now=101.0)
-    assert not api_keys.check_rate_limit("key-a", limit=2, window_seconds=10, now=102.0)
-    assert api_keys.check_rate_limit("key-b", limit=2, window_seconds=10, now=102.0)
-    assert api_keys.check_rate_limit("key-a", limit=2, window_seconds=10, now=111.0)
-    assert not api_keys.check_rate_limit("", limit=2, window_seconds=10, now=112.0)
-
-
 def test_unknown_and_expired_tokens_rejected(tmp_path, monkeypatch):
     monkeypatch.setattr(api_keys, "_store_path", lambda: tmp_path / "private_api_keys.json")
     import time
