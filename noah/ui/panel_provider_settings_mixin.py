@@ -74,6 +74,7 @@ class _PanelProviderSettingsMixin:
         finally:
             self.cb_model.blockSignals(False)
 
+    @staticmethod
     def _autostrip(edit: QLineEdit) -> None:
         """Убирает пробелы в начале/конце ключа сразу после правки —
         случайный хвостовой пробел больше не ломает проверку."""
