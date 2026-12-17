@@ -99,11 +99,44 @@ jobs:
             [System.IO.File]::AppendAllText($env:GITHUB_ENV, "NOAH_DIAG_CONFIG_BACKUP=$backup`n", $utf8NoBom)
           }
 
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          # In diagnostic mode preserve untracked local engine directories under the workspace.
-          clean: "${{ github.event_name != 'workflow_dispatch' || !inputs.run_studio_diagnostics }}"
+      # Внешние actions запрещены политикой репозитория. clean-семантика
+      # бывшего actions/checkout воспроизведена: git clean только когда
+      # диагностический режим не запрошен (иначе сохраняем локальные
+      # untracked-каталоги движков). Две версии шага: Windows (powershell)
+      # и Linux (bash), т.к. на self-hosted раннере bash не гарантирован.
+      - name: Checkout repository (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CLEAN: ${{ github.event_name != 'workflow_dispatch' || !inputs.run_studio_diagnostics }}
+        run: |
+          $ErrorActionPreference = "Continue"
+          git config --global --add safe.directory $env:GITHUB_WORKSPACE 2>$null
+          if (-not (Test-Path .git)) { git init -q . }
+          $url = "https://x-access-token:$($env:GITHUB_TOKEN)@github.com/$($env:GITHUB_REPOSITORY).git"
+          $hasOrigin = git remote get-url origin 2>$null
+          if ($hasOrigin) { git remote set-url origin $url } else { git remote add origin $url }
+          git fetch --depth 1 origin $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { git fetch --depth 1 origin $env:GITHUB_REF }
+          if ($env:CLEAN -eq "true") { git clean -ffdx }
+          git checkout --force FETCH_HEAD
+          exit $LASTEXITCODE
+
+      - name: Checkout repository (Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CLEAN: ${{ github.event_name != 'workflow_dispatch' || !inputs.run_studio_diagnostics }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE" 2>/dev/null || true
+          if [ ! -d .git ]; then git init -q .; fi
+          URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git remote get-url origin >/dev/null 2>&1; then git remote set-url origin "$URL"; else git remote add origin "$URL"; fi
+          git fetch --depth 1 origin "$GITHUB_SHA" || git fetch --depth 1 origin "$GITHUB_REF"
+          if [ "$CLEAN" = "true" ]; then git clean -ffdx; fi
+          git checkout --force FETCH_HEAD
 
       - name: Restore local config after diagnostic checkout (Windows)
         if: always() && runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.run_studio_diagnostics
@@ -421,7 +454,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: Upload hardware screenshots & logs
-        uses: actions/upload-artifact@v4
+        uses: ./.github/actions/upload-artifact
         if: always()
         continue-on-error: true
         with:

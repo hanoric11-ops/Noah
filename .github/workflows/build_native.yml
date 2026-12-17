@@ -19,7 +19,19 @@ jobs:
             name: linux-x64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      # Внешние actions запрещены политикой репозитория — checkout
+      # выполняется обычным git-шагом (bash есть и на windows-, и на ubuntu-раннерах).
+      - name: Checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE" 2>/dev/null || true
+          if [ ! -d .git ]; then git init -q .; fi
+          URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git remote get-url origin >/dev/null 2>&1; then git remote set-url origin "$URL"; else git remote add origin "$URL"; fi
+          git fetch --depth 1 origin "$GITHUB_SHA" || git fetch --depth 1 origin "$GITHUB_REF"
+          git checkout --force FETCH_HEAD
 
       - name: Configure CMake
         run: cmake -S native -B native/build -DCMAKE_BUILD_TYPE=Release
@@ -28,7 +40,7 @@ jobs:
         run: cmake --build native/build --config Release
 
       - name: Upload native artifacts
-        uses: actions/upload-artifact@v4
+        uses: ./.github/actions/upload-artifact
         with:
           name: noah-native-${{ matrix.name }}
           path: |

@@ -36,3 +36,10 @@ hwprobe.json
 ci_artifacts/
 bin/
 
+# Vendored GitHub Actions — локальные копии actions/upload-artifact,
+# download-artifact, github-script и setup-python (нужны, потому что политика
+# репозитория разрешает только actions из репозиториев hanoric11-ops).
+# Правило `dist/` выше не должно их игнорировать.
+!.github/actions/*/dist/
+!.github/actions/*/dist/**
+
