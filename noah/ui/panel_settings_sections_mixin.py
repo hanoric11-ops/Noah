@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QPushButton, QLabel, QChec
 from PySide6.QtCore import Qt
 from . import avatar_lib as alib
 from noah import i18n as i18nmod
+import time
 
 
 class _PanelSettingsSectionsMixin:
@@ -566,9 +567,23 @@ class _PanelSettingsSectionsMixin:
         )
         if not ok:
             return
+        expiry_labels = ["Без срока действия", "1 день", "30 дней", "90 дней", "1 год"]
+        expiry_seconds = {
+            "Без срока действия": None,
+            "1 день": 24 * 60 * 60,
+            "30 дней": 30 * 24 * 60 * 60,
+            "90 дней": 90 * 24 * 60 * 60,
+            "1 год": 365 * 24 * 60 * 60,
+        }
+        expiry_label, ok = QInputDialog.getItem(
+            self, "Срок действия ключа", "Когда ключ должен истечь:", expiry_labels, 1, False,
+        )
+        if not ok:
+            return
         try:
             result = api_keys.create_key(
                 name, scopes=["models:read", "chat:complete"], models=[chosen_model],
+                expires_in=expiry_seconds[expiry_label],
             )
         except (TypeError, ValueError, OSError) as exc:
             QMessageBox.warning(self, "Не удалось создать ключ", str(exc))
@@ -581,24 +596,31 @@ class _PanelSettingsSectionsMixin:
         msg = QMessageBox(self)
         msg.setWindowTitle("API-ключ создан")
         msg.setIcon(QMessageBox.Information)
-        msg.setText(
-            "Скопируйте ключ сейчас: позже полный секрет показать нельзя.\n\n"
-            f"API key: {result['key']}\n"
+        expires_at = result.get("expires_at")
+        expiry_text = (expiry_label if expires_at else "без срока действия")
+        setup_text = (
             f"Base URL: http://127.0.0.1:{port}/v1\n"
-            f"Model: {chosen_model}\n\n"
+            f"API key: {result['key']}\n"
+            f"Model: {chosen_model}"
+        )
+        msg.setText(
+            "Скопируйте параметры сейчас: полный секрет больше не будет показан.\n\n"
+            f"{setup_text}\n"
+            f"Срок действия: {expiry_text}\n"
+            "Scopes: models:read, chat:complete\n\n"
             "Доступ: только чат и список моделей. Для подключения приложение должно "
             "работать на этом ПК, а мобильный/remote-пульт Noah — быть запущен. "
             "Для другого устройства нужен защищённый HTTPS reverse proxy/relay; "
             "не передавайте ключ по обычному HTTP в LAN/интернет."
         )
         msg.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
-        copy_btn = msg.addButton("Скопировать ключ", QMessageBox.ActionRole)
+        copy_btn = msg.addButton("Скопировать настройки", QMessageBox.ActionRole)
         msg.addButton(QMessageBox.Close)
         msg.exec()
         if msg.clickedButton() is copy_btn:
             try:
                 from PySide6.QtWidgets import QApplication
-                QApplication.clipboard().setText(result["key"])
+                QApplication.clipboard().setText(setup_text)
             except Exception:
                 pass
 
@@ -606,11 +628,18 @@ class _PanelSettingsSectionsMixin:
         """Revoke a generated external API key without revealing its secret."""
         from PySide6.QtWidgets import QInputDialog, QMessageBox
         from noah import api_keys
-        entries = [k for k in api_keys.list_keys() if not k.get("revoked")]
+        now = int(time.time())
+        entries = [k for k in api_keys.list_keys()
+                   if not k.get("revoked") and
+                   (not k.get("expires_at") or int(k["expires_at"]) > now)]
         if not entries:
-            QMessageBox.information(self, "API-ключи Noah", "Нет активных ключей.")
+            QMessageBox.information(self, "API-ключи Noah", "Нет действующих ключей.")
             return
-        labels = [f"{k.get('name')} — {k.get('prefix')}…" for k in entries]
+        labels = []
+        for key in entries:
+            models = ", ".join(key.get("models") or []) or "все доступные модели"
+            expiry = f"до {key['expires_at']}" if key.get("expires_at") else "без срока"
+            labels.append(f"{key.get('name')} — {key.get('prefix')}… — {models} — {expiry}")
         label, ok = QInputDialog.getItem(self, "Отозвать API-ключ", "Ключ:", labels, 0, False)
         if not ok:
             return
