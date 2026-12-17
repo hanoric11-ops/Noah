@@ -1606,7 +1606,7 @@ function officeCreate() {{
   document.getElementById('offSheetWrap').classList.toggle('hidden', !isSheet);
   document.getElementById('offDoc').classList.toggle('hidden', isSheet);
   if (isSheet) {{ _offRows = [['Колонка A', 'Колонка B', 'Сумма'], ['10', '20', '=SUM(A2:B2)']]; _renderGrid(); }}
-  else {{ document.getElementById('offDoc').value = '# ' + nm + '\\n\\n'; }}
+  else {{ document.getElementById('offDoc').value = '# ' + nm + '\n\n'; }}
   document.getElementById('offNote').textContent = 'Новый файл: ' + nm + ' (нажмите Сохранить)';
 }}
 function officeAddRow() {{ _offRows.push(new Array(_offRows[0]?.length || 4).fill('')); _renderGrid(); }}
@@ -2147,7 +2147,20 @@ class _Handler(BaseHTTPRequestHandler):
         if auth.lower().startswith("bearer "):
             btok = auth[7:].strip()
             if btok:
-                return hmac.compare_digest(btok, self.state._token)
+                if hmac.compare_digest(btok, self.state._token):
+                    self._noah_api_key_context = None
+                    return True
+                # Generated Noah API keys are deliberately accepted only by the
+                # OpenAI-compatible surface, never by the broader remote-control API.
+                if parsed.path.startswith("/v1/"):
+                    try:
+                        from noah.api_keys import authenticate
+                        context = authenticate(btok)
+                    except Exception:
+                        context = None
+                    if context:
+                        self._noah_api_key_context = context
+                        return True
         q = parse_qs(parsed.query)
         qtok = q.get("token", [""])[0]
         if qtok:
@@ -2164,6 +2177,72 @@ class _Handler(BaseHTTPRequestHandler):
                 if k == "noah_tok" and v:
                     return hmac.compare_digest(v, self.state._token)
         return False
+
+    def _api_key_allows(self, scope: str, model: str = "") -> bool:
+        context = getattr(self, "_noah_api_key_context", None)
+        if context is None:
+            return True  # legacy device token; retain existing behavior
+        # Never expose generated bearer credentials over plaintext LAN HTTP.
+        # Loopback clients are local to this PC; remote clients need a TLS proxy.
+        try:
+            import ipaddress
+            import ssl
+            peer = ipaddress.ip_address(str(self.client_address[0]).split("%", 1)[0])
+            if not peer.is_loopback and not isinstance(self.connection, ssl.SSLSocket):
+                return False
+        except Exception:
+            return False
+        if scope not in (context.get("scopes") or []):
+            return False
+        allowed_models = context.get("models") or []
+        return not model or not allowed_models or model in allowed_models
+
+    def _openai_provider_map(self):
+        """Configured model IDs that this API can actually serve directly."""
+        from noah.brains import Router
+        from noah.config import load as load_cfg
+        cfg = load_cfg() or {}
+        brains = cfg.get("brains") or {}
+        router = Router(brains, cfg.get("privacy"))
+        mapping = {}
+        local_model = str(router.info().get("local_model") or "").strip()
+        cloud_model = str(router.info().get("cloud_model") or "").strip()
+        if local_model and router.local is not None:
+            mapping[local_model] = router.local
+        if cloud_model and router.cloud is not None:
+            mapping[cloud_model] = router.cloud
+        return router, mapping
+
+    def _sse_begin(self, req_id: str, model: str) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-transform")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Connection", "keep-alive")
+        self.end_headers()
+        self._sse_req_id = req_id
+        self._sse_model = model
+        self._sse_created = int(time.time())
+        self._sse_delta({"role": "assistant"})
+
+    def _sse_delta(self, delta: dict) -> None:
+        payload = {"id": getattr(self, "_sse_req_id", "chatcmpl-noah"),
+                   "object": "chat.completion.chunk",
+                   "created": getattr(self, "_sse_created", int(time.time())),
+                   "model": getattr(self, "_sse_model", "noah-local"),
+                   "choices": [{"index": 0, "delta": delta, "finish_reason": None}]}
+        self.wfile.write(("data: " + json.dumps(payload, ensure_ascii=False) + "\n\n").encode("utf-8"))
+        self.wfile.flush()
+
+    def _sse_finish(self) -> None:
+        payload = {"id": getattr(self, "_sse_req_id", "chatcmpl-noah"),
+                   "object": "chat.completion.chunk",
+                   "created": getattr(self, "_sse_created", int(time.time())),
+                   "model": getattr(self, "_sse_model", "noah-local"),
+                   "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+        self.wfile.write(("data: " + json.dumps(payload, ensure_ascii=False) + "\n\n").encode("utf-8"))
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
 
     def _json(self, code: int, payload: dict) -> None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -2621,21 +2700,33 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(raw_bytes)
             return
+        if parsed.path == "/api/keys":
+            # Management uses the existing full device token; generated keys
+            # cannot create or revoke credentials.
+            from noah.api_keys import list_keys
+            self._json(200, {"ok": True, "keys": list_keys()})
+            return
         if parsed.path == "/v1/models":
             if not self._token_ok(parsed):
                 self._json(401, {"error": "токен"})
                 return
-            models = [{"id": "noah-local", "object": "model", "created": int(time.time()), "owned_by": "noah"}]
+            if not self._api_key_allows("models:read"):
+                self._json(403, {"error": {"message": "API key scope does not allow model listing", "type": "permission_error"}})
+                return
+            now = int(time.time())
+            models = [{"id": "noah-local", "object": "model", "created": now, "owned_by": "noah"}]
             try:
-                from noah.brains import Router
-                from noah.config import load as _load_cfg
-                _rcfg = _load_cfg() or {}
-                info = Router(_rcfg.get("brains"), _rcfg.get("privacy")).info()
-                mname = str(info.get("chat_model") or info.get("local_model") or "").strip()
-                if mname and mname != "noah-local":
-                    models.append({"id": mname, "object": "model", "created": int(time.time()), "owned_by": "local"})
+                _router, _providers = self._openai_provider_map()
+                for _mname, _provider in sorted(_providers.items()):
+                    if _mname and _mname != "noah-local":
+                        models.append({"id": _mname, "object": "model", "created": now,
+                                       "owned_by": str(getattr(_provider, "provider", "local") or "local")})
             except Exception:
                 pass
+            key_ctx = getattr(self, "_noah_api_key_context", None)
+            if key_ctx is not None and key_ctx.get("models"):
+                allowed = set(key_ctx["models"])
+                models = [m for m in models if m.get("id") in allowed]
             self._json(200, {"object": "list", "data": models})
             return
         if parsed.path == "/api/share":
@@ -2686,6 +2777,26 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": "плохой JSON"})
             return
 
+        if parsed.path == "/api/keys":
+            from noah.api_keys import create_key, revoke_key
+            action = str(body.get("action") or "create").strip().lower()
+            try:
+                if action == "create":
+                    result = create_key(
+                        str(body.get("name") or ""),
+                        scopes=body.get("scopes") if isinstance(body.get("scopes"), list) else None,
+                        models=body.get("models") if isinstance(body.get("models"), list) else None,
+                        expires_in=body.get("expires_in"),
+                    )
+                    self._json(201, {"ok": True, "key": result})
+                elif action == "revoke":
+                    ok = revoke_key(str(body.get("id") or ""))
+                    self._json(200 if ok else 404, {"ok": ok})
+                else:
+                    self._json(400, {"ok": False, "error": "action must be create or revoke"})
+            except (TypeError, ValueError) as exc:
+                self._json(400, {"ok": False, "error": str(exc)})
+            return
         if parsed.path in ("/api/media", "/api/home", "/api/workflows/run", "/api/coach", "/api/companion_life"):
             from noah.remote.pwa import execute_remote_deck_action
             code, payload = execute_remote_deck_action(parsed.path, body)
@@ -2909,6 +3020,17 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, {"ok": ok, "active": _personas_mod.active_slug(), "message": msg})
             return
         if parsed.path == "/v1/chat/completions":
+            requested_model = str(body.get("model") or "noah-local").strip()
+            if not self._api_key_allows("chat:complete", requested_model):
+                self._json(403, {"error": {"message": "API key scope or model permission denied", "type": "permission_error"}})
+                return
+            try:
+                _router, _model_providers = self._openai_provider_map()
+            except Exception:
+                _router, _model_providers = None, {}
+            if requested_model != "noah-local" and requested_model not in _model_providers:
+                self._json(400, {"error": {"message": f"model '{requested_model}' is not available", "type": "model_not_found"}})
+                return
             msgs = body.get("messages")
             if not isinstance(msgs, list) or not msgs:
                 self._json(400, {"error": {"message": "messages array required"}})
@@ -2936,14 +3058,145 @@ class _Handler(BaseHTTPRequestHandler):
             if not prompt:
                 self._json(400, {"error": {"message": "empty user message"}})
                 return
+            if body.get("tools") or body.get("tool_choice") not in (None, "none"):
+                self._json(400, {"error": {"message": "Tool calling is not enabled for this API key", "type": "unsupported_feature"}})
+                return
+            if body.get("n", 1) != 1:
+                self._json(400, {"error": {"message": "Only n=1 is supported", "type": "unsupported_feature"}})
+                return
+            if requested_model == "noah-local" and len(msgs) > 1:
+                # The local assistant route accepts one prompt, so preserve the
+                # client's chat history as an explicit, bounded transcript.
+                _transcript = []
+                _total = 0
+                for _msg in msgs:
+                    if not isinstance(_msg, dict) or _msg.get("role") not in ("system", "developer", "user", "assistant"):
+                        continue
+                    _raw = _msg.get("content")
+                    if isinstance(_raw, list):
+                        _raw = "\n".join(str(x.get("text") or "") for x in _raw if isinstance(x, dict))
+                    _text = str(_raw or "").strip()
+                    if not _text:
+                        continue
+                    _line = f"{_msg['role']}: {_text}"
+                    _total += len(_line)
+                    if _total > 100_000:
+                        self._json(413, {"error": {"message": "Conversation exceeds the 100k character limit"}})
+                        return
+                    _transcript.append(_line)
+                prompt = "Conversation from API client (continue naturally, follow system/developer messages):\n" + "\n".join(_transcript)
             req_id = "chatcmpl-" + str(int(time.time() * 1000))
             self.state.record_usage("openai_api", prompt[:60])
-            r = self.state.ask_chat(prompt, req_id)
-            if not r.get("ok"):
-                self._json(504, {"error": {"message": r.get("answer") or "core timeout"}})
-                return
-            ans = str(r.get("answer") or "")
-            mdl_name = str(body.get("model") or r.get("brain") or "noah-local")
+            if requested_model == "noah-local":
+                r = self.state.ask_chat(prompt, req_id)
+                if not r.get("ok"):
+                    self._json(504, {"error": {"message": r.get("answer") or "core timeout"}})
+                    return
+                ans = str(r.get("answer") or "")
+                mdl_name = str(r.get("brain") or requested_model)
+            else:
+                # Explicit model IDs bypass Noah's auto-router and call only the
+                # selected configured provider. Tool execution is intentionally off.
+                direct_messages = []
+                for _msg in msgs:
+                    if not isinstance(_msg, dict) or _msg.get("role") not in ("system", "developer", "user", "assistant"):
+                        continue
+                    _content = _msg.get("content")
+                    if isinstance(_content, list):
+                        _content = "\n".join(str(x.get("text") or "") for x in _content if isinstance(x, dict))
+                    direct_messages.append({"role": _msg["role"], "content": str(_content or "")})
+                _sse_started = False
+                try:
+                    _provider = _model_providers[requested_model]
+                    if getattr(_provider, "requires_api_key", False):
+                        # One exact upstream request; avoid provider auto-fallbacks
+                        # that could bypass the API key's model allowlist.
+                        from noah.supervisor import guard_outbound_url
+                        import requests as _requests
+                        _url = str(getattr(_provider, "base_url", "") or "").rstrip("/") + "/chat/completions"
+                        _ok, _why = guard_outbound_url(_url, service="external OpenAI-compatible API")
+                        if not _ok:
+                            raise RuntimeError("Configured provider endpoint blocked by Noah security policy")
+                        _streaming = bool(body.get("stream"))
+                        _payload = {"model": str(getattr(_provider, "model", "") or requested_model),
+                                    "messages": direct_messages, "stream": _streaming}
+                        for _param in ("temperature", "top_p", "max_tokens", "presence_penalty", "frequency_penalty", "stop", "response_format"):
+                            if body.get(_param) is not None:
+                                _payload[_param] = body[_param]
+                        if body.get("max_completion_tokens") is not None and "max_tokens" not in _payload:
+                            _payload["max_tokens"] = body["max_completion_tokens"]
+                        _up = _requests.post(_url, headers=_provider._headers(), json=_payload,
+                                             timeout=(10, 120), stream=_streaming)
+                        if _up.status_code != 200:
+                            raise RuntimeError(f"upstream HTTP {_up.status_code}")
+                        if _streaming:
+                            self._sse_begin(req_id, requested_model)
+                            _sse_started = True
+                            for _raw_line in _up.iter_lines(decode_unicode=True):
+                                _line = _raw_line.decode("utf-8", errors="replace") if isinstance(_raw_line, bytes) else str(_raw_line or "")
+                                if not _line.startswith("data:"):
+                                    continue
+                                _event = _line[5:].strip()
+                                if _event == "[DONE]":
+                                    break
+                                try:
+                                    _packet = json.loads(_event)
+                                    _choice = (_packet.get("choices") or [{}])[0]
+                                    _delta = _choice.get("delta") or {}
+                                    if _delta.get("tool_calls"):
+                                        raise RuntimeError("upstream tool calls are not enabled")
+                                    _piece = _delta.get("content")
+                                    if _piece:
+                                        self._sse_delta({"content": str(_piece)})
+                                except json.JSONDecodeError:
+                                    continue
+                            self._sse_finish()
+                            _up.close()
+                            return
+                        _choice = (_up.json().get("choices") or [{}])[0]
+                        _message = _choice.get("message") or {}
+                        if _message.get("tool_calls"):
+                            self._json(400, {"error": {"message": "This endpoint does not execute model tool calls", "type": "unsupported_feature"}})
+                            return
+                        ans = str(_message.get("content") or "")
+                    else:
+                        if bool(body.get("stream")):
+                            self._sse_begin(req_id, requested_model)
+                            _sse_started = True
+                            _out = _provider.chat(
+                                direct_messages, tools=None,
+                                on_delta=lambda token: (self._sse_delta({"content": str(token)}) if token is not None else None),
+                                temperature=body.get("temperature"),
+                            )
+                        else:
+                            _out = _provider.chat(
+                                direct_messages, tools=None, temperature=body.get("temperature"),
+                            )
+                        ans = str(_out[0] or "")
+                        if len(_out) > 1 and _out[1]:
+                            if _sse_started:
+                                self.wfile.write(("data: " + json.dumps({"error": {"message": "Tool calls are unsupported"}}) + "\n\n").encode())
+                                self.wfile.write(b"data: [DONE]\n\n")
+                                self.wfile.flush()
+                            else:
+                                self._json(400, {"error": {"message": "This endpoint does not execute model tool calls", "type": "unsupported_feature"}})
+                            return
+                        if _sse_started:
+                            self._sse_finish()
+                            return
+                    mdl_name = requested_model
+                except Exception as exc:
+                    if _sse_started:
+                        try:
+                            err = {"error": {"message": f"Selected model failed: {type(exc).__name__}"}}
+                            self.wfile.write(("data: " + json.dumps(err) + "\n\n").encode("utf-8"))
+                            self.wfile.write(b"data: [DONE]\n\n")
+                            self.wfile.flush()
+                        except Exception:
+                            pass
+                    else:
+                        self._json(502, {"error": {"message": f"Selected model failed: {type(exc).__name__}", "type": "upstream_error"}})
+                    return
             if bool(body.get("stream")):
                 created_ts = int(time.time())
                 c1 = {

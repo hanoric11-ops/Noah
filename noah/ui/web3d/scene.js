@@ -3388,7 +3388,9 @@ function stepHumanoidBones(bones, fingers, nowS, dt, snapPose, pointerActive, br
     + bowPitch * 0.25 + tapNod + hoverAttentive + sleepBob + tiredDroop
     + sitSettle * 0.24 - sitLead * 0.14 + Math.sin(nowS * 0.47 + 1.2) * 0.004 * sitBlend
     - waveAnticipation * 0.010 + waveFollowThrough * 0.008;
-  const headYaw = swayY + (pointerActive ? state.lookX * 0.12 : 0.0)
+  // swayY already contains pointer gaze; adding lookX again double-counted the
+  // head turn (and VRM look-at already steers the eyes independently).
+  const headYaw = swayY
     + (actInfo.name === 'look_around' ? actInfo.env * Math.sin(actInfo.phase * Math.PI * 2.0) * 0.36 : 0.0)
     + shakeWave;
   const headRoll = wCurious * 0.20 + habitRoll + moodP.headRoll
