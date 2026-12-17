@@ -606,6 +606,32 @@ def test_generated_api_key_works_for_openai_clients_and_is_scoped(tmp_path, monk
             assert _private not in _usage_text
         assert all("model=" in detail for _, detail in usage_events)
 
+        monkeypatch.setattr(api_keys, "check_rate_limit", lambda *_a, **_kw: False)
+        limited_req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/chat/completions",
+            data=json.dumps({"model": "noah-local", "messages": [{"role": "user", "content": "rate test"}]}).encode(),
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, method="POST")
+        try:
+            urllib.request.urlopen(limited_req, timeout=5)
+            assert False, "expected per-key rate limit"
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 429
+            payload = json.loads(exc.read().decode())
+            assert payload["error"]["type"] == "rate_limit_error"
+
+        monkeypatch.setattr(api_keys, "check_rate_limit", lambda *_a, **_kw: True)
+        oversized_req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/chat/completions",
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json",
+                     "Content-Length": str(2 * 1024 * 1024 + 1)}, method="POST")
+        try:
+            urllib.request.urlopen(oversized_req, timeout=5)
+            assert False, "expected OpenAI body-size limit"
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 413
+            payload = json.loads(exc.read().decode())
+            assert payload["error"]["type"] == "request_too_large"
+
         revoked = _post(f"http://127.0.0.1:{port}/api/keys", {"action": "revoke", "id": created[1]["key"]["id"]}, admin_token)
         assert revoked[0] == 200
         try:

@@ -20,6 +20,9 @@ from typing import Any
 _LOCK = threading.RLock()
 _PREFIX = "noah_"
 _DEFAULT_SCOPES = ["models:read", "chat:complete"]
+_RATE_LIMITS: dict[str, list[float]] = {}
+_API_REQUESTS_PER_MINUTE = 60
+_API_RATE_WINDOW_S = 60.0
 
 
 def _store_path() -> Path:
@@ -108,6 +111,38 @@ def revoke_key(key_id: str) -> bool:
         if changed:
             _write(data)
     return changed
+
+
+def check_rate_limit(key_id: str, *, limit: int = _API_REQUESTS_PER_MINUTE,
+                     window_seconds: float = _API_RATE_WINDOW_S,
+                     now: float | None = None) -> bool:
+    """Allow at most ``limit`` calls per rolling window for one generated key.
+
+    The bucket is process-local and bounded; a restart clears it, while expiry
+    and revocation remain enforced by ``authenticate`` on every request.
+    """
+    identity = str(key_id or "").strip()
+    if not identity:
+        return False
+    limit = max(1, int(limit))
+    window = max(1.0, float(window_seconds))
+    timestamp = float(time.monotonic() if now is None else now)
+    cutoff = timestamp - window
+    with _LOCK:
+        # Periodic stale-bucket cleanup keeps this in-memory guard bounded even
+        # if clients rotate through many short-lived keys.
+        if len(_RATE_LIMITS) > 4096:
+            for stale_id in list(_RATE_LIMITS):
+                bucket = _RATE_LIMITS[stale_id]
+                if not bucket or bucket[-1] <= cutoff:
+                    _RATE_LIMITS.pop(stale_id, None)
+        bucket = _RATE_LIMITS.setdefault(identity, [])
+        while bucket and bucket[0] <= cutoff:
+            bucket.pop(0)
+        if len(bucket) >= limit:
+            return False
+        bucket.append(timestamp)
+        return True
 
 
 def authenticate(token: str) -> dict[str, Any] | None:
