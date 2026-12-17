@@ -599,24 +599,49 @@ class _PanelSettingsSectionsMixin:
         expires_at = result.get("expires_at")
         expiry_text = (expiry_label if expires_at else "без срока действия")
         base_url = f"http://127.0.0.1:{port}/v1"
+        relay_setup_needed = True
         try:
             relay_cfg = ((self.cfg.get("remote") or {}).get("relay") or {})
-            if relay_cfg.get("enabled") and relay_cfg.get("url"):
+            relay_url = str(relay_cfg.get("url") or "").strip()
+            relay_secret = str(relay_cfg.get("secret") or "").strip()
+            if relay_url and relay_secret:
+                # If relay credentials were saved previously, creating an
+                # external API key is enough to bring the outbound tunnel up.
+                # The tunnel itself is persistent in config and reconnects on
+                # future Noah launches.
+                if not relay_cfg.get("enabled"):
+                    from noah.config import load as _load_cfg, save as _save_cfg
+                    fresh_cfg = _load_cfg()
+                    fresh_relay = fresh_cfg.setdefault("remote", {}).setdefault("relay", {})
+                    fresh_relay.update(relay_cfg)
+                    fresh_relay["enabled"] = True
+                    _save_cfg(fresh_cfg)
+                    self.cfg = fresh_cfg
+                    relay_cfg = fresh_relay
+                self.bus.send({"type": "relay.reconnect"})
                 from urllib.parse import quote
                 from noah.remote.relay_client import relay_http_base_url
-                public_base = relay_http_base_url(str(relay_cfg.get("url") or ""))
+                public_base = relay_http_base_url(relay_url)
                 node_id = quote(str(relay_cfg.get("node_id") or "default"), safe="-_.")
                 if public_base:
                     base_url = (
                         f"{public_base.rstrip('/')}/n/{node_id}"
                         f"/k/{quote(str(result.get('id') or ''), safe='-_.')}/v1"
                     )
+                    relay_setup_needed = False
         except Exception:
             pass
         setup_text = (
             f"Base URL: {base_url}\n"
             f"API key: {result['key']}\n"
             f"Model: {chosen_model}"
+        )
+        relay_status_note = (
+            "\n\nРелей не настроен: этот 127.0.0.1 URL доступен только на этом ПК "
+            "и не сработает в Telegram-боте. Один раз укажите публичный HTTPS-релей "
+            "в настройках удалённого доступа."
+            if relay_setup_needed else
+            "\n\nПубличный адрес релея выбран автоматически; Noah подключает туннель."
         )
         msg.setText(
             "Скопируйте параметры сейчас: полный секрет больше не будет показан.\n\n"
@@ -628,6 +653,7 @@ class _PanelSettingsSectionsMixin:
             "публичный HTTPS URL: включите VPS-релей Noah или настройте HTTPS reverse proxy. "
             "Сгенерированный ключ Noah разрешает только указанные модели и API-маршруты; "
             "не передавайте его по обычному HTTP."
+            f"{relay_status_note}"
         )
         msg.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
         copy_btn = msg.addButton("Скопировать настройки", QMessageBox.ActionRole)
