@@ -170,6 +170,8 @@ Choose your platform to see setup instructions:
 
 **Fastest way:** run the graphical installer [`Noah-Setup-v1.0.exe`](https://github.com/hanoric11-ops/Noah/releases/download/v1.0/Noah-Setup-v1.0.exe) (lets you pick the app folder, AI models drive, and setup profile), or download standalone [`Noah.exe`](https://github.com/hanoric11-ops/Noah/releases/download/v1.0/Noah.exe) / [`Noah-v1.0-portable.zip`](https://github.com/hanoric11-ops/Noah/releases/download/v1.0/Noah-v1.0-portable.zip).
 
+**No separate Python, Ollama, or llama.cpp installation is required after setup.** On first launch, Noah automatically selects and downloads a local inference engine and AI model; this needs an internet connection and several gigabytes of free disk space. Downloading and setup happen in the background. Without internet, missing local AI files cannot be fetched; cloud mode, if selected, requires internet and your own API key. This is not an offline installer: the model is not included in the installer.
+
 **Run from source:**
 ```bat
 git clone https://github.com/hanoric11-ops/Noah.git

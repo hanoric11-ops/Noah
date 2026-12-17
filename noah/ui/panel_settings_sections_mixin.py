@@ -598,8 +598,26 @@ class _PanelSettingsSectionsMixin:
         msg.setIcon(QMessageBox.Information)
         expires_at = result.get("expires_at")
         expiry_text = (expiry_label if expires_at else "без срока действия")
+        base_url = f"http://127.0.0.1:{port}/v1"
+        relay_note = ""
+        try:
+            relay_cfg = ((self.cfg.get("remote") or {}).get("relay") or {})
+            if relay_cfg.get("enabled") and relay_cfg.get("url"):
+                from urllib.parse import quote
+                from noah.remote.relay_client import relay_http_base_url
+                public_base = relay_http_base_url(str(relay_cfg.get("url") or ""))
+                node_id = quote(str(relay_cfg.get("node_id") or "default"), safe="-_.")
+                if public_base:
+                    base_url = f"{public_base.rstrip('/')}/n/{node_id}/v1"
+                    if relay_cfg.get("client_key"):
+                        relay_note = (
+                            "\nРелей требует X-Relay-Key: этому сервису нужно позволять "
+                            "добавить такой заголовок; Noah API key не заменяет ключ релея."
+                        )
+        except Exception:
+            pass
         setup_text = (
-            f"Base URL: http://127.0.0.1:{port}/v1\n"
+            f"Base URL: {base_url}\n"
             f"API key: {result['key']}\n"
             f"Model: {chosen_model}"
         )
@@ -609,9 +627,11 @@ class _PanelSettingsSectionsMixin:
             f"Срок действия: {expiry_text}\n"
             "Scopes: models:read, chat:complete\n\n"
             "Доступ: только чат и список моделей. Для подключения приложение должно "
-            "работать на этом ПК, а мобильный/remote-пульт Noah — быть запущен. "
-            "Для другого устройства нужен защищённый HTTPS reverse proxy/relay; "
-            "не передавайте ключ по обычному HTTP в LAN/интернет."
+            "работать на этом ПК. Для стороннего сервиса из интернета нужен "
+            "публичный HTTPS URL: включите VPS-релей Noah или настройте HTTPS reverse proxy. "
+            "Сгенерированный ключ Noah разрешает только указанные модели и API-маршруты; "
+            "не передавайте его по обычному HTTP."
+            f"{relay_note}"
         )
         msg.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
         copy_btn = msg.addButton("Скопировать настройки", QMessageBox.ActionRole)
