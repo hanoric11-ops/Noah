@@ -442,9 +442,12 @@ def test_remote_openai_compat_and_pairdrop_share(tmp_path):
 
 def test_generated_api_key_works_for_openai_clients_and_is_scoped(tmp_path, monkeypatch):
     import socket
-    from noah import api_keys
+    from noah import api_keys, journal
     from noah.paths import set_data_dir_override
 
+    activity_events = []
+    monkeypatch.setattr(journal, "log", lambda where, action, detail="", **kw:
+                        activity_events.append((str(where), str(action), str(detail))))
     set_data_dir_override(str(tmp_path))
     monkeypatch.setattr(api_keys, "_store_path", lambda: tmp_path / "private_api_keys.json")
     s = socket.socket()
@@ -590,6 +593,12 @@ def test_generated_api_key_works_for_openai_clients_and_is_scoped(tmp_path, monk
             assert False, "expected model scope rejection"
         except urllib.error.HTTPError as exc:
             assert exc.code == 403
+
+        assert any(where == "api_activity" and action == "models.list" for where, action, _ in activity_events)
+        assert any(where == "api_activity" and action == "chat.complete" for where, action, _ in activity_events)
+        _audit_text = " ".join(detail for _, _, detail in activity_events)
+        for _private in (token, "hello", "selected route", "stream route", "upstream request", "Earlier question", "Now continue"):
+            assert _private not in _audit_text
 
         revoked = _post(f"http://127.0.0.1:{port}/api/keys", {"action": "revoke", "id": created[1]["key"]["id"]}, admin_token)
         assert revoked[0] == 200

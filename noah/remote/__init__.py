@@ -2178,6 +2178,22 @@ class _Handler(BaseHTTPRequestHandler):
                     return hmac.compare_digest(v, self.state._token)
         return False
 
+    def _log_api_activity(self, action: str, *, model: str = "", outcome: str = "ok") -> None:
+        """Audit generated-key API use without recording prompts, replies, or secrets."""
+        context = getattr(self, "_noah_api_key_context", None)
+        if context is None:
+            return
+        try:
+            from noah import journal
+            key_id = str(context.get("id") or "unknown")[:32]
+            safe_model = " ".join(str(model or "").split())[:100]
+            journal.log(
+                "api_activity", str(action)[:80],
+                detail=f"key_id={key_id} model={safe_model or '-'} outcome={str(outcome)[:32]}",
+            )
+        except Exception:
+            pass
+
     def _api_key_allows(self, scope: str, model: str = "") -> bool:
         context = getattr(self, "_noah_api_key_context", None)
         if context is None:
@@ -2243,6 +2259,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(("data: " + json.dumps(payload, ensure_ascii=False) + "\n\n").encode("utf-8"))
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
+        self._log_api_activity("chat.complete", model=getattr(self, "_sse_model", ""), outcome="ok_stream")
 
     def _json(self, code: int, payload: dict) -> None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -2711,6 +2728,7 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(401, {"error": "токен"})
                 return
             if not self._api_key_allows("models:read"):
+                self._log_api_activity("models.list", outcome="denied_scope")
                 self._json(403, {"error": {"message": "API key scope does not allow model listing", "type": "permission_error"}})
                 return
             now = int(time.time())
@@ -2727,6 +2745,7 @@ class _Handler(BaseHTTPRequestHandler):
             if key_ctx is not None and key_ctx.get("models"):
                 allowed = set(key_ctx["models"])
                 models = [m for m in models if m.get("id") in allowed]
+            self._log_api_activity("models.list", outcome=f"ok count={len(models)}")
             self._json(200, {"object": "list", "data": models})
             return
         if parsed.path == "/api/share":
@@ -3022,6 +3041,7 @@ class _Handler(BaseHTTPRequestHandler):
         if parsed.path == "/v1/chat/completions":
             requested_model = str(body.get("model") or "noah-local").strip()
             if not self._api_key_allows("chat:complete", requested_model):
+                self._log_api_activity("chat.complete", model=requested_model, outcome="denied_scope_or_model")
                 self._json(403, {"error": {"message": "API key scope or model permission denied", "type": "permission_error"}})
                 return
             try:
@@ -3029,6 +3049,7 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception:
                 _router, _model_providers = None, {}
             if requested_model != "noah-local" and requested_model not in _model_providers:
+                self._log_api_activity("chat.complete", model=requested_model, outcome="model_not_found")
                 self._json(400, {"error": {"message": f"model '{requested_model}' is not available", "type": "model_not_found"}})
                 return
             msgs = body.get("messages")
@@ -3186,6 +3207,8 @@ class _Handler(BaseHTTPRequestHandler):
                             return
                     mdl_name = requested_model
                 except Exception as exc:
+                    self._log_api_activity("chat.complete", model=requested_model,
+                                           outcome=f"failed_{type(exc).__name__}")
                     if _sse_started:
                         try:
                             err = {"error": {"message": f"Selected model failed: {type(exc).__name__}"}}
@@ -3232,7 +3255,9 @@ class _Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(sse_body)))
                 self.end_headers()
                 self.wfile.write(sse_body)
+                self._log_api_activity("chat.complete", model=mdl_name, outcome="ok_stream_buffered")
                 return
+            self._log_api_activity("chat.complete", model=mdl_name, outcome="ok")
             self._json(200, {
                 "id": req_id,
                 "object": "chat.completion",
