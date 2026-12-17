@@ -518,9 +518,10 @@ class _PanelSettingsMixin:
         v.addWidget(cap)
         # v0.9.17: чёрный ящик на виду — путь, открыть папку, показать в окне
         self._journal_path = journal.path()
-        _jlbl = QLabel(f"Чёрный ящик: {self._journal_path} — при любом сбое "
-                       f"этот файл и отчёты data/crash_*.log можно прислать, "
-                       f"и причина будет видна.")
+        _jlbl = QLabel(f"Локальный журнал событий: {self._journal_path}. Он не является "
+                       f"полным аудитом прочитанных/изменённых данных; сообщения и содержимое "
+                       f"экрана сюда не записываются. При сбое приложите этот файл и отчёт "
+                       f"data/crash/crash_*.log.")
         _jlbl.setObjectName("pageSub")
         _jlbl.setWordWrap(True)
         v.addWidget(_jlbl)
@@ -536,12 +537,25 @@ class _PanelSettingsMixin:
         _jrow.addWidget(btn_j_show)
         _jrow.addWidget(btn_j_open)
         v.addLayout(_jrow)
+        filter_row = QHBoxLayout()
+        self._activity_filter = QComboBox()
+        self._activity_filter.addItems([
+            "Все события", "Ошибки", "Доступ и сеть", "Голос и экран", "Действия и инструменты",
+        ])
+        self._activity_filter.currentIndexChanged.connect(self._render_activity_log)
+        filter_row.addWidget(self._activity_filter)
+        self._activity_search = QLineEdit()
+        self._activity_search.setPlaceholderText("Фильтр по подсистеме или тексту события…")
+        self._activity_search.textChanged.connect(self._render_activity_log)
+        filter_row.addWidget(self._activity_search, 1)
+        v.addLayout(filter_row)
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
         self.log_view.setStyleSheet(
             "font-family: 'Cascadia Code', 'Consolas', monospace; font-size: 12px;")
-        self.log_view.setPlaceholderText("Здесь появится журнал всех действий Ной с результатами…")
+        self.log_view.setPlaceholderText("Здесь появится журнал событий…")
         v.addWidget(self.log_view)
+        self._activity_lines: list[str] = []
         return w
 
     def _open_journal_folder(self) -> None:
@@ -553,11 +567,30 @@ class _PanelSettingsMixin:
             journal.error("панель", "не удалось открыть папку журналов", exc=e)
 
     def _load_journal_into_view(self) -> None:
-        """Показать последние 200 строк журнала прямо на этой странице."""
+        """Load a privacy-safe event tail, then render the selected Activity View filter."""
         try:
-            self.log_view.setPlainText(journal.tail(200))
+            self._activity_lines = journal.tail(1000).splitlines()
+            self._render_activity_log()
         except Exception as e:
             self.log_view.setPlainText(f"журнал недоступен: {e}")
+
+    def _render_activity_log(self, *_args) -> None:
+        """Filter the local event log without modifying or uploading its contents."""
+        lines = list(getattr(self, "_activity_lines", []))
+        category = self._activity_filter.currentIndex() if hasattr(self, "_activity_filter") else 0
+        query = self._activity_search.text().strip().casefold() if hasattr(self, "_activity_search") else ""
+        groups = {
+            1: (" [!]", "ошибка", "error", "сбой"),
+            2: ("api", "ключ", "доступ", "remote", "relay", "пульт", "сеть"),
+            3: ("голос", "микрофон", "экран", "зрение", "voice", "screensense"),
+            4: ("действие", "инструмент", "action", "tool", "команда"),
+        }
+        markers = groups.get(category, ())
+        visible = [line for line in lines
+                   if (not markers or any(marker in line.casefold() for marker in markers))
+                   and (not query or query in line.casefold())]
+        self.log_view.setPlainText("\\n".join(visible[-1000:]) if visible
+                                   else "Нет событий по выбранному фильтру.")
 
     def _page_scroll(self, inner: QWidget) -> QWidget:
         """Обёртка-прокрутка: ничего не теряется на маленьких окнах."""

@@ -282,6 +282,41 @@ def test_panel_module_imports_with_stub_qt():
         assert not collisions, f"Повторяющиеся методы Panel mixins: {collisions}"
 
 
+def test_activity_view_filters_local_journal_lines():
+    """Activity View filtering stays local and supports categories plus text search."""
+    from types import SimpleNamespace
+
+    class _Filter:
+        def __init__(self, value):
+            self.value = value
+        def currentIndex(self):
+            return self.value
+
+    class _Text:
+        def __init__(self, value):
+            self.value = value
+        def text(self):
+            return self.value
+
+    class _View:
+        def setPlainText(self, value):
+            self.value = value
+
+    with stub_qt_panel() as mod:
+        panel = SimpleNamespace(
+            _activity_lines=[
+                "2026-01-01 [i] голос: уши запущены",
+                "2026-01-01 [!] панель: ошибка запуска",
+                "2026-01-01 [i] api: ключ отозван",
+            ],
+            _activity_filter=_Filter(1),
+            _activity_search=_Text("ошибка"),
+            log_view=_View(),
+        )
+        mod.Panel._render_activity_log(panel)
+        assert panel.log_view.value == "2026-01-01 [!] панель: ошибка запуска"
+
+
 def test_bus_dispatch_has_one_handler_for_each_message_type():
     """Диспетчер покрывает все типы сообщений ровно одним специализированным обработчиком."""
     from tests.panel_source import panel_implementation_source
