@@ -106,9 +106,11 @@ def test_remote_appframe_sandbox_and_scoped_ptok_isolation(tmp_path, monkeypatch
     # while the local server still performs its own authentication afterwards.
     from noah import api_keys
     monkeypatch.setattr(api_keys, "_store_path", lambda: tmp_path / "private_api_keys.json")
-    relay_key = api_keys.create_key(
+    relay_key_data = api_keys.create_key(
         "relay client", scopes=["models:read", "chat:complete"], models=["noah-local"]
-    )["key"]
+    )
+    relay_key = relay_key_data["key"]
+    relay_key_id = relay_key_data["id"]
     api_headers = {"Authorization": f"Bearer {relay_key}"}
     ok_models, code_models, _ = verify_tunnel_client_auth(
         path="/v1/models", method="GET", query="", headers=api_headers,
@@ -120,6 +122,17 @@ def test_remote_appframe_sandbox_and_scoped_ptok_isolation(tmp_path, monkeypatch
         local_token=master_tok, trusted_devices=["only-phone"],
     )
     assert ok_chat and code_chat == 200
+    scoped_path = f"/k/{relay_key_id}/v1/chat/completions"
+    ok_scoped, code_scoped, _ = verify_tunnel_client_auth(
+        path=scoped_path, method="POST", query="", headers=api_headers,
+        local_token=master_tok, trusted_devices=["only-phone"],
+    )
+    assert ok_scoped and code_scoped == 200
+    bad_scoped, code_bad_scoped, _ = verify_tunnel_client_auth(
+        path=f"/k/{'0' * 32}/v1/chat/completions", method="POST", query="",
+        headers=api_headers, local_token=master_tok,
+    )
+    assert not bad_scoped and code_bad_scoped == 401
     for path, method in (("/api/status", "GET"), ("/v1/chat/completions", "GET"),
                          ("/v1/models", "POST")):
         ok_api, code_api, _ = verify_tunnel_client_auth(
