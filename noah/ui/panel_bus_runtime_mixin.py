@@ -89,30 +89,6 @@ class _PanelBusRuntimeMixin:
 
 
 
-    @staticmethod
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
     def _fit_active_settings_tab(self, *_args) -> None:
         tabs = getattr(self, "_settings_tabs", None)
         if tabs is None:
