@@ -172,16 +172,25 @@ def verify_tunnel_client_auth(
     auth = norm_hdrs.get("authorization", "").strip()
     bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
     method = str(method or "").upper()
-    api_route = str(path or "") == "/v1/models" or str(path or "") == "/v1/chat/completions"
+    request_path = str(path or "")
+    scoped_key_id = ""
+    if request_path.startswith("/k/"):
+        key_id, sep, remainder = request_path[3:].partition("/")
+        if sep and key_id and remainder.startswith("v1/"):
+            scoped_key_id = key_id
+            request_path = "/" + remainder
+    api_route = request_path in ("/v1/models", "/v1/chat/completions")
     if not ok_master and bearer.startswith("noah_") and api_route:
         try:
             from noah.api_keys import authenticate as _authenticate_api_key
             api_key_context = _authenticate_api_key(bearer)
         except Exception:
             api_key_context = None
-        required_scope = "models:read" if str(path or "") == "/v1/models" else "chat:complete"
-        expected_method = "GET" if str(path or "") == "/v1/models" else "POST"
+        required_scope = "models:read" if request_path == "/v1/models" else "chat:complete"
+        expected_method = "GET" if request_path == "/v1/models" else "POST"
         if (api_key_context
+                and (not scoped_key_id or hmac.compare_digest(
+                    str(api_key_context.get("id") or ""), scoped_key_id))
                 and required_scope in (api_key_context.get("scopes") or [])
                 and method == expected_method):
             ok_master = True
@@ -386,6 +395,13 @@ class RelayTunnelClient:
                 "headers": {"Content-Type": "application/json; charset=utf-8"},
                 "body_b64": base64.b64encode(err_body).decode("ascii"),
             }]
+
+        # Per-key public URLs use /k/<key-id>/v1/...; strip the relay-only
+        # key namespace before forwarding to the local OpenAI-compatible API.
+        if path.startswith("/k/"):
+            key_id, sep, remainder = path[3:].partition("/")
+            if sep and key_id and remainder.startswith("v1/"):
+                path = "/" + remainder
 
         try:
             body = base64.b64decode(body_b64) if body_b64 else b""

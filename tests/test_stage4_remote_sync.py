@@ -138,6 +138,61 @@ def test_relay_url_helpers_and_hmac_replay_protection():
     assert ok_bad is False
 
 
+def test_vps_relay_routes_stable_per_key_openai_endpoints(tmp_path):
+    """Публичный stable URL-путь ключа проксируется только для совпадающего Noah API key."""
+    from noah import api_keys
+
+    set_data_dir_override(str(tmp_path))
+    relay_secret = "per-key-relay-secret"
+    noah_token = "local-device-token"
+    key = api_keys.create_key(
+        "external bot", scopes=["models:read", "chat:complete"], models=["noah-local"]
+    )
+    relay = NoahRelayServer(
+        host="127.0.0.1", port=0, secret=relay_secret, client_key="relay-private-key"
+    )
+    runner = _RelayLoopRunner(relay)
+    relay_port = runner.start()
+    srv = RemoteServer(port=_free_port(), token=noah_token, relay_cfg={"enabled": False})
+    srv.state.ask_chat = lambda text, rid: {"ok": True, "answer": f"echo:{text}", "brain": "noah-local"}
+    srv.start()
+    try:
+        status = configure_relay(
+            enabled=True,
+            url=f"ws://127.0.0.1:{relay_port}/ws/pc",
+            secret=relay_secret,
+            node_id="pc-per-key",
+            local_port=srv.port,
+            local_token=noah_token,
+        )
+        deadline = time.time() + 6.0
+        while time.time() < deadline and not get_relay_status().get("connected"):
+            time.sleep(0.05)
+        assert get_relay_status().get("connected") is True, status
+
+        base = f"http://127.0.0.1:{relay_port}/n/pc-per-key/k/{key['id']}/v1"
+        auth = {"Authorization": f"Bearer {key['key']}"}
+        code_models, _, raw_models = _http_req(f"{base}/models", headers=auth)
+        assert code_models == 200
+        assert any(m["id"] == "noah-local" for m in json.loads(raw_models)["data"])
+
+        code_chat, _, raw_chat = _http_req(
+            f"{base}/chat/completions", method="POST",
+            body={"model": "noah-local", "messages": [{"role": "user", "content": "hello"}]},
+            headers=auth,
+        )
+        assert code_chat == 200
+        assert json.loads(raw_chat)["choices"][0]["message"]["content"] == "echo:hello"
+
+        wrong_base = f"http://127.0.0.1:{relay_port}/n/pc-per-key/k/{'0' * 32}/v1"
+        code_wrong, _, _ = _http_req(f"{wrong_base}/models", headers=auth)
+        assert code_wrong == 401
+    finally:
+        srv.stop()
+        runner.stop()
+        set_data_dir_override("")
+
+
 def test_vps_relay_end_to_end_proxy_auth_and_chunked_pairdrop(tmp_path):
     set_data_dir_override(str(tmp_path))
     relay_secret = "e2e-relay-secret-xyz"

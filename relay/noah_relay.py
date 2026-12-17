@@ -371,14 +371,36 @@ class NoahRelayServer:
             writer, status, {"Content-Type": "application/json; charset=utf-8"}, raw
         )
 
-    def _check_client_key(self, headers: dict[str, str], query_str: str) -> bool:
+    def _check_client_key(
+        self, headers: dict[str, str], query_str: str, *, method: str = "", path: str = "",
+    ) -> bool:
         if not self.client_key:
             return True
         got = headers.get("x-relay-key", "")
         if not got and query_str:
             q = parse_qs(query_str)
             got = (q.get("relay_key") or [""])[0]
-        return bool(got and hmac.compare_digest(got, self.client_key))
+        if got and hmac.compare_digest(got, self.client_key):
+            return True
+
+        # A narrowly scoped Noah API credential can authenticate its own
+        # per-key OpenAI route; the attached PC validates it before serving.
+        # This lets OpenAI clients (which usually cannot add X-Relay-Key) use
+        # the public relay without weakening other relay/mobile endpoints.
+        auth = str(headers.get("authorization") or "").strip()
+        bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        if not bearer.startswith("noah_") or len(bearer) < 40:
+            return False
+        if str(method or "").upper() not in ("GET", "POST"):
+            return False
+        segments = str(path or "").strip("/").split("/")
+        if (len(segments) not in (6, 7) or segments[0] != "n" or not segments[1]
+                or segments[2] != "k" or not segments[3] or segments[4] != "v1"):
+            return False
+        return (method.upper() == "GET" and len(segments) == 6 and segments[5] == "models") or (
+            method.upper() == "POST" and len(segments) == 7
+            and segments[5:] == ["chat", "completions"]
+        )
 
     def _resolve_node_and_path(
         self, parsed_path: str, headers: dict[str, str], query_str: str
@@ -428,7 +450,7 @@ class NoahRelayServer:
                 })
                 return
 
-            if not self._check_client_key(headers, parsed.query):
+            if not self._check_client_key(headers, parsed.query, method=method, path=parsed.path):
                 await self._write_json(writer, 401, {"ok": False, "error": "Неверный X-Relay-Key."})
                 return
 

@@ -599,7 +599,6 @@ class _PanelSettingsSectionsMixin:
         expires_at = result.get("expires_at")
         expiry_text = (expiry_label if expires_at else "без срока действия")
         base_url = f"http://127.0.0.1:{port}/v1"
-        relay_note = ""
         try:
             relay_cfg = ((self.cfg.get("remote") or {}).get("relay") or {})
             if relay_cfg.get("enabled") and relay_cfg.get("url"):
@@ -608,12 +607,10 @@ class _PanelSettingsSectionsMixin:
                 public_base = relay_http_base_url(str(relay_cfg.get("url") or ""))
                 node_id = quote(str(relay_cfg.get("node_id") or "default"), safe="-_.")
                 if public_base:
-                    base_url = f"{public_base.rstrip('/')}/n/{node_id}/v1"
-                    if relay_cfg.get("client_key"):
-                        relay_note = (
-                            "\nРелей требует X-Relay-Key: этому сервису нужно позволять "
-                            "добавить такой заголовок; Noah API key не заменяет ключ релея."
-                        )
+                    base_url = (
+                        f"{public_base.rstrip('/')}/n/{node_id}"
+                        f"/k/{quote(str(result.get('id') or ''), safe='-_.')}/v1"
+                    )
         except Exception:
             pass
         setup_text = (
@@ -631,7 +628,6 @@ class _PanelSettingsSectionsMixin:
             "публичный HTTPS URL: включите VPS-релей Noah или настройте HTTPS reverse proxy. "
             "Сгенерированный ключ Noah разрешает только указанные модели и API-маршруты; "
             "не передавайте его по обычному HTTP."
-            f"{relay_note}"
         )
         msg.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
         copy_btn = msg.addButton("Скопировать настройки", QMessageBox.ActionRole)
