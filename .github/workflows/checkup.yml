@@ -1,7 +1,7 @@
-# Полный облачный чекап проекта «Ной» (без использования локального ПК владельца):
+# Полный чекап проекта «Ной» на self-hosted раннере «noah» (Windows):
 # проверка чистоты релиза, синтаксис (compileall), pyflakes (undefined names),
 # весь набор pytest, самопроверка Разума (34/34) и диагностика голоса (--no-mic).
-# Запускается на облачном runner windows-latest на каждый пуш в main/arena/* и вручную.
+# Запускается на self-hosted runner на каждый пуш в main/arena/* и вручную.
 name: Noah Checkup
 
 on:
@@ -15,15 +15,88 @@ permissions:
 
 jobs:
   checkup:
-    runs-on: windows-latest
+    runs-on: self-hosted
     timeout-minutes: 40
     env:
       QT_QPA_PLATFORM: "offscreen"
       PYTHONIOENCODING: "utf-8"
       PYTHONUTF8: "1"
     steps:
+      # Диагностика раннера: полный отчёт уходит аннотацией (читается через API,
+      # т.к. логи раннеров недоступны из песочницы) и комментарием к коммиту
+      # (только при ручном dispatch, чтобы не спамить на каждый пуш).
+      - name: Probe runner environment
+        if: runner.os == 'Windows'
+        shell: powershell
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Continue"
+          [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+          $lines = @()
+          $lines += "runner=$env:RUNNER_NAME os=$env:RUNNER_OS-$env:RUNNER_ARCH host=$env:COMPUTERNAME user=$([System.Environment]::UserName)"
+          $lines += "win=$([System.Environment]::OSVersion.VersionString) ps=$($PSVersionTable.PSVersion)"
+          foreach ($c in @('git','bash','python','py','gh','choco','cmake','java','node','curl','unzip')) {
+            $cmd = Get-Command $c -ErrorAction SilentlyContinue
+            if ($cmd) { $lines += "$c=$($cmd.Source)" } else { $lines += "$c=MISSING" }
+          }
+          foreach ($c in @('git','bash','python','gh','cmake')) {
+            try { $v = (& $c --version 2>&1 | Select-Object -First 1); if ($v) { $lines += "${c}ver=$v" } } catch {}
+          }
+          $lines += "ISCC_x86=$(Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')"
+          $lines += "ISCC_x64=$(Test-Path 'C:\Program Files\Inno Setup 6\ISCC.exe')"
+          $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+          $lines += "admin=$($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))"
+          foreach ($key in @('NOAH_DATA_DIR','NOAH_CI_CACHE','RUNNER_TOOL_CACHE')) {
+            $configured = -not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($key, 'Machine'))
+            $lines += "machine_${key}_configured=$configured"
+          }
+          $lines += "JAVA_HOME=$env:JAVA_HOME ANDROID_HOME=$env:ANDROID_HOME"
+          $lines += "workspace=$env:GITHUB_WORKSPACE hasgit=$(Test-Path (Join-Path $env:GITHUB_WORKSPACE '.git'))"
+          try { $lines += "diskC_freeGB=$([math]::Round((Get-PSDrive C).Free / 1GB, 1))" } catch {}
+          Write-Output ("::notice title=Runner probe::" + ($lines -join '%0A'))
+          $report = $lines -join "`r`n"
+          try { Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ('### Runner probe' + "`r`n" + '```' + "`r`n" + $report + "`r`n" + '```') } catch {}
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            try {
+              $ErrorActionPreference = "Stop"
+              $payload = @{ body = ('### Runner probe' + "`r`n" + '```' + "`r`n" + $report + "`r`n" + '```') } | ConvertTo-Json
+              Invoke-RestMethod -Method Post -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_SHA/comments" -Headers @{ Authorization = "token $env:GITHUB_TOKEN"; Accept = 'application/vnd.github+json' } -ContentType 'application/json; charset=utf-8' -Body ([System.Text.Encoding]::UTF8.GetBytes($payload)) | Out-Null
+              Write-Output "commit comment posted"
+            } catch { Write-Output "commit comment failed: $_" }
+          }
+
+      # shell: bash резолвится через PATH; на self-hosted раннере Git Bash
+      # может не быть в PATH — добавляем в GITHUB_PATH до шагов checkout/pytest.
+      - name: Ensure bash in PATH (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          if (Get-Command bash -ErrorAction SilentlyContinue) {
+            Write-Host "bash already in PATH: $((Get-Command bash).Source)"
+            exit 0
+          }
+          $candidates = @()
+          $git = Get-Command git -ErrorAction SilentlyContinue
+          if ($git) { $candidates += (Join-Path (Split-Path (Split-Path $git.Source -Parent) -Parent) 'bin') }
+          $candidates += 'C:\Program Files\Git\bin'
+          $candidates += 'C:\Program Files (x86)\Git\bin'
+          $candidates += (Join-Path $env:LOCALAPPDATA 'Programs\Git\bin')
+          foreach ($p in ($candidates | Select-Object -Unique)) {
+            if ($p -and (Test-Path (Join-Path $p 'bash.exe'))) {
+              Add-Content -Path $env:GITHUB_PATH -Value $p
+              Write-Host "Added to GITHUB_PATH: $p"
+              exit 0
+            }
+          }
+          Write-Host "::error::Git Bash (bash.exe) not found on runner"
+          exit 1
+
       # Внешние actions запрещены политикой репозитория — checkout
       # выполняется обычным git-шагом, node-actions лежат локально.
+      # git clean воспроизводит поведение actions/checkout (clean: true):
+      # на self-hosted раннере рабочая папка живёт между запусками.
       - name: Checkout
         shell: bash
         env:
@@ -34,6 +107,7 @@ jobs:
           URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           if git remote get-url origin >/dev/null 2>&1; then git remote set-url origin "$URL"; else git remote add origin "$URL"; fi
           git fetch --depth 1 origin "$GITHUB_SHA" || git fetch --depth 1 origin "$GITHUB_REF"
+          git clean -ffdx
           git checkout --force FETCH_HEAD
 
       - uses: ./.github/actions/setup-python
@@ -104,7 +178,7 @@ jobs:
         shell: bash
         run: |
           {
-            echo "## Noah Cloud Checkup (windows-latest)"
+            echo "## Noah Cloud Checkup (self-hosted · noah)"
             echo ""
             if [ -f pytest_out.txt ]; then
               echo "### Pytest"
@@ -150,7 +224,7 @@ jobs:
           script: |
             const fs = require('fs');
             const parts = [
-              `### Noah Checkup (\`windows-latest\` · **${process.env.JOB_STATUS}**)`,
+              `### Noah Checkup (\`self-hosted\` · **${process.env.JOB_STATUS}**)`,
               `- Run URL: ${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`
             ];
             if (fs.existsSync('pytest_out.txt')) {

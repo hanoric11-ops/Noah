@@ -11,16 +11,59 @@ on:
 jobs:
   build-native:
     strategy:
+      fail-fast: false
       matrix:
         include:
-          - os: windows-latest
+          # Windows-сборка — на self-hosted раннере «noah» (без минут биллинга).
+          - os: self-hosted
             name: windows-x64
+          # Linux-лега — облачный ubuntu-latest; до восстановления биллинга
+          # (Actions spending limit / платежи) эти джобы не стартуют.
           - os: ubuntu-latest
             name: linux-x64
     runs-on: ${{ matrix.os }}
     steps:
+      # shell: bash резолвится через PATH — на self-hosted раннере Git Bash
+      # может не быть в PATH.
+      - name: Ensure bash in PATH (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $gitCmd = Get-Command git -ErrorAction SilentlyContinue
+          $candidates = @()
+          if ($gitCmd) { $candidates += (Join-Path (Split-Path (Split-Path $gitCmd.Source -Parent) -Parent) 'bin') }
+          $candidates += 'C:\Program Files\Git\bin'
+          $candidates += 'C:\Program Files (x86)\Git\bin'
+          $candidates += (Join-Path $env:LOCALAPPDATA 'Programs\Git\bin')
+          foreach ($p in ($candidates | Select-Object -Unique)) {
+            if ($p -and (Test-Path (Join-Path $p 'bash.exe'))) {
+              Add-Content -Path $env:GITHUB_PATH -Value $p
+              Write-Host "Added to GITHUB_PATH: $p"
+              exit 0
+            }
+          }
+          if (Get-Command bash -ErrorAction SilentlyContinue) { Write-Host "bash already in PATH"; exit 0 }
+          Write-Host "::error::bash.exe not found on runner — install Git for Windows"
+          exit 1
+
+      # На личной машине cmake может отсутствовать — качаем официальный zip.
+      - name: Ensure CMake (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          if (Get-Command cmake -ErrorAction SilentlyContinue) {
+            Write-Host "cmake already in PATH: $((Get-Command cmake).Source)"
+            exit 0
+          }
+          $zip = Join-Path $env:RUNNER_TEMP 'cmake.zip'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/Kitware/CMake/releases/download/v3.31.4/cmake-3.31.4-windows-x86_64.zip' -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $env:RUNNER_TEMP -Force
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:RUNNER_TEMP 'cmake-3.31.4-windows-x86_64\bin')
+          Write-Host "cmake 3.31.4 unpacked to RUNNER_TEMP"
+
       # Внешние actions запрещены политикой репозитория — checkout
       # выполняется обычным git-шагом (bash есть и на windows-, и на ubuntu-раннерах).
+      # git clean воспроизводит поведение actions/checkout (clean: true).
       - name: Checkout
         shell: bash
         env:
@@ -31,12 +74,15 @@ jobs:
           URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           if git remote get-url origin >/dev/null 2>&1; then git remote set-url origin "$URL"; else git remote add origin "$URL"; fi
           git fetch --depth 1 origin "$GITHUB_SHA" || git fetch --depth 1 origin "$GITHUB_REF"
+          git clean -ffdx
           git checkout --force FETCH_HEAD
 
       - name: Configure CMake
+        shell: bash
         run: cmake -S native -B native/build -DCMAKE_BUILD_TYPE=Release
 
       - name: Build shared libraries
+        shell: bash
         run: cmake --build native/build --config Release
 
       - name: Upload native artifacts
