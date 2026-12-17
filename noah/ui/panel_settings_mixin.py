@@ -46,6 +46,7 @@ from noah import i18n as i18nmod
 from noah import journal
 
 import os
+import time
 
 from noah import supervisor as supervisor_mod
 
@@ -92,6 +93,7 @@ class _PanelSettingsMixin:
         _t1_sc, _t1_cnt, iv_isl = _mk_settings_tab()
         _t2_sc, _t2_cnt, iv_voice = _mk_settings_tab()
         _t3_sc, _t3_cnt, iv_sys = _mk_settings_tab()
+        _t4_sc, _t4_cnt, iv_access = _mk_settings_tab()
         iv = iv_main  # для совместимости создания секций; ниже раскладываем по вкладкам
 
         _spec_boxes, gb_selfdev, gb_usage, gb_integ, gb_ss = self._build_settings_core_sections(w, iv)
@@ -331,6 +333,8 @@ class _PanelSettingsMixin:
         self._settings_tabs.addTab(_t1_sc, "Островок, Обучение и Мобильный")
         self._settings_tabs.addTab(_t2_sc, "Голос и Зрение")
         self._settings_tabs.addTab(_t3_sc, "Ядро, Файлы и Защита")
+        self._build_access_overview(iv_access)
+        self._settings_tabs.addTab(_t4_sc, "Доступ и приватность")
         self._settings_tabs.currentChanged.connect(self._fit_active_settings_tab)
         self._reg_i18n(self._settings_tabs, "settings.tab.main", "tab:0")
         self._reg_i18n(self._settings_tabs, "settings.tab.island", "tab:1")
@@ -353,6 +357,71 @@ class _PanelSettingsMixin:
         self._settings_autosave.timeout.connect(lambda: self._save_settings(silent=True))
         self._bind_settings_autosave()
         return w
+
+    def _build_access_overview(self, layout) -> None:
+        """Single-page, read-only overview of currently enabled privacy access."""
+        box = QGroupBox("Что сейчас разрешено Ною")
+        box_layout = QVBoxLayout(box)
+        box_layout.setSpacing(8)
+        intro = QLabel(
+            "Сводка настроек доступа. Это не означает, что микрофон или экран "
+            "активны прямо сейчас: показаны только включённые режимы и разрешения."
+        )
+        intro.setObjectName("pageSub")
+        intro.setWordWrap(True)
+        box_layout.addWidget(intro)
+        self._access_overview_label = QLabel()
+        self._access_overview_label.setObjectName("pageSub")
+        self._access_overview_label.setWordWrap(True)
+        box_layout.addWidget(self._access_overview_label)
+        row = QHBoxLayout()
+        refresh = QPushButton("Обновить сводку")
+        refresh.clicked.connect(self._refresh_access_overview)
+        row.addWidget(refresh)
+        voice = QPushButton("Настройки голоса и зрения")
+        voice.clicked.connect(lambda: self._settings_tabs.setCurrentIndex(2))
+        row.addWidget(voice)
+        security = QPushButton("Настройки защиты")
+        security.clicked.connect(lambda: self._settings_tabs.setCurrentIndex(3))
+        row.addWidget(security)
+        journal_btn = QPushButton("Открыть журнал действий")
+        journal_btn.clicked.connect(lambda: self._switch_page(self.PAGE_LOG))
+        row.addWidget(journal_btn)
+        row.addStretch(1)
+        box_layout.addLayout(row)
+        layout.addWidget(box)
+        layout.addStretch(1)
+        self._refresh_access_overview()
+
+    def _refresh_access_overview(self) -> None:
+        """Refresh the non-secret privacy/access summary from persisted settings."""
+        try:
+            cfg = cfgmod.load() or {}
+            voice_cfg = cfg.get("voice") or {}
+            ui_cfg = cfg.get("ui") or {}
+            screen_cfg = cfg.get("screensense") or {}
+            wake = bool(voice_cfg.get("wake_enabled", True))
+            voice_input = bool(ui_cfg.get("voice_input", False))
+            screen_watch = bool(screen_cfg.get("enabled", True))
+            try:
+                from noah.api_keys import list_keys
+                active_keys = [key for key in list_keys()
+                               if not key.get("revoked") and
+                               (not key.get("expires_at") or int(key["expires_at"]) > time.time())]
+            except Exception:
+                active_keys = None
+            keys_text = ("не удалось прочитать" if active_keys is None else
+                         f"{len(active_keys)} активных" if active_keys else "нет активных")
+            lines = [
+                f"Микрофон / wake word: {'включено' if wake else 'выключено'} (режим ожидания имени).",
+                f"Голосовой ввод по кнопке: {'включён' if voice_input else 'выключен'}.",
+                f"Наблюдение за экраном: {'включено в настройках' if screen_watch else 'выключено'}.",
+                f"Внешние API-ключи Noah: {keys_text}; инструменты/действия через них не разрешены.",
+                "Сетевые порты и UPnP эта панель автоматически не открывает.",
+            ]
+            self._access_overview_label.setText("\n".join(lines))
+        except Exception as exc:
+            self._access_overview_label.setText(f"Не удалось обновить сводку: {type(exc).__name__}")
 
     def _bind_settings_autosave(self) -> None:
         """Подключить автосохранение ко всем виджетам настроек."""
