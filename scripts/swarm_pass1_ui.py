@@ -384,11 +384,11 @@ def main() -> int:
                     _pump(app, 150)
                     win.grab().save(str(art / "pass1_mind.png"))
 
-                    # Настройки: 4 вкладки + переключатель простого/полного режима + Островок
+                    # Настройки: 5 вкладок + переключатель простого/полного режима + Островок
                     win._switch_page(win.PAGE_SETTINGS)
                     _pump(app, 120)
                     stabs = getattr(win, "_settings_tabs", None)
-                    assert stabs is not None and stabs.count() == 4, "ожидаются 4 вкладки настроек"
+                    assert stabs is not None and stabs.count() == 5, "ожидаются 5 вкладок, включая доступ и приватность"
                     for ti in range(stabs.count()):
                         stabs.setCurrentIndex(ti)
                         _pump(app, 50)

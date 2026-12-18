@@ -52,6 +52,29 @@ def relay_ws_url(raw_url: str) -> str:
     return urllib.parse.urlunparse((scheme, p.netloc, path, "", "", ""))
 
 
+def external_api_relay_base(raw_url: str) -> str:
+    """Reject obviously local or insecure relay URLs without contacting them."""
+    import ipaddress
+
+    try:
+        parsed = urllib.parse.urlsplit(relay_http_base_url(raw_url))
+        host = (parsed.hostname or "").lower().rstrip(".")
+        _ = parsed.port
+        if parsed.scheme != "https" or parsed.username is not None or not host:
+            return ""
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            if "." not in host or host.endswith((".localhost", ".local", ".internal", ".lan", ".test", ".invalid")):
+                return ""
+        else:
+            if not address.is_global or address.is_multicast:
+                return ""
+        return parsed.geturl()
+    except ValueError:
+        return ""
+
+
 def relay_http_base_url(raw_url: str) -> str:
     """Публичный HTTP(S)-адрес VPS-релея для клиентов (телефон/браузер)."""
     s = str(raw_url or "").strip()

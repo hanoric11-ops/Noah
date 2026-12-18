@@ -149,7 +149,7 @@ class MockWebGLRenderer {
   constructor() { this.outputColorSpace = ''; this.toneMapping = 0; this.toneMappingExposure = 1; this.shadowMap = {}; this.domElement = { toDataURL: () => '' }; }
   setPixelRatio() {} setSize() {} setClearColor() {} render() {} getContext() { return {}; }
 }
-const MockTHREE = Object.create(THREE);
+const MockTHREE = { ...THREE };
 MockTHREE.WebGLRenderer = MockWebGLRenderer;
 MockTHREE.PMREMGenerator = class {
   compileEquirectangularShader() {}

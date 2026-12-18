@@ -238,6 +238,9 @@ class _PanelSettingsMixin:
         self.lbl_relay_status.setObjectName("pageSub")
         self.lbl_relay_status.setWordWrap(True)
         frl.addRow(self.lbl_relay_status)
+        btn_relay_help = QPushButton("Как запустить публичный HTTPS-релей")
+        btn_relay_help.clicked.connect(self._show_noah_relay_setup_help)
+        frl.addRow(btn_relay_help)
         iv.addWidget(gb_relay)
         self._settings_extra.append(gb_relay)
 

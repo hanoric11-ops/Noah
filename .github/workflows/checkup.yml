@@ -6,6 +6,11 @@ name: Noah Checkup
 
 on:
   workflow_dispatch:
+    inputs:
+      upload_reports:
+        description: Upload detailed artifacts in addition to the job summary
+        type: boolean
+        default: false
   push:
     branches: ['main', 'arena/*']
     paths-ignore: ['**.md', 'reports/**']
@@ -186,15 +191,18 @@ jobs:
           VERIFY_ARTIFACTS_DIR: "ci_artifacts"
         run: |
           mkdir -p ci_artifacts
+          failed=0
           for p in swarm_pass1_ui.py swarm_pass2_chat.py swarm_pass3_fuzz.py swarm_pass4_integrations.py swarm_pass5_contracts.py; do
             echo "=== Running $p ==="
-            python "scripts/$p" 2>&1 | tee "ci_artifacts/${p%.py}.log"
-            rc=${PIPESTATUS[0]}
-            if [ "$rc" -ne 0 ]; then
+            if python "scripts/$p" 2>&1 | tee "ci_artifacts/${p%.py}.log"; then
+              continue
+            else
+              rc=$?
               echo "::error::$p failed with exit code $rc"
-              exit "$rc"
+              failed=1
             fi
           done
+          exit "$failed"
 
       - name: Write GitHub Step Summary
         if: always()
@@ -226,10 +234,13 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload checkup reports
+        id: upload_reports
+        continue-on-error: true
         uses: ./.github/actions/upload-artifact
-        if: always() && steps.checkout.outcome == 'success'
+        if: always() && inputs.upload_reports && steps.checkout.outcome == 'success'
         with:
           name: noah-checkup-report
+          retention-days: 7
           path: |
             pytest_out.txt
             pyflakes.log
@@ -237,6 +248,11 @@ jobs:
             voice_report.txt
             ci_artifacts/
           if-no-files-found: ignore
+
+      - name: Warn if checkup reports could not be uploaded
+        if: always() && steps.upload_reports.outcome == 'failure'
+        shell: bash
+        run: echo '::warning::Checkup report upload failed; see the job summary and the upload step.'
 
       - name: Post failure details to commit
         uses: ./.github/actions/github-script

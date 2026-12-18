@@ -1,0 +1,3 @@
+{$NOAH_RELAY_DOMAIN} {
+    reverse_proxy noah-relay:8780
+}

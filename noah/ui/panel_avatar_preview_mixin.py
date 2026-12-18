@@ -37,6 +37,7 @@ class _PanelAvatarPreviewMixin:
             if hasattr(prev, "set_paused"):
                 prev.set_paused(not on_page)
 
+    @staticmethod
     def _format_archetype_summary(info: dict) -> str:
         if not isinstance(info, dict) or not info:
             return "Тип: авто-определение 3D-модели"

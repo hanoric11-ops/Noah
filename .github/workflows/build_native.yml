@@ -2,6 +2,15 @@ name: Build Native Core (C++20)
 
 on:
   workflow_dispatch:
+    inputs:
+      windows_only:
+        description: Run only Windows (skip the hosted Linux runner)
+        type: boolean
+        default: false
+      upload_artifacts:
+        description: Upload compiled libraries (disable for compile-only checks)
+        type: boolean
+        default: true
   push:
     branches: ['main', 'arena/*']
     paths:
@@ -13,14 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Windows-сборка — на self-hosted раннере «noah» (без минут биллинга).
-          - os: self-hosted
-            name: windows-x64
-          # Linux-лега — облачный ubuntu-latest; до восстановления биллинга
-          # (Actions spending limit / платежи) эти джобы не стартуют.
-          - os: ubuntu-latest
-            name: linux-x64
+        include: ${{ fromJSON(inputs.windows_only && '[{"os":"self-hosted","name":"windows-x64"}]' || '[{"os":"self-hosted","name":"windows-x64"},{"os":"ubuntu-latest","name":"linux-x64"}]') }}
     runs-on: ${{ matrix.os }}
     steps:
       # shell: bash резолвится через PATH — на self-hosted раннере Git Bash
@@ -115,9 +117,12 @@ jobs:
         run: cmake --build native/build --config Release
 
       - name: Upload native artifacts
+        if: github.event_name != 'workflow_dispatch' || inputs.upload_artifacts
         uses: ./.github/actions/upload-artifact
         with:
           name: noah-native-${{ matrix.name }}
+          retention-days: 7
+          if-no-files-found: error
           path: |
             native/build/**/*.dll
             native/build/**/*.so

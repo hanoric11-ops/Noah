@@ -18,6 +18,11 @@ def _pid_alive(pid: object) -> bool:
         return False
     if pid_int <= 0:
         return False
+    if os.name == "nt":
+        # Unlike POSIX kill(pid, 0), Windows os.kill can terminate the process.
+        import psutil
+
+        return psutil.pid_exists(pid_int)
     try:
         os.kill(pid_int, 0)
     except ProcessLookupError:
@@ -25,8 +30,7 @@ def _pid_alive(pid: object) -> bool:
     except PermissionError:
         return True
     except OSError:
-        # On Windows os.kill may behave differently; treat as unknown-but-present.
-        return os.name == "nt"
+        return False
     return True
 
 

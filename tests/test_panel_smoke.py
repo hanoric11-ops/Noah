@@ -52,6 +52,8 @@ def panel():
     app = QApplication.instance() or QApplication([])
     from noah.ui import panel as panelmod
 
+    from noah.ui import panel_lifecycle_mixin
+
     mp = pytest.MonkeyPatch()
     p = None
     try:
@@ -72,7 +74,7 @@ def panel():
             def send(self, msg):
                 self.sent.append(dict(msg))
 
-        mp.setattr(panelmod, "BusClient", _DummyBus, raising=False)
+        mp.setattr(panel_lifecycle_mixin, "BusClient", _DummyBus)
         p = panelmod.Panel(0)   # порт 0: сборка окна, а не сеть
         yield p, app
     finally:
@@ -133,7 +135,7 @@ def test_persona_picker_routes_import_select_and_reset(panel, monkeypatch, tmp_p
     """Карточки персонажа доходят из шины до списка, а действия UI — обратно в шину."""
     from types import SimpleNamespace
 
-    from noah.ui import panel as panelmod
+    from noah.ui import panel_avatar_persona_mixin as persona_mixin
 
     p, _app = panel
     p.bus.sent.clear()
@@ -157,7 +159,7 @@ def test_persona_picker_routes_import_select_and_reset(panel, monkeypatch, tmp_p
 
     picked = tmp_path / "cards" / "aurora.json"
     monkeypatch.setattr(
-        panelmod,
+        persona_mixin,
         "QFileDialog",
         SimpleNamespace(getOpenFileName=lambda *_a, **_kw: (str(picked), "JSON")),
     )
@@ -222,7 +224,7 @@ def test_avatar_import_dialog_registers_and_refreshes_character(panel, monkeypat
     """Импорт модели из UI закрепляет стиль за профилем и обновляет список/галерею."""
     from types import SimpleNamespace
 
-    from noah.ui import panel as panelmod
+    from noah.ui import panel_avatar_setup_mixin as avatar_mixin
 
     p, _app = panel
     model_path = tmp_path / "sky-orb.glb"
@@ -233,16 +235,16 @@ def test_avatar_import_dialog_registers_and_refreshes_character(panel, monkeypat
     notices: list[tuple] = []
 
     monkeypatch.setattr(
-        panelmod, "QFileDialog",
+        avatar_mixin, "QFileDialog",
         SimpleNamespace(getOpenFileName=lambda *_a, **_kw: (str(model_path), "GLB")),
     )
     monkeypatch.setattr(
-        panelmod.alib, "register_custom",
+        avatar_mixin.alib, "register_custom",
         lambda path: (registered.append(str(path)) or {"style": "sky-orb", "format": "glb"}),
     )
-    monkeypatch.setattr(panelmod.alib, "set_active", lambda style: activated.append(style) or True)
+    monkeypatch.setattr(avatar_mixin.alib, "set_active", lambda style: activated.append(style) or True)
     monkeypatch.setattr(
-        panelmod.alib, "bind_profile_avatar",
+        avatar_mixin.alib, "bind_profile_avatar",
         lambda _cfg, profile, style: bound.append((profile, style)) or style,
     )
     monkeypatch.setattr(p, "avatar", None)

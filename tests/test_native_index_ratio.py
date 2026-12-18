@@ -441,6 +441,9 @@ def test_fileindex_scan_rows_match_python_normalization(tmp_path):
         "file.", "...", ".tar.gz", "файл.оченьдлинноерасширение",
         "no_dot", "кафé.log", "\u212aK_on.txt",
     ] + [f"extra_{i}.txt" for i in range(16)]  # multi-row batch coverage
+    if os.name == "nt":
+        # Win32 normalizes trailing dots; these names are covered by the pure normalizer.
+        tricky = [name for name in tricky if not name.endswith(".")]
     for i, name in enumerate(tricky):
         (root / name).write_text(f"content {i}", encoding="utf-8")
     sub = root / "Ёлка"
