@@ -114,7 +114,26 @@ jobs:
           git clean -ffdx
           git checkout --force FETCH_HEAD
 
+      - name: Prepare Python 3.12 with uv (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          if (-not (Get-Command uv.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+            throw 'Install uv for the runner account and restart the runner with uv on PATH.'
+          }
+          $venv = Join-Path $env:RUNNER_TEMP ('noah-py312-' + [guid]::NewGuid().ToString('N'))
+          uv venv --managed-python --python 3.12.16 --seed $venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $scripts = Join-Path $venv 'Scripts'
+          $python = Join-Path $scripts 'python.exe'
+          & $python -I -c 'import ctypes'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -I -m pip --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $scripts | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
       - uses: ./.github/actions/setup-python
+        if: runner.os != 'Windows'
         with:
           python-version: '3.12'
 
