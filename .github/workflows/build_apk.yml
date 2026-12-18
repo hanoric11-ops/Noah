@@ -407,10 +407,21 @@ jobs:
           $env:JAVA_HOME = $jdk
           $env:ANDROID_HOME = $sdk
           $sdkmanager = Join-Path $cli 'bin\sdkmanager.bat'
-          (1..40 | ForEach-Object { 'y' }) | & $sdkmanager "--sdk_root=$sdk" --licenses
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $sdkmanager "--sdk_root=$sdk" 'platforms;android-34' 'build-tools;34.0.0' 'platform-tools'
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $answers = Join-Path $env:RUNNER_TEMP 'noah-sdk-license-answers.txt'
+          (1..80 | ForEach-Object { 'y' }) | Set-Content -LiteralPath $answers -Encoding ascii
+          # Redirect stdin in cmd.exe so sdkmanager's Java process receives the answers.
+          foreach ($arguments in @('--licenses', '"platforms;android-34" "build-tools;34.0.0" "platform-tools"')) {
+            $command = '""{0}" "--sdk_root={1}" {2} < "{3}""' -f $sdkmanager, $sdk, $arguments, $answers
+            cmd.exe /d /s /c $command
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          foreach ($required in @('licenses\android-sdk-license', 'platforms\android-34\android.jar', 'build-tools\34.0.0\aapt2.exe')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $sdk $required) -PathType Leaf)) {
+              throw "Android SDK setup did not create $required in $sdk"
+            }
+          }
+          $sdkProperty = $sdk.Replace('\','/')
+          Set-Content -LiteralPath android/local.properties -Value "sdk.dir=$sdkProperty" -Encoding ascii
           @("JAVA_HOME=$jdk", "ANDROID_HOME=$sdk", "ANDROID_SDK_ROOT=$sdk") | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Join-Path $gradle 'bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
