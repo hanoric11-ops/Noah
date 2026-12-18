@@ -543,6 +543,72 @@ class _PanelSettingsSectionsMixin:
         flu.addRow(self.cb_autostart)
         iv_isl.addWidget(gb_ui)
 
+    def _show_noah_funnel_setup(self) -> None:
+        """Expose only the API gateway after explicit owner opt-in."""
+        import re
+        import threading
+        from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
+        from noah.remote import DEFAULT_PORT
+        from noah.remote.funnel_gateway import DEFAULT_PORT as GATEWAY_PORT, FunnelGateway
+
+        command = f"tailscale funnel --bg http://127.0.0.1:{GATEWAY_PORT}"
+        guide = QMessageBox(self)
+        guide.setWindowTitle("Tailscale Funnel без VPS: настройка с нуля")
+        guide.setTextFormat(Qt.PlainText)
+        guide.setText(
+            "Публичный HTTPS-адрес без аренды VPS и без настройки роутера. "
+            "В интернете будет доступен только API списка моделей и чата, не пульт Ноя."
+        )
+        guide.setInformativeText(
+            "1. Установите Tailscale с tailscale.com/download. Откройте его и войдите в свою учётную запись.\n\n"
+            "2. Нажмите ниже «Запустить шлюз и скопировать команду». Откройте PowerShell от имени "
+            "администратора, вставьте команду и нажмите Enter. Если Tailscale покажет ссылку для разрешения "
+            "Funnel и HTTPS, откройте её, подтвердите настройку и повторите команду.\n"
+            f"{command}\n\n"
+            "3. Скопируйте из вывода Tailscale адрес, начинающийся на https:// и заканчивающийся на .ts.net. "
+            "Вернитесь сюда и выберите «Указать публичный адрес». Затем создайте API-ключ в Ное "
+            "и перенесите Base URL, ключ и модель в сторонний OpenAI-совместимый сервис.\n\n"
+            "Ной и его локальный пульт должны работать. Шлюз нужно снова включить после перезапуска Ноя; "
+            "имя Tailscale от этого не меняется. Для отключения нажмите «Остановить шлюз». "
+            "Чтобы снять публикацию в Tailscale, выполните tailscale funnel --https=443 off, "
+            "если этот слушатель настроен для Ноя. Не публикуйте порт 8800."
+        )
+        start = guide.addButton("Запустить шлюз и скопировать команду", QMessageBox.ActionRole)
+        address = guide.addButton("Указать публичный адрес", QMessageBox.ActionRole)
+        running = getattr(self, "_noah_funnel_gateway", None)
+        address.setEnabled(running is not None)
+        stop = guide.addButton("Остановить шлюз", QMessageBox.ActionRole)
+        stop.setEnabled(running is not None)
+        guide.addButton(QMessageBox.Close)
+        guide.exec()
+        clicked = guide.clickedButton()
+        if clicked is start:
+            if running is None:
+                try:
+                    upstream = int(((self.cfg.get("remote") or {}).get("port")) or DEFAULT_PORT)
+                    gateway = FunnelGateway(upstream)
+                    threading.Thread(target=gateway.serve_forever, name="noah-funnel-gateway", daemon=True).start()
+                    self._noah_funnel_gateway = gateway
+                except (OSError, ValueError):
+                    QMessageBox.warning(self, "Шлюз не запущен", "Проверьте порт пульта и освободите локальный порт 8879.")
+                    return
+            QApplication.clipboard().setText(command)
+            QMessageBox.information(self, "Команда скопирована", "Вставьте команду в PowerShell администратора. Затем вернитесь сюда и укажите адрес .ts.net.")
+        elif clicked is stop:
+            self._noah_funnel_gateway = None
+            self._noah_funnel_base = ""
+            running.shutdown()
+            running.server_close()
+        elif clicked is address:
+            value, ok = QInputDialog.getText(self, "Адрес Tailscale Funnel", "Публичный HTTPS-адрес из Tailscale:")
+            if ok:
+                value = value.strip().lower().rstrip("/")
+                if not re.fullmatch(r"https://[a-z0-9-]+\.[a-z0-9-]+\.ts\.net", value):
+                    QMessageBox.warning(self, "Неверный адрес", "Введите HTTPS-адрес Funnel на .ts.net, без пути и порта.")
+                    return
+                self._noah_funnel_base = value + "/v1"
+                QMessageBox.information(self, "Адрес принят", "Теперь создайте API-ключ. Проверка из стороннего сервиса подтвердит доступность.")
+
     def _show_noah_relay_setup_help(self) -> None:
         """Self-contained setup instructions, including in packaged builds."""
         from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QPlainTextEdit, QPushButton, QVBoxLayout
@@ -628,8 +694,9 @@ class _PanelSettingsSectionsMixin:
         relay_cfg = ((self.cfg.get("remote") or {}).get("relay") or {})
         public_base = external_api_relay_base(relay_cfg.get("url") or "")
         external = bool(public_base and str(relay_cfg.get("secret") or "").strip())
+        funnel_base = getattr(self, "_noah_funnel_base", "") if getattr(self, "_noah_funnel_gateway", None) else ""
         configure_relay = False
-        if not external:
+        if not external and not funnel_base:
             prompt = QMessageBox(self)
             prompt.setWindowTitle("Подключение внешнего приложения")
             prompt.setText(
@@ -699,7 +766,7 @@ class _PanelSettingsSectionsMixin:
         )
         if not ok:
             return
-        if external:
+        if external and not funnel_base:
             try:
                 if configure_relay or not relay_cfg.get("enabled"):
                     from noah.config import load as load_cfg, save as save_cfg
@@ -744,7 +811,9 @@ class _PanelSettingsSectionsMixin:
         expires_at = result.get("expires_at")
         expiry_text = (expiry_label if expires_at else "без срока действия")
         base_url = f"http://127.0.0.1:{port}/v1"
-        if external:
+        if funnel_base:
+            base_url = funnel_base
+        elif external:
             node_id = quote(str(relay_cfg.get("node_id") or "default"), safe="-_.")
             key_id = quote(str(result["id"]), safe="-_.")
             base_url = f"{public_base.rstrip('/')}/n/{node_id}/k/{key_id}/v1"
@@ -756,7 +825,8 @@ class _PanelSettingsSectionsMixin:
         access_note = (
             "Noah запросил подключение релея. Вставьте эти три значения в сторонний OpenAI-совместимый клиент "
             "и запустите проверку подключения, если она доступна."
-            if external else
+            if external and not funnel_base else
+            "Проверьте подключение стороннего сервиса по адресу Tailscale Funnel." if funnel_base else
             "Только для приложений на этом ПК. Этот адрес недоступен сторонним сервисам из интернета."
         )
         msg.setText(

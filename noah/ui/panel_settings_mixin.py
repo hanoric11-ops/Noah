@@ -241,6 +241,9 @@ class _PanelSettingsMixin:
         btn_relay_help = QPushButton("Как запустить публичный HTTPS-релей")
         btn_relay_help.clicked.connect(self._show_noah_relay_setup_help)
         frl.addRow(btn_relay_help)
+        btn_funnel = QPushButton("Без VPS: Tailscale Funnel")
+        btn_funnel.clicked.connect(self._show_noah_funnel_setup)
+        frl.addRow(btn_funnel)
         iv.addWidget(gb_relay)
         self._settings_extra.append(gb_relay)
 
