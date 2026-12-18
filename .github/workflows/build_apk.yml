@@ -427,6 +427,10 @@ jobs:
 
       - name: Run Android unit tests and build Debug APK (Windows)
         run: |
+          # The worker JVM reads its classpath from a Gradle-generated argfile.
+          # Keep the worker JAR out of the Windows profile's non-ASCII path.
+          $env:GRADLE_USER_HOME = Join-Path $env:RUNNER_TOOL_CACHE 'noah-android\gradle-user-home'
+          New-Item -ItemType Directory -Force -Path $env:GRADLE_USER_HOME | Out-Null
           $log = Join-Path $env:RUNNER_TEMP 'noah-gradle-windows.log'
           # Windows PowerShell can turn native stderr into ErrorRecords.
           $ErrorActionPreference = 'Continue'
