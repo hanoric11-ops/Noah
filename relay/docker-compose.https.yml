@@ -1,0 +1,27 @@
+services:
+  noah-relay:
+    build:
+      context: ..
+      dockerfile: relay/Dockerfile
+    restart: unless-stopped
+    environment:
+      NOAH_RELAY_SECRET: "${NOAH_RELAY_SECRET:?Missing relay secret}"
+      NOAH_RELAY_CLIENT_KEY: "${NOAH_RELAY_CLIENT_KEY:?Missing relay client key}"
+    mem_limit: 256m
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - noah-relay
+    environment:
+      NOAH_RELAY_DOMAIN: "${NOAH_RELAY_DOMAIN:?Missing relay domain}"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+volumes:
+  caddy_data:
+  caddy_config:

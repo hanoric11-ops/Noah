@@ -543,10 +543,89 @@ class _PanelSettingsSectionsMixin:
         flu.addRow(self.cb_autostart)
         iv_isl.addWidget(gb_ui)
 
+    def _show_noah_relay_setup_help(self) -> None:
+        """Self-contained setup instructions, including in packaged builds."""
+        from PySide6.QtWidgets import QApplication, QMessageBox
+
+        command = "bash relay/setup-https.sh relay.example.com"
+        guide = QMessageBox(self)
+        guide.setWindowTitle("Как запустить публичный HTTPS-релей")
+        guide.setTextFormat(Qt.PlainText)
+        guide.setText(
+            "Релей даёт сторонним приложениям публичный адрес Ноя, даже если Ной дома за роутером. "
+            "Настраивается один раз. Порт Ноя на домашнем ПК открывать не нужно."
+        )
+        guide.setInformativeText(
+            "1. Нужен публичный Linux VPS с Docker Compose и OpenSSL. "
+            "Если релей вам уже выдали, сразу переходите к шагу 5.\n\n"
+            "2. В панели DNS направьте свой домен или поддомен на публичный IP VPS (запись A). "
+            "Откройте TCP 80 и 443 на VPS. Если эти порты уже заняты веб-сервером, "
+            "попросите администратора подключить релей через существующий HTTPS-прокси.\n\n"
+            "3. Войдите на VPS через SSH или консоль хостинга. Перейдите в папку исходников "
+            "Noah на VPS, где есть relay/setup-https.sh. Замените relay.example.com своим доменом и выполните:\n"
+            f"{command}\n\n"
+            "4. Дождитесь выпуска сертификата. Откройте https://ваш-домен/health: "
+            "в ответе должны быть ok: true и service: noah-relay. Откройте на VPS файл "
+            "relay/.https-relay.env и возьмите значение NOAH_RELAY_SECRET. Не пересылайте этот файл.\n\n"
+            "5. В Ное выберите «Создать API-ключ Noah для приложений» → «Подключить релей». "
+            "Введите https://ваш-домен и секрет релея. После выпуска ключа скопируйте в сторонний OpenAI-совместимый клиент "
+            "Base URL, API key и Model. Не передавайте секрет релея сторонним сервисам."
+        )
+        guide.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+        copy_btn = guide.addButton("Скопировать команду для VPS", QMessageBox.ActionRole)
+        guide.addButton(QMessageBox.Close)
+        guide.exec()
+        if guide.clickedButton() is copy_btn:
+            QApplication.clipboard().setText(command)
+
     def _create_noah_external_api_key(self) -> None:
         """Create a one-time displayed key for OpenAI-compatible client apps."""
         from PySide6.QtWidgets import QInputDialog, QMessageBox
         from noah import api_keys
+        from noah.remote.relay_client import external_api_relay_base
+        from urllib.parse import quote
+
+        relay_cfg = ((self.cfg.get("remote") or {}).get("relay") or {})
+        public_base = external_api_relay_base(relay_cfg.get("url") or "")
+        external = bool(public_base and str(relay_cfg.get("secret") or "").strip())
+        configure_relay = False
+        if not external:
+            prompt = QMessageBox(self)
+            prompt.setWindowTitle("Подключение внешнего приложения")
+            prompt.setText(
+                "Для подключения стороннего сервиса из интернета нужен публичный HTTPS-релей. Если он уже запущен, "
+                "достаточно ввести его адрес и секрет один раз. "
+                "Если релея ещё нет, откройте инструкцию прямо здесь."
+            )
+            connect_btn = prompt.addButton("Подключить релей", QMessageBox.AcceptRole)
+            local_btn = prompt.addButton("Только этот ПК", QMessageBox.ActionRole)
+            help_btn = prompt.addButton("Как запустить релей", QMessageBox.HelpRole)
+            prompt.addButton(QMessageBox.Cancel)
+            while True:
+                prompt.exec()
+                if prompt.clickedButton() is not help_btn:
+                    break
+                self._show_noah_relay_setup_help()
+            if prompt.clickedButton() is connect_btn:
+                from PySide6.QtWidgets import QLineEdit
+
+                url, ok = QInputDialog.getText(
+                    self, "Публичный HTTPS-релей", "Адрес релея (https://домен):",
+                    text=str(relay_cfg.get("url") or ""),
+                )
+                if not ok:
+                    return
+                public_base = external_api_relay_base(url)
+                if not public_base:
+                    QMessageBox.warning(self, "Неподходящий адрес", "Укажите публичный HTTPS-домен релея.")
+                    return
+                secret, ok = QInputDialog.getText(self, "Секрет релея", "NOAH_RELAY_SECRET:", QLineEdit.Password)
+                if not ok or not secret.strip():
+                    return
+                relay_cfg = dict(relay_cfg, url=public_base, secret=secret.strip(), enabled=True)
+                external = configure_relay = True
+            elif prompt.clickedButton() is not local_btn:
+                return
         name, ok = QInputDialog.getText(self, "API-ключ Noah", "Имя приложения или устройства:")
         if not ok:
             return
@@ -580,6 +659,32 @@ class _PanelSettingsSectionsMixin:
         )
         if not ok:
             return
+        if external:
+            try:
+                if configure_relay or not relay_cfg.get("enabled"):
+                    from noah.config import load as load_cfg, save as save_cfg
+                    fresh_cfg = load_cfg()
+                    fresh_relay = fresh_cfg.setdefault("remote", {}).setdefault("relay", {})
+                    fresh_relay.update(relay_cfg)
+                    fresh_relay["enabled"] = True
+                    save_cfg(fresh_cfg)
+                    self.cfg = fresh_cfg
+                    if hasattr(self, "cb_relay_on"):
+                        self.cb_relay_on.setChecked(True)
+                    if configure_relay:
+                        if hasattr(self, "ed_relay_url"):
+                            self.ed_relay_url.setText(relay_cfg["url"])
+                        if hasattr(self, "ed_relay_secret"):
+                            self.ed_relay_secret.setText(relay_cfg["secret"])
+                if configure_relay:
+                    from noah.remote.relay_client import extract_relay_host
+                    host = extract_relay_host(public_base)
+                    if host:
+                        self.bus.send({"type": "supervisor.host_add", "host": host, "who": "owner_relay"})
+                self.bus.send({"type": "relay.reconnect"})
+            except Exception as exc:
+                QMessageBox.warning(self, "Не удалось включить релей", str(exc))
+                return
         try:
             result = api_keys.create_key(
                 name, scopes=["models:read", "chat:complete"], models=[chosen_model],
@@ -599,61 +704,27 @@ class _PanelSettingsSectionsMixin:
         expires_at = result.get("expires_at")
         expiry_text = (expiry_label if expires_at else "без срока действия")
         base_url = f"http://127.0.0.1:{port}/v1"
-        relay_setup_needed = True
-        try:
-            relay_cfg = ((self.cfg.get("remote") or {}).get("relay") or {})
-            relay_url = str(relay_cfg.get("url") or "").strip()
-            relay_secret = str(relay_cfg.get("secret") or "").strip()
-            if relay_url and relay_secret:
-                # If relay credentials were saved previously, creating an
-                # external API key is enough to bring the outbound tunnel up.
-                # The tunnel itself is persistent in config and reconnects on
-                # future Noah launches.
-                if not relay_cfg.get("enabled"):
-                    from noah.config import load as _load_cfg, save as _save_cfg
-                    fresh_cfg = _load_cfg()
-                    fresh_relay = fresh_cfg.setdefault("remote", {}).setdefault("relay", {})
-                    fresh_relay.update(relay_cfg)
-                    fresh_relay["enabled"] = True
-                    _save_cfg(fresh_cfg)
-                    self.cfg = fresh_cfg
-                    relay_cfg = fresh_relay
-                self.bus.send({"type": "relay.reconnect"})
-                from urllib.parse import quote
-                from noah.remote.relay_client import relay_http_base_url
-                public_base = relay_http_base_url(relay_url)
-                node_id = quote(str(relay_cfg.get("node_id") or "default"), safe="-_.")
-                if public_base:
-                    base_url = (
-                        f"{public_base.rstrip('/')}/n/{node_id}"
-                        f"/k/{quote(str(result.get('id') or ''), safe='-_.')}/v1"
-                    )
-                    relay_setup_needed = False
-        except Exception:
-            pass
+        if external:
+            node_id = quote(str(relay_cfg.get("node_id") or "default"), safe="-_.")
+            key_id = quote(str(result["id"]), safe="-_.")
+            base_url = f"{public_base.rstrip('/')}/n/{node_id}/k/{key_id}/v1"
         setup_text = (
             f"Base URL: {base_url}\n"
             f"API key: {result['key']}\n"
             f"Model: {chosen_model}"
         )
-        relay_status_note = (
-            "\n\nРелей не настроен: этот 127.0.0.1 URL доступен только на этом ПК "
-            "и не сработает в Telegram-боте. Один раз укажите публичный HTTPS-релей "
-            "в настройках удалённого доступа."
-            if relay_setup_needed else
-            "\n\nПубличный адрес релея выбран автоматически; Noah подключает туннель."
+        access_note = (
+            "Noah запросил подключение релея. Вставьте эти три значения в сторонний OpenAI-совместимый клиент "
+            "и запустите проверку подключения, если она доступна."
+            if external else
+            "Только для приложений на этом ПК. Этот адрес недоступен сторонним сервисам из интернета."
         )
         msg.setText(
             "Скопируйте параметры сейчас: полный секрет больше не будет показан.\n\n"
             f"{setup_text}\n"
             f"Срок действия: {expiry_text}\n"
-            "Scopes: models:read, chat:complete\n\n"
-            "Доступ: только чат и список моделей. Для подключения приложение должно "
-            "работать на этом ПК. Для стороннего сервиса из интернета нужен "
-            "публичный HTTPS URL: включите VPS-релей Noah или настройте HTTPS reverse proxy. "
-            "Сгенерированный ключ Noah разрешает только указанные модели и API-маршруты; "
-            "не передавайте его по обычному HTTP."
-            f"{relay_status_note}"
+            "Доступ: только чат и список моделей.\n\n"
+            f"{access_note}"
         )
         msg.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
         copy_btn = msg.addButton("Скопировать настройки", QMessageBox.ActionRole)

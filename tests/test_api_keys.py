@@ -36,3 +36,19 @@ def test_unknown_and_expired_tokens_rejected(tmp_path, monkeypatch):
     monkeypatch.setattr(api_keys.time, "time", lambda: 1060)
     assert api_keys.authenticate(result["key"]) is None
     assert api_keys.authenticate("noah_not-a-real-token-xxxxxxxxxxxxxxxxxxxxxxxx") is None
+
+
+@pytest.mark.parametrize("url", [
+    "http://relay.example.com", "https://127.0.0.1", "https://192.168.0.2",
+    "https://[::1]", "https://pc.local", "https://user:password@relay.example.com",
+])
+def test_external_key_relay_rejects_obviously_local_or_insecure_urls(url):
+    from noah.remote.relay_client import external_api_relay_base
+
+    assert external_api_relay_base(url) == ""
+
+
+def test_external_key_relay_uses_https_client_base():
+    from noah.remote.relay_client import external_api_relay_base
+
+    assert external_api_relay_base("wss://relay.example.com/noah/ws/pc") == "https://relay.example.com/noah"
