@@ -226,10 +226,13 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload checkup reports
+        id: upload_reports
+        continue-on-error: true
         uses: ./.github/actions/upload-artifact
         if: always() && steps.checkout.outcome == 'success'
         with:
           name: noah-checkup-report
+          retention-days: 7
           path: |
             pytest_out.txt
             pyflakes.log
@@ -237,6 +240,11 @@ jobs:
             voice_report.txt
             ci_artifacts/
           if-no-files-found: ignore
+
+      - name: Warn if checkup reports could not be uploaded
+        if: always() && steps.upload_reports.outcome == 'failure'
+        shell: bash
+        run: echo '::warning::Checkup report upload failed; see the job summary and the upload step.'
 
       - name: Post failure details to commit
         uses: ./.github/actions/github-script

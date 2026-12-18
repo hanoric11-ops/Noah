@@ -200,6 +200,7 @@ jobs:
         uses: ./.github/actions/upload-artifact
         with:
           name: Noah-build-failure-logs
+          retention-days: 7
           path: |
             build_exe_out.txt
             build/Noah_Setup.iss

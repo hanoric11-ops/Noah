@@ -118,6 +118,8 @@ jobs:
         uses: ./.github/actions/upload-artifact
         with:
           name: noah-native-${{ matrix.name }}
+          retention-days: 7
+          if-no-files-found: error
           path: |
             native/build/**/*.dll
             native/build/**/*.so
