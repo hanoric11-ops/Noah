@@ -545,38 +545,78 @@ class _PanelSettingsSectionsMixin:
 
     def _show_noah_relay_setup_help(self) -> None:
         """Self-contained setup instructions, including in packaged builds."""
-        from PySide6.QtWidgets import QApplication, QMessageBox
+        from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QPlainTextEdit, QPushButton, QVBoxLayout
 
-        command = "bash relay/setup-https.sh relay.example.com"
-        guide = QMessageBox(self)
-        guide.setWindowTitle("Как запустить публичный HTTPS-релей")
-        guide.setTextFormat(Qt.PlainText)
-        guide.setText(
-            "Релей даёт сторонним приложениям публичный адрес Ноя, даже если Ной дома за роутером. "
-            "Настраивается один раз. Порт Ноя на домашнем ПК открывать не нужно."
+        install = (
+            "sudo apt update\n"
+            "sudo apt install -y docker.io docker-compose-v2 openssl curl\n"
+            "sudo systemctl enable --now docker\n"
+            "sudo docker compose version"
         )
-        guide.setInformativeText(
-            "1. Нужен публичный Linux VPS с Docker Compose и OpenSSL. "
-            "Если релей вам уже выдали, сразу переходите к шагу 5.\n\n"
-            "2. В панели DNS направьте свой домен или поддомен на публичный IP VPS (запись A). "
-            "Откройте TCP 80 и 443 на VPS. Если эти порты уже заняты веб-сервером, "
-            "попросите администратора подключить релей через существующий HTTPS-прокси.\n\n"
-            "3. Войдите на VPS через SSH или консоль хостинга. Перейдите в папку исходников "
-            "Noah на VPS, где есть relay/setup-https.sh. Замените relay.example.com своим доменом и выполните:\n"
-            f"{command}\n\n"
-            "4. Дождитесь выпуска сертификата. Откройте https://ваш-домен/health: "
-            "в ответе должны быть ok: true и service: noah-relay. Откройте на VPS файл "
-            "relay/.https-relay.env и возьмите значение NOAH_RELAY_SECRET. Не пересылайте этот файл.\n\n"
-            "5. В Ное выберите «Создать API-ключ Noah для приложений» → «Подключить релей». "
-            "Введите https://ваш-домен и секрет релея. После выпуска ключа скопируйте в сторонний OpenAI-совместимый клиент "
-            "Base URL, API key и Model. Не передавайте секрет релея сторонним сервисам."
+        command = "sudo bash relay/setup-https.sh relay.example.com"
+        guide = QDialog(self)
+        guide.setWindowTitle("Публичный HTTPS-релей: инструкция с нуля")
+        guide.resize(700, 560)
+        layout = QVBoxLayout(guide)
+        text = QPlainTextEdit(guide)
+        text.setReadOnly(True)
+        text.setPlainText(
+            "ЗАЧЕМ ЭТО НУЖНО\n"
+            "VPS — компьютер в интернете, который вы арендуете у хостинга. На нём работает "
+            "только релей. Сам Ной и модель остаются на вашем ПК. Домашний роутер настраивать "
+            "не нужно. Для внешних запросов Ной и релей должны быть запущены. "
+            "Если вам уже дали адрес релея и секрет, сразу переходите к шагу 7.\n\n"
+            "1. СОЗДАЙТЕ СЕРВЕР\n"
+            "В панели любого VPS-хостинга выберите обычный сервер с публичным IPv4 и Ubuntu 24.04 LTS. "
+            "Скопируйте публичный IP из карточки сервера. В сетевом экране хостинга разрешите входящие "
+            "TCP 80 и 443; если на самом VPS включён firewall, разрешите их и там. "
+            "Для SSH используйте выданные хостингом пользователя и ключ. Не меняйте настройки SSH "
+            "и не открывайте порт Ноя 8800 или порт релея 8780.\n\n"
+            "2. ПРИВЯЖИТЕ ДОМЕН\n"
+            "Домен покупается отдельно или используется уже имеющийся. В панели DNS вашего домена "
+            "добавьте запись: тип A, имя relay, значение — публичный IPv4 сервера. "
+            "Например, для example.com адресом станет relay.example.com. Это пример, замените его своим. "
+            "Не добавляйте AAAA, если IPv6 на VPS не настроен. Обновление DNS может занять время.\n\n"
+            "3. ОТКРОЙТЕ ТЕРМИНАЛ VPS И УСТАНОВИТЕ ИНСТРУМЕНТЫ\n"
+            "Проще всего нажать «Консоль» в панели хостинга. Или откройте PowerShell на ПК и введите "
+            "ssh ПОЛЬЗОВАТЕЛЬ@IP_СЕРВЕРА, подставив данные хостинга. Следующие команды вводите после "
+            "входа на VPS, а не в локальном PowerShell. Для Ubuntu 24.04:\n"
+            f"{install}\n"
+            "Последняя команда должна вывести версию Docker Compose. Если вошли как root и sudo "
+            "не установлен, выполняйте команды без sudo. Не запускайте следующий шаг, если установка завершилась ошибкой.\n\n"
+            "4. СКАЧАЙТЕ ИСХОДНИКИ НОЯ НА VPS\n"
+            "На GitHub откройте репозиторий Noah и выберите Code → Download ZIP. Для закрытого "
+            "репозитория нужен доступ. Передайте ZIP на VPS через SFTP, распакуйте его там и откройте "
+            "в терминале полученную папку. Команда ls relay/setup-https.sh должна показать файл. "
+            "Если файла нет, проверьте, что скачали версию исходников с HTTPS-релеем.\n\n"
+            "5. ЗАПУСТИТЕ РЕЛЕЙ\n"
+            "В той же папке выполните команду, заменив relay.example.com своим поддоменом:\n"
+            f"{command}\n"
+            "Скрипт запускает релей и Caddy, который получает HTTPS-сертификат. Если 80/443 уже заняты "
+            "другим веб-сервером, не отключайте его вслепую: попросите администратора настроить прокси.\n\n"
+            "6. ПРОВЕРЬТЕ АДРЕС И ВОЗЬМИТЕ СЕКРЕТ\n"
+            "Откройте в браузере https://ВАШ_ДОМЕН/health. В ответе должны быть ok: true и service: noah-relay. "
+            "Если адрес не открывается, проверьте DNS, порты 80/443 и дождитесь сертификата. "
+            "На VPS выполните sudo grep '^NOAH_RELAY_SECRET=' relay/.https-relay.env и скопируйте "
+            "только значение после знака =. Не отправляйте секрет или скриншот команды другим людям.\n\n"
+            "7. ПОДКЛЮЧИТЕ НОЙ И СТОРОННИЙ СЕРВИС\n"
+            "В Ное нажмите «Создать API-ключ Noah для приложений» → «Подключить релей». Введите "
+            "https://ВАШ_ДОМЕН (без /health) и секрет релея. После выпуска ключа возьмите из Ноя "
+            "Base URL, API key и Model и вставьте их в настройки стороннего OpenAI-совместимого клиента. "
+            "Секрет релея туда не вводите. Запустите проверку подключения в клиенте."
         )
-        guide.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
-        copy_btn = guide.addButton("Скопировать команду для VPS", QMessageBox.ActionRole)
-        guide.addButton(QMessageBox.Close)
+        layout.addWidget(text)
+        controls = QHBoxLayout()
+        for title, value in (("Копировать команды Docker", install), ("Копировать запуск релея", command)):
+            btn = QPushButton(title, guide)
+            btn.clicked.connect(lambda _checked=False, value=value: QApplication.clipboard().setText(value))
+            controls.addWidget(btn)
+        close = QPushButton("Закрыть", guide)
+        close.clicked.connect(guide.accept)
+        controls.addStretch()
+        controls.addWidget(close)
+        layout.addLayout(controls)
         guide.exec()
-        if guide.clickedButton() is copy_btn:
-            QApplication.clipboard().setText(command)
 
     def _create_noah_external_api_key(self) -> None:
         """Create a one-time displayed key for OpenAI-compatible client apps."""
