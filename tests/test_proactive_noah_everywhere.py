@@ -235,6 +235,7 @@ def test_web3d_scene_js_proactive_api_in_node():
 import { registerHooks } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 
 const root = __ROOT__;
@@ -247,8 +248,8 @@ const mapAlias = new Map([
 registerHooks({
   resolve(s, c, n) {
     for (const [k, t] of mapAlias) {
-      if (s === k) return n(t, c);
-      if (k.endsWith('/') && s.startsWith(k)) return n(path.join(t, s.slice(k.length)), c);
+      if (s === k) return n(pathToFileURL(t).href, c);
+      if (k.endsWith('/') && s.startsWith(k)) return n(pathToFileURL(path.join(t, s.slice(k.length))).href, c);
     }
     return n(s, c);
   }

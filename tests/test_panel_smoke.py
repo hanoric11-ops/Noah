@@ -52,6 +52,8 @@ def panel():
     app = QApplication.instance() or QApplication([])
     from noah.ui import panel as panelmod
 
+    from noah.ui import panel_lifecycle_mixin
+
     mp = pytest.MonkeyPatch()
     p = None
     try:
@@ -72,7 +74,7 @@ def panel():
             def send(self, msg):
                 self.sent.append(dict(msg))
 
-        mp.setattr(panelmod, "BusClient", _DummyBus, raising=False)
+        mp.setattr(panel_lifecycle_mixin, "BusClient", _DummyBus)
         p = panelmod.Panel(0)   # порт 0: сборка окна, а не сеть
         yield p, app
     finally:

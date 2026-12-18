@@ -147,8 +147,11 @@ def test_appgen_open_fullstack_dev_server(tmp_path, monkeypatch):
 
     monkeypatch.setattr(subprocess, "Popen", _FakePopen)
     out = execute("appgen_open", {"slug": "склад", "kind": "fullstack"})
-    assert "запущено" in out and "127.0.0.1:8000" in out
-    assert calls and "http.server" in str(calls[0][0])
+    assert calls
+    args = calls[0][0][0]
+    assert args[1:3] == ["-m", "http.server"]
+    assert int(args[3]) >= 8000
+    assert "запущено" in out and f"http://127.0.0.1:{args[3]}" in out
 
 
 def test_fullstack_app_generate(tmp_path, monkeypatch):
