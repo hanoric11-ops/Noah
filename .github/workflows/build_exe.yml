@@ -1,6 +1,7 @@
 # Сборка установочного Noah.exe, переносимого ZIP-архива и (опционально) NoahMobile.apk.
 # Запуск: Actions → «Build Noah.exe (Windows)» → Run workflow (или автоматически на теге v*).
-# Выполняется на облачных раннерах.
+# Сборка exe и публикация — на self-hosted раннере «noah» (Windows).
+# APK остаётся на ubuntu-latest; до восстановления биллинга используйте include_apk=false.
 name: Build Noah.exe (Windows)
 
 on:
@@ -29,15 +30,54 @@ permissions:
 
 jobs:
   build:
-    runs-on: windows-latest
+    runs-on: self-hosted
     timeout-minutes: 45
     env:
       PYTHONIOENCODING: "utf-8"
       PYTHONUTF8: "1"
     steps:
-      - uses: actions/checkout@v4
+      # shell: bash резолвится через PATH — на self-hosted раннере Git Bash
+      # может не быть в PATH, добавляем в GITHUB_PATH до шагов checkout/сборки.
+      - name: Ensure bash in PATH (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $gitCmd = Get-Command git -ErrorAction SilentlyContinue
+          $candidates = @()
+          if ($gitCmd) { $candidates += (Join-Path (Split-Path (Split-Path $gitCmd.Source -Parent) -Parent) 'bin') }
+          $candidates += 'C:\Program Files\Git\bin'
+          $candidates += 'C:\Program Files (x86)\Git\bin'
+          $candidates += (Join-Path $env:LOCALAPPDATA 'Programs\Git\bin')
+          foreach ($p in ($candidates | Select-Object -Unique)) {
+            if ($p -and (Test-Path (Join-Path $p 'bash.exe'))) {
+              Add-Content -Path $env:GITHUB_PATH -Value $p
+              Write-Host "Added to GITHUB_PATH: $p"
+              exit 0
+            }
+          }
+          if (Get-Command bash -ErrorAction SilentlyContinue) { Write-Host "bash already in PATH"; exit 0 }
+          Write-Host "::error::bash.exe not found on runner — install Git for Windows"
+          exit 1
 
-      - uses: actions/setup-python@v5
+      # Внешние actions запрещены политикой репозитория (только actions
+      # из репозиториев hanoric11-ops), поэтому checkout выполняется
+      # обычным git-шагом, а node-actions лежат локально в .github/actions/.
+      # git clean воспроизводит поведение actions/checkout (clean: true):
+      # рабочая папка self-hosted раннера живёт между запусками.
+      - name: Checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE" 2>/dev/null || true
+          if [ ! -d .git ]; then git init -q .; fi
+          URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git remote get-url origin >/dev/null 2>&1; then git remote set-url origin "$URL"; else git remote add origin "$URL"; fi
+          git fetch --depth 1 origin "$GITHUB_SHA" || git fetch --depth 1 origin "$GITHUB_REF"
+          git clean -ffdx
+          git checkout --force FETCH_HEAD
+
+      - uses: ./.github/actions/setup-python
         with:
           python-version: '3.12'
 
@@ -47,8 +87,25 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt || pip install requests websockets send2trash psutil mss Pillow PySide6 sounddevice numpy onnxruntime ruaccent fpdf2 pycaw comtypes faster-whisper ctranslate2
           pip install pyinstaller pyflakes python-docx openpyxl python-pptx pypdf
-          if [ ! -f "C:/Program Files (x86)/Inno Setup 6/ISCC.exe" ] && [ ! -f "C:/Program Files/Inno Setup 6/ISCC.exe" ]; then
-            choco install innosetup -y --no-progress
+          find_iscc() {
+            python -c 'from scripts.build_exe import find_iscc; raise SystemExit(0 if find_iscc() else 1)' ||
+              [ -f "$LOCALAPPDATA/Programs/Inno Setup 6/ISCC.exe" ]
+          }
+          if ! find_iscc && command -v choco >/dev/null 2>&1; then
+            choco install innosetup --version=6.7.4 -y --no-progress || true
+          fi
+          if ! find_iscc; then
+            installer="$(cygpath -u "$RUNNER_TEMP")/innosetup.exe"
+            curl -fsSL 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -o "$installer"
+            MSYS2_ARG_CONV_EXCL='*' "$installer" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER || true
+            rm -f "$installer"
+          fi
+          if [ -f "$LOCALAPPDATA/Programs/Inno Setup 6/ISCC.exe" ]; then
+            cygpath -w "$LOCALAPPDATA/Programs/Inno Setup 6" >> "$GITHUB_PATH"
+          fi
+          if ! find_iscc; then
+            echo "::error::ISCC.exe not found after Inno Setup installation"
+            exit 1
           fi
 
       - name: Проверка релиза (prepare_release --check)
@@ -114,7 +171,7 @@ jobs:
 
       - name: Артефакты при ошибке сборки
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: ./.github/actions/upload-artifact
         with:
           name: Noah-build-failure-logs
           path: |
@@ -123,13 +180,13 @@ jobs:
           if-no-files-found: ignore
 
       - name: Публикация деталей ошибки сборки в коммит
-        uses: actions/github-script@v7
+        uses: ./.github/actions/github-script
         if: failure()
         with:
           script: |
             const fs = require('fs');
             const parts = [
-              `### Build Noah.exe (\`windows-latest\` · **failure**)`,
+              `### Build Noah.exe (\`self-hosted\` · **failure**)`,
               `- Run URL: ${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`
             ];
             if (fs.existsSync('build_exe_out.txt')) {
@@ -144,7 +201,7 @@ jobs:
             });
 
       - name: Артефакты установщика, сборки Windows и Portable ZIP
-        uses: actions/upload-artifact@v4
+        uses: ./.github/actions/upload-artifact
         with:
           name: Noah-release-bundle
           path: |
@@ -160,12 +217,31 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE" 2>/dev/null || true
+          if [ ! -d .git ]; then git init -q .; fi
+          URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git remote get-url origin >/dev/null 2>&1; then git remote set-url origin "$URL"; else git remote add origin "$URL"; fi
+          git fetch --depth 1 origin "$GITHUB_SHA" || git fetch --depth 1 origin "$GITHUB_REF"
+          git checkout --force FETCH_HEAD
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
+      - name: Setup Java 17 (Temurin)
+        run: |
+          JH="${JAVA_HOME_17_X64:-}"
+          if [ -z "$JH" ] || [ ! -d "$JH" ]; then
+            JH="$(ls -d /usr/lib/jvm/*17* 2>/dev/null | head -n 1 || true)"
+          fi
+          if [ -z "$JH" ] || [ ! -d "$JH" ]; then
+            echo "::error::JDK 17 not found on runner"
+            exit 1
+          fi
+          echo "JAVA_HOME=$JH" >> "$GITHUB_ENV"
+          echo "$JH/bin" >> "$GITHUB_PATH"
+          "$JH/bin/java" -version
 
       - name: Настройка Android SDK 34 и лицензий
         run: |
@@ -179,9 +255,17 @@ jobs:
             "$SDKMGR" "platforms;android-34" "build-tools;34.0.0" || true
           fi
 
-      - uses: gradle/actions/setup-gradle@v3
-        with:
-          gradle-version: '8.7'
+      - name: Setup Gradle 8.7
+        run: |
+          GRADLE_VERSION=8.7
+          if command -v gradle >/dev/null 2>&1 && gradle --version 2>/dev/null | grep -q "Gradle $GRADLE_VERSION"; then
+            echo "Gradle $GRADLE_VERSION already on PATH"
+          else
+            curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o "$RUNNER_TEMP/gradle.zip"
+            unzip -q -o "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+            echo "$RUNNER_TEMP/gradle-${GRADLE_VERSION}/bin" >> "$GITHUB_PATH"
+            "$RUNNER_TEMP/gradle-${GRADLE_VERSION}/bin/gradle" --version | head -n 5
+          fi
 
       - name: Сборка и тесты NoahMobile.apk (Gradle, android/)
         run: |
@@ -190,7 +274,7 @@ jobs:
           cp android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/debug/NoahMobile.apk
 
       - name: Артефакт NoahMobile.apk
-        uses: actions/upload-artifact@v4
+        uses: ./.github/actions/upload-artifact
         with:
           name: NoahMobile-apk
           path: android/app/build/outputs/apk/debug/NoahMobile.apk
@@ -199,28 +283,86 @@ jobs:
   publish_release:
     needs: [build, build_apk]
     if: always() && needs.build.result == 'success' && (needs.build_apk.result == 'success' || needs.build_apk.result == 'skipped') && (startsWith(github.ref, 'refs/tags/') || inputs.publish_release)
-    runs-on: ubuntu-latest
+    runs-on: self-hosted
     steps:
-      - uses: actions/checkout@v4
+      # shell: bash резолвится через PATH — добавляем Git Bash до шагов ниже.
+      - name: Ensure bash in PATH (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $gitCmd = Get-Command git -ErrorAction SilentlyContinue
+          $candidates = @()
+          if ($gitCmd) { $candidates += (Join-Path (Split-Path (Split-Path $gitCmd.Source -Parent) -Parent) 'bin') }
+          $candidates += 'C:\Program Files\Git\bin'
+          $candidates += 'C:\Program Files (x86)\Git\bin'
+          $candidates += (Join-Path $env:LOCALAPPDATA 'Programs\Git\bin')
+          foreach ($p in ($candidates | Select-Object -Unique)) {
+            if ($p -and (Test-Path (Join-Path $p 'bash.exe'))) {
+              Add-Content -Path $env:GITHUB_PATH -Value $p
+              Write-Host "Added to GITHUB_PATH: $p"
+              exit 0
+            }
+          }
+          if (Get-Command bash -ErrorAction SilentlyContinue) { Write-Host "bash already in PATH"; exit 0 }
+          Write-Host "::error::bash.exe not found on runner — install Git for Windows"
+          exit 1
+
+      # gh CLI может отсутствовать на личной машине — качаем официальный zip.
+      - name: Ensure gh CLI (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          if (Get-Command gh -ErrorAction SilentlyContinue) {
+            Write-Host "gh already in PATH: $((Get-Command gh).Source)"
+            exit 0
+          }
+          $zip = Join-Path $env:RUNNER_TEMP 'gh.zip'
+          $dest = Join-Path $env:RUNNER_TEMP 'ghcli'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_windows_amd64.zip' -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $dest -Force
+          $ghExe = Get-ChildItem -Path $dest -Recurse -File -Filter gh.exe | Select-Object -First 1
+          if (-not $ghExe) { throw 'gh.exe missing from the GitHub CLI archive' }
+          Add-Content -Path $env:GITHUB_PATH -Value $ghExe.DirectoryName
+          Write-Host "gh 2.108.0 unpacked to $dest"
+
+      # git clean убирает остатки release_assets/flat_assets прошлого запуска:
+      # рабочая папка self-hosted раннера живёт между запусками.
+      - name: Checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE" 2>/dev/null || true
+          if [ ! -d .git ]; then git init -q .; fi
+          URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git remote get-url origin >/dev/null 2>&1; then git remote set-url origin "$URL"; else git remote add origin "$URL"; fi
+          git fetch --depth 1 origin "$GITHUB_SHA" || git fetch --depth 1 origin "$GITHUB_REF"
+          git clean -ffdx
+          git checkout --force FETCH_HEAD
 
       - name: Скачать артефакты для релиза
-        uses: actions/download-artifact@v4
+        uses: ./.github/actions/download-artifact
         with:
           path: release_assets
 
       - name: Подготовить плоский каталог файлов релиза
+        shell: bash
         run: |
           mkdir -p flat_assets
           find release_assets -type f -exec cp {} flat_assets/ \;
           ls -lh flat_assets/
 
       - name: Опубликовать GitHub Release (атомарно)
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
-          target_commitish: ${{ github.sha }}
-          name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
-          body: "Релиз Ной — графический установщик Windows (Noah-Setup-v*.exe), портативные сборка и ZIP (Noah.exe, Portable ZIP), Android (NoahMobile.apk) и SHA256SUMS.txt."
-          files: flat_assets/*
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REL_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
+        run: |
+          if gh release view "$REL_TAG" >/dev/null 2>&1; then
+            gh release upload "$REL_TAG" flat_assets/* --clobber
+          else
+            gh release create "$REL_TAG" flat_assets/* \
+              --target "$GITHUB_SHA" \
+              --title "$REL_TAG" \
+              --notes "Релиз Ной — графический установщик Windows (Noah-Setup-v*.exe), портативные сборка и ZIP (Noah.exe, Portable ZIP), Android (NoahMobile.apk) и SHA256SUMS.txt."
+          fi
