@@ -416,8 +416,20 @@ jobs:
 
       - name: Run Android unit tests and build Debug APK (Windows)
         run: |
-          gradle.bat -p android testDebugUnitTest assembleDebug --no-daemon --stacktrace
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $log = Join-Path $env:RUNNER_TEMP 'noah-gradle-windows.log'
+          # Windows PowerShell can turn native stderr into ErrorRecords.
+          $ErrorActionPreference = 'Continue'
+          gradle.bat -p android testDebugUnitTest assembleDebug --no-daemon --stacktrace 2>&1 | Tee-Object -FilePath $log
+          $rc = $LASTEXITCODE
+          $ErrorActionPreference = 'Stop'
+          if ($rc -ne 0) {
+            $lines = Get-Content -LiteralPath $log
+            $summary = Select-String -LiteralPath $log -Pattern 'What went wrong|Execution failed|Caused by:|^e:|^.*error:|^FAILURE:' -Context 0,3 | Select-Object -First 15 | Out-String
+            if (-not $summary.Trim()) { $summary = ($lines | Select-Object -Last 30) -join "`n" }
+            $escaped = $summary.Trim().Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Output "::error title=Windows Gradle build failed::$escaped"
+            exit $rc
+          }
           Copy-Item android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/debug/NoahMobile.apk
 
       - name: Upload NoahMobile.apk
