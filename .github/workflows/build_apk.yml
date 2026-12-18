@@ -29,6 +29,7 @@ permissions:
 
 jobs:
   build:
+    if: inputs.run_emulator_test || inputs.publish_release
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -354,3 +355,75 @@ jobs:
               --title "$REL_TAG" \
               --notes "Сборка Ной $REL_TAG (Windows x64 + Portable + Android APK)."
           fi
+
+
+  build-windows:
+    if: inputs.run_emulator_test == false && inputs.publish_release == false
+    runs-on: self-hosted
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: Checkout (Windows)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if (-not (Test-Path .git)) { git init -q; if ($LASTEXITCODE) { exit $LASTEXITCODE } }
+          $header = 'AUTHORIZATION: basic ' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("x-access-token:$env:GITHUB_TOKEN"))
+          Write-Output "::add-mask::$header"
+          git clean -ffdx
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git -c "http.extraheader=$header" fetch --depth 1 "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY.git" "$env:GITHUB_SHA"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git checkout --force FETCH_HEAD
+          exit $LASTEXITCODE
+
+      - name: Prepare Android build tools (Windows)
+        run: |
+          $tools = Join-Path $env:RUNNER_TOOL_CACHE 'noah-android'
+          New-Item -ItemType Directory -Force -Path $tools | Out-Null
+          $jdk = Join-Path $tools 'jdk-17.0.21.1+2'
+          $gradle = Join-Path $tools 'gradle-8.7'
+          $sdk = Join-Path $tools 'sdk'
+          $cli = Join-Path $sdk 'cmdline-tools\latest'
+          function Expand-Download($url, $dest, $name) {
+            $zip = Join-Path $env:RUNNER_TEMP $name
+            Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
+            Expand-Archive -LiteralPath $zip -DestinationPath $dest -Force
+          }
+          if (-not (Test-Path (Join-Path $jdk 'bin\java.exe'))) {
+            Expand-Download 'https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.21.1%2B2/OpenJDK17U-jdk_x64_windows_hotspot_17.0.21.1_2.zip' $tools 'noah-jdk17.zip'
+          }
+          if (-not (Test-Path (Join-Path $gradle 'bin\gradle.bat'))) {
+            Expand-Download 'https://services.gradle.org/distributions/gradle-8.7-bin.zip' $tools 'noah-gradle.zip'
+          }
+          if (-not (Test-Path (Join-Path $cli 'bin\sdkmanager.bat'))) {
+            $staging = Join-Path $env:RUNNER_TEMP 'noah-android-cli'
+            Expand-Download 'https://dl.google.com/android/repository/commandlinetools-win-11076708_latest.zip' $staging 'noah-android-cli.zip'
+            New-Item -ItemType Directory -Force -Path (Split-Path $cli) | Out-Null
+            Move-Item -LiteralPath (Join-Path $staging 'cmdline-tools') -Destination $cli
+          }
+          $env:JAVA_HOME = $jdk
+          $env:ANDROID_HOME = $sdk
+          $sdkmanager = Join-Path $cli 'bin\sdkmanager.bat'
+          (1..40 | ForEach-Object { 'y' }) | & $sdkmanager "--sdk_root=$sdk" --licenses
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $sdkmanager "--sdk_root=$sdk" 'platforms;android-34' 'build-tools;34.0.0' 'platform-tools'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          @("JAVA_HOME=$jdk", "ANDROID_HOME=$sdk", "ANDROID_SDK_ROOT=$sdk") | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Join-Path $gradle 'bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Run Android unit tests and build Debug APK (Windows)
+        run: |
+          gradle.bat -p android testDebugUnitTest assembleDebug --no-daemon --stacktrace
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/debug/NoahMobile.apk
+
+      - name: Upload NoahMobile.apk
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: NoahMobile-apk
+          path: android/app/build/outputs/apk/debug/NoahMobile.apk
+          retention-days: 7
+          if-no-files-found: error

@@ -6,6 +6,11 @@ name: Noah Checkup
 
 on:
   workflow_dispatch:
+    inputs:
+      upload_reports:
+        description: Upload detailed artifacts in addition to the job summary
+        type: boolean
+        default: false
   push:
     branches: ['main', 'arena/*']
     paths-ignore: ['**.md', 'reports/**']
@@ -232,7 +237,7 @@ jobs:
         id: upload_reports
         continue-on-error: true
         uses: ./.github/actions/upload-artifact
-        if: always() && steps.checkout.outcome == 'success'
+        if: always() && inputs.upload_reports && steps.checkout.outcome == 'success'
         with:
           name: noah-checkup-report
           retention-days: 7
