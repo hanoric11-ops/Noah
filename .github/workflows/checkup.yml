@@ -186,15 +186,18 @@ jobs:
           VERIFY_ARTIFACTS_DIR: "ci_artifacts"
         run: |
           mkdir -p ci_artifacts
+          failed=0
           for p in swarm_pass1_ui.py swarm_pass2_chat.py swarm_pass3_fuzz.py swarm_pass4_integrations.py swarm_pass5_contracts.py; do
             echo "=== Running $p ==="
-            python "scripts/$p" 2>&1 | tee "ci_artifacts/${p%.py}.log"
-            rc=${PIPESTATUS[0]}
-            if [ "$rc" -ne 0 ]; then
+            if python "scripts/$p" 2>&1 | tee "ci_artifacts/${p%.py}.log"; then
+              continue
+            else
+              rc=$?
               echo "::error::$p failed with exit code $rc"
-              exit "$rc"
+              failed=1
             fi
           done
+          exit "$failed"
 
       - name: Write GitHub Step Summary
         if: always()
