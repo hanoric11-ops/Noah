@@ -1,0 +1,11 @@
+# Overlay on docker-compose.https.yml for a dedicated API-only relay.
+services:
+  noah-relay:
+    environment:
+      NOAH_RELAY_API_NODES_FILE: /var/lib/noah-api/nodes.json
+      NOAH_RELAY_MAX_MB: '2'
+    volumes:
+      - api_registry:/var/lib/noah-api
+    command: ["python3", "/app/noah_relay.py", "--enrollment-limit", "${NOAH_API_ENROLLMENT_LIMIT:-100}"]
+volumes:
+  api_registry:

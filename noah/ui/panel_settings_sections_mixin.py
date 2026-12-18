@@ -543,6 +543,207 @@ class _PanelSettingsSectionsMixin:
         flu.addRow(self.cb_autostart)
         iv_isl.addWidget(gb_ui)
 
+    def _restore_managed_api(self) -> None:
+        from pathlib import Path
+        from PySide6.QtCore import QSettings
+        from PySide6.QtWidgets import QApplication
+        from noah.paths import app_data_dir
+        from noah.remote import DEFAULT_PORT
+        from noah.remote.managed_api import ManagedApi, PROFILE_NAME
+
+        if (getattr(self, "_managed_api", None) or
+                not QSettings("Noah", "ManagedAPI").value("enabled", False, type=bool)):
+            return
+        try:
+            upstream = int((self.cfg.get("remote") or {}).get("port") or DEFAULT_PORT)
+            service = ManagedApi(Path(app_data_dir()) / PROFILE_NAME, upstream)
+            service.start()
+        except (OSError, TypeError, ValueError):
+            return
+        self._managed_api = service
+        QApplication.instance().aboutToQuit.connect(self._stop_managed_api)
+
+    def _stop_managed_api(self) -> None:
+        service = getattr(self, "_managed_api", None)
+        if service:
+            self._managed_api = None
+            service.stop()
+
+    def _show_managed_api(self) -> None:
+        import os
+        import threading
+        from pathlib import Path
+        from PySide6.QtCore import QSettings, QTimer
+        from PySide6.QtWidgets import QInputDialog, QMessageBox
+        from noah.paths import app_data_dir
+        from noah.remote.managed_api import PROFILE_NAME, enroll_device, read_profile, relay_origin
+        from noah.remote.relay_client import register_relay_host
+
+        settings = QSettings("Noah", "ManagedAPI")
+        profile = Path(app_data_dir()) / PROFILE_NAME
+        if getattr(self, "_managed_enrolling", False):
+            QMessageBox.information(self, "Внешний API", "Ной получает публичный адрес. Подождите немного.")
+            return
+        if not settings.value("enabled", False, type=bool):
+            try:
+                if profile.is_file():
+                    url, _, _ = read_profile(profile)
+                else:
+                    raw = os.environ.get("NOAH_MANAGED_RELAY_URL", "")
+                    if not raw:
+                        raw, ok = QInputDialog.getText(self, "Релей Ноя", "HTTPS-адрес общего релея:")
+                        if not ok:
+                            return
+                    url = relay_origin(raw.strip())
+                if QMessageBox.question(self, "Опубликовать API Ноя?",
+                        f"Подключиться к {url}? Релей сможет читать запросы и ответы. Пульт не публикуется.",
+                        QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                    return
+                if not register_relay_host(url, who="owner_managed_api").get("ok"):
+                    raise ValueError("Relay host denied")
+            except (OSError, TypeError, ValueError):
+                QMessageBox.warning(self, "Внешний API", "Проверьте HTTPS-адрес и разрешение хоста в Надзирателе.")
+                return
+            if not profile.is_file():
+                self._managed_enrolling = True
+                result = []
+
+                def enroll():
+                    try:
+                        enroll_device(profile, url)
+                    except Exception:
+                        result.append(False)
+                    else:
+                        result.append(True)
+
+                def finish():
+                    if not result:
+                        QTimer.singleShot(200, self, finish)
+                        return
+                    self._managed_enrolling = False
+                    if not result[0]:
+                        QMessageBox.warning(self, "Внешний API", "Релей не выдал адрес. Проверьте, доступен ли он и разрешено ли автоматическое подключение устройств.")
+                        return
+                    settings.setValue("enabled", True)
+                    settings.sync()
+                    self._show_managed_api()
+
+                threading.Thread(target=enroll, daemon=True).start()
+                QTimer.singleShot(200, self, finish)
+                return
+            settings.setValue("enabled", True)
+            settings.sync()
+        self._restore_managed_api()
+        service = getattr(self, "_managed_api", None)
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("Внешний API через релей Ноя")
+        issue = dialog.addButton("Создать API-ключ", QMessageBox.ActionRole)
+
+        def refresh():
+            address = service.base_url if service else ""
+            dialog.setText(service.status if service else "Шлюз не запущен. Проверьте профиль и компоненты Ноя.")
+            dialog.setInformativeText(address)
+            issue.setEnabled(bool(address))
+
+        refresh()
+        timer = QTimer(dialog)
+        timer.timeout.connect(refresh)
+        timer.start(500)
+        stop = dialog.addButton("Выключить", QMessageBox.ActionRole)
+        dialog.addButton(QMessageBox.Close)
+        dialog.exec()
+        timer.stop()
+        if dialog.clickedButton() is issue:
+            self._create_noah_external_api_key()
+        elif dialog.clickedButton() is stop:
+            settings.setValue("enabled", False)
+            settings.sync()
+            self._stop_managed_api()
+
+    def _restore_noah_public_api(self) -> None:
+        from PySide6.QtCore import QSettings, QTimer
+        from PySide6.QtWidgets import QApplication
+        from pathlib import Path
+        from noah.paths import app_data_dir
+        from noah.remote import DEFAULT_PORT
+        from noah.remote.ssh_public_api import PublicApiTunnel
+
+        settings = QSettings("Noah", "PublicAPI")
+        current = getattr(self, "_noah_public_tunnel", None)
+        if not settings.value("enabled", False, type=bool) or (current and current.running):
+            return
+        try:
+            upstream = int((self.cfg.get("remote") or {}).get("port") or DEFAULT_PORT)
+        except (ValueError, TypeError):
+            return
+        tunnel = PublicApiTunnel(Path(app_data_dir()) / "public_api_ssh", upstream,
+                                 settings.value("host", "", type=str))
+        self._noah_public_tunnel = tunnel
+        if not hasattr(self, "_noah_public_timer"):
+            self._noah_public_timer = QTimer(self)
+            self._noah_public_timer.timeout.connect(self._update_noah_public_api)
+            self._noah_public_timer.start(500)
+        QApplication.instance().aboutToQuit.connect(tunnel.close)
+        tunnel.start()
+
+    def _update_noah_public_api(self) -> None:
+        from PySide6.QtCore import QSettings
+        tunnel = getattr(self, "_noah_public_tunnel", None)
+        settings = QSettings("Noah", "PublicAPI")
+        if tunnel and tunnel.expected_host and settings.value("host", "", type=str) != tunnel.expected_host:
+            settings.setValue("host", tunnel.expected_host)
+            settings.sync()
+        button = getattr(self, "_noah_public_api_button", None)
+        if button is not None:
+            if settings.value("enabled", False, type=bool) and tunnel:
+                button.setText("Внешний API: " + tunnel.status)
+            else:
+                button.setText("Включить внешний API без аккаунта")
+
+    def _show_noah_public_api(self) -> None:
+        from PySide6.QtCore import QSettings
+        from PySide6.QtWidgets import QMessageBox
+        settings = QSettings("Noah", "PublicAPI")
+        tunnel = getattr(self, "_noah_public_tunnel", None)
+        if settings.value("enabled", False, type=bool):
+            dialog = QMessageBox(self)
+            dialog.setWindowTitle("Внешний API Ноя")
+            dialog.setText(tunnel.status if tunnel else "Шлюз не запущен.")
+            if tunnel and tunnel.base_url:
+                dialog.setInformativeText(tunnel.base_url)
+            issue = dialog.addButton("Создать API-ключ", QMessageBox.ActionRole)
+            issue.setEnabled(bool(tunnel and tunnel.base_url))
+            retry = dialog.addButton("Повторить запуск", QMessageBox.ActionRole)
+            retry.setEnabled(not tunnel or not tunnel.running)
+            stop = dialog.addButton("Выключить внешний API", QMessageBox.ActionRole)
+            dialog.addButton(QMessageBox.Close)
+            dialog.exec()
+            if dialog.clickedButton() is issue:
+                self._create_noah_external_api_key()
+            elif dialog.clickedButton() is retry:
+                self._restore_noah_public_api()
+            elif dialog.clickedButton() is stop:
+                settings.setValue("enabled", False)
+                settings.sync()
+                if tunnel:
+                    tunnel.stop()
+                self._update_noah_public_api()
+            return
+        result = QMessageBox.question(
+            self, "Включить внешний API?",
+            "Ной опубликует только список моделей и чат по API-ключу. Пульт останется закрытым. "
+            "Нужен системный OpenSSH Client. Релей srv.us не требует аккаунта, но завершает HTTPS "
+            "на своей стороне и может видеть ключ и содержимое запросов. При первом подключении "
+            "Ной запомнит предъявленный SSH-ключ сервера; при его изменении соединение будет отклонено. "
+            "Доступ будет восстанавливаться при открытии Ноя, пока вы не выключите этот режим. Продолжить?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        )
+        if result == QMessageBox.Yes:
+            settings.setValue("enabled", True)
+            settings.sync()
+            self._restore_noah_public_api()
+            self._update_noah_public_api()
+
     def _show_noah_funnel_setup(self) -> None:
         """Expose only the API gateway after explicit owner opt-in."""
         import re
@@ -695,6 +896,19 @@ class _PanelSettingsSectionsMixin:
         public_base = external_api_relay_base(relay_cfg.get("url") or "")
         external = bool(public_base and str(relay_cfg.get("secret") or "").strip())
         funnel_base = getattr(self, "_noah_funnel_base", "") if getattr(self, "_noah_funnel_gateway", None) else ""
+        from PySide6.QtCore import QSettings
+        tunnel = getattr(self, "_noah_public_tunnel", None)
+        managed = getattr(self, "_managed_api", None)
+        if QSettings("Noah", "ManagedAPI").value("enabled", False, type=bool):
+            if not managed or not managed.base_url:
+                QMessageBox.warning(self, "Внешний API недоступен", "Дождитесь подключения релея Ноя.")
+                return
+            funnel_base = managed.base_url
+        elif QSettings("Noah", "PublicAPI").value("enabled", False, type=bool):
+            if not tunnel or not tunnel.base_url:
+                QMessageBox.warning(self, "Внешний API недоступен", "Проверьте состояние подключения в разделе «Внешний API».")
+                return
+            funnel_base = tunnel.base_url
         configure_relay = False
         if not external and not funnel_base:
             prompt = QMessageBox(self)
@@ -826,7 +1040,7 @@ class _PanelSettingsSectionsMixin:
             "Noah запросил подключение релея. Вставьте эти три значения в сторонний OpenAI-совместимый клиент "
             "и запустите проверку подключения, если она доступна."
             if external and not funnel_base else
-            "Проверьте подключение стороннего сервиса по адресу Tailscale Funnel." if funnel_base else
+            "Проверьте подключение стороннего сервиса по указанному публичному адресу." if funnel_base else
             "Только для приложений на этом ПК. Этот адрес недоступен сторонним сервисам из интернета."
         )
         msg.setText(
