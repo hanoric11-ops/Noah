@@ -57,15 +57,16 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: |
-          if (Get-Command cmake -ErrorAction SilentlyContinue) {
+          if ((Get-Command cmake -ErrorAction SilentlyContinue) -and
+              ((cmake --help | Out-String) -match 'Visual Studio 18 2026')) {
             Write-Host "cmake already in PATH: $((Get-Command cmake).Source)"
             exit 0
           }
           $zip = Join-Path $env:RUNNER_TEMP 'cmake.zip'
-          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/Kitware/CMake/releases/download/v3.31.4/cmake-3.31.4-windows-x86_64.zip' -OutFile $zip
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/Kitware/CMake/releases/download/v4.2.0/cmake-4.2.0-windows-x86_64.zip' -OutFile $zip
           Expand-Archive -Path $zip -DestinationPath $env:RUNNER_TEMP -Force
-          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:RUNNER_TEMP 'cmake-3.31.4-windows-x86_64\bin')
-          Write-Host "cmake 3.31.4 unpacked to RUNNER_TEMP"
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:RUNNER_TEMP 'cmake-4.2.0-windows-x86_64\bin')
+          Write-Host "cmake 4.2.0 unpacked to RUNNER_TEMP"
 
       # Внешние actions запрещены политикой репозитория — checkout
       # выполняется обычным git-шагом (bash есть и на windows-, и на ubuntu-раннерах).
@@ -89,14 +90,19 @@ jobs:
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
           $instance = $null
+          $generator = 'Visual Studio 18 2026'
           if (Test-Path -LiteralPath $vswhere) {
-            $instance = & $vswhere -latest -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+            $instance = & $vswhere -utf8 -latest -products '*' -version '[18.0,19.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if (-not $instance) {
+              $generator = 'Visual Studio 17 2022'
+              $instance = & $vswhere -utf8 -latest -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            }
           }
           if (-not $instance) {
-            Write-Host '::error::Install Visual Studio Build Tools 2022 with Desktop development with C++ (MSVC x64/x86 and a Windows SDK).'
-            exit 1
+            throw 'Install VS 2026 or VS 2022 with Desktop development with C++ (MSVC x64/x86 and Windows SDK).'
           }
-          cmake -S native -B native/build -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_GENERATOR_INSTANCE=$instance"
+          cmake -S native -B native/build -G $generator -A x64 "-DCMAKE_GENERATOR_INSTANCE=$instance"
           exit $LASTEXITCODE
 
       - name: Configure CMake (Linux)
