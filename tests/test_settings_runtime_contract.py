@@ -24,7 +24,9 @@ def test_persisted_configuration_reaches_live_services(tmp_path, monkeypatch):
                            _configure_usage_runtime=Mock(), _save_active_profile_bindings=Mock())
     router = Mock()
     journal = Mock()
-    llm = Mock(return_value={"restarted": True})
+    llm = Mock(return_value={"restarted": False, "restart_scheduled": True})
+    ensure = Mock()
+    monkeypatch.setattr(llama_server, "ensure_for_config", ensure)
     engine = Mock()
     monkeypatch.setattr(llama_server, "reconfigure_for_config", llm)
     monkeypatch.setattr(voice_engine, "ENGINE", engine)
@@ -42,6 +44,7 @@ def test_persisted_configuration_reaches_live_services(tmp_path, monkeypatch):
     assert core._router is router.return_value
     assert router.call_args.args[0]["local"]["num_ctx"] == 4096
     llm.assert_called_once_with()
+    ensure.assert_not_called()
     assert screen.enabled is False and screen.interval == 30
     screen.stop.assert_called_once_with()
     index.stop.assert_called_once_with()

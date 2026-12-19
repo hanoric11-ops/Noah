@@ -36,7 +36,7 @@ def apply_runtime_config(
         if _rm_rc != "cloud_first" or _loc_rc.get("preload_on_start") is True:
             from noah import llama_server as _ls
             reconf = _ls.reconfigure_for_config()
-            if not reconf.get("restarted"):
+            if not reconf.get("restart_scheduled"):
                 _ls.ensure_for_config()
     except Exception:
         pass
