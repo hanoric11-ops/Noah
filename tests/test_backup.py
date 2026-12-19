@@ -97,3 +97,49 @@ def test_backup_includes_committed_sqlite_wal_rows(tmp_path):
             dest.write_bytes(archive.read('data/memory.db'))
         with closing(sqlite3.connect(dest)) as restored:
             assert restored.execute('SELECT value FROM records').fetchall() == [('committed',)]
+
+
+def test_restore_rolls_back_files_and_preserves_request_on_write_failure(tmp_path, monkeypatch):
+    import zipfile
+
+    base = _make_base(tmp_path)
+    original_config = (base / 'config.json').read_bytes()
+    out_dir = backup.backups_dir(base)
+    out_dir.mkdir()
+    with zipfile.ZipFile(out_dir / 'restore.zip', 'w') as archive:
+        archive.writestr('config.json', '{"changed": true}')
+        archive.writestr('data/chat.db', 'changed')
+    assert backup.request_restore(base, 'restore.zip')
+    replace = backup.os.replace
+
+    def fail_second_file(src, dst):
+        if src.name == 'new-1':
+            raise PermissionError('simulated write failure')
+        return replace(src, dst)
+
+    monkeypatch.setattr(backup.os, 'replace', fail_second_file)
+    assert backup.apply_pending(base) is None
+    assert (base / 'config.json').read_bytes() == original_config
+    assert (base / 'data/chat.db').read_text(encoding='utf-8') == 'chat'
+    assert backup.pending_restore(base) == 'restore.zip'
+    monkeypatch.setattr(backup.os, 'replace', replace)
+    assert backup.apply_pending(base) == 'restore.zip'
+    assert backup.pending_restore(base) is None
+    assert (base / 'data/chat.db').read_text(encoding='utf-8') == 'changed'
+
+
+def test_restore_rejects_outside_archive_member_before_writing(tmp_path):
+    import zipfile
+
+    base = _make_base(tmp_path)
+    original = (base / 'config.json').read_bytes()
+    out_dir = backup.backups_dir(base)
+    out_dir.mkdir()
+    with zipfile.ZipFile(out_dir / 'restore.zip', 'w') as archive:
+        archive.writestr('config.json', 'changed')
+        archive.writestr('../outside.txt', 'must not be written')
+    assert backup.request_restore(base, 'restore.zip')
+    assert backup.apply_pending(base) is None
+    assert (base / 'config.json').read_bytes() == original
+    assert not (tmp_path / 'outside.txt').exists()
+    assert backup.pending_restore(base) == 'restore.zip'

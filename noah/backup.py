@@ -23,6 +23,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import shutil
 import os
 import sqlite3
 import tempfile
@@ -293,34 +295,78 @@ def pending_restore(base: Path) -> str | None:
 
 
 def apply_pending(base: Path) -> str | None:
-    """Если пометка есть — разложить файлы бэкапа на место. Вызывается ДО
-    открытия баз (ядро зовёт первым делом). Возвращает имя применённого
-    zip или None."""
+    """Stage and validate the archive before replacing any live files."""
     name = pending_restore(base)
     if not name:
         return None
-    base = Path(base)
-    z = backups_dir(base) / name
+    base = Path(base).resolve()
+    marker = base / "data" / MARKER
+    work = None
+    completed: list[tuple[Path, Path | None]] = []
+    preserve_work = False
+    log = logging.getLogger(__name__)
     try:
-        with zipfile.ZipFile(z) as zz:
-            for member in zz.namelist():
-                if member.endswith("/") or member.startswith("backup_info"):
+        work = Path(tempfile.mkdtemp(prefix=".noah-restore-", dir=base))
+        entries: dict[Path, Path | None] = {}
+        with zipfile.ZipFile(backups_dir(base) / name) as archive:
+            for member in archive.infolist():
+                if member.is_dir() or member.filename == "backup_info.txt":
                     continue
-                # защита от «путей наружу» (zip-slip)
-                target = (base / member).resolve()
-                if base.resolve() not in target.parents and target != (base / member).resolve():
-                    continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with zz.open(member) as src, open(target, "wb") as dst:
-                    dst.write(src.read())
-    except Exception:
+                rel = Path(member.filename.replace("\\", "/"))
+                if rel.is_absolute() or rel.drive or ".." in rel.parts or not rel.parts or ":" in str(rel):
+                    raise ValueError("небезопасный путь в архиве")
+                if rel.parts[0] != "data" and rel.parts != ("config.json",):
+                    raise ValueError("неподдерживаемый путь в архиве")
+                target = base / rel
+                if target.resolve() != target or target == marker or target in entries:
+                    raise ValueError("недопустимый или повторяющийся путь восстановления")
+                staged = work / f"new-{len(entries)}"
+                with archive.open(member) as src, staged.open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                entries[target] = staged
+
+        # Old SQLite sidecars must not be replayed against the restored snapshot.
+        for target, staged in list(entries.items()):
+            with staged.open("rb") as src:
+                sqlite_header = src.read(16) == b"SQLite format 3\x00"
+            if sqlite_header:
+                for suffix in ("-wal", "-shm", "-journal"):
+                    sidecar = target.with_name(target.name + suffix)
+                    if sidecar in entries or sidecar.resolve() != sidecar:
+                        raise ValueError("недопустимый сопутствующий файл SQLite")
+                    if sidecar.exists():
+                        entries[sidecar] = None
+
+        for target, staged in entries.items():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            old = None
+            if target.exists():
+                if not target.is_file():
+                    raise OSError("цель восстановления не является файлом")
+                old = work / f"old-{len(completed)}"
+                os.replace(target, old)
+            completed.append((target, old))
+            if staged is not None:
+                os.replace(staged, target)
+        marker.unlink()
+        return name
+    except Exception as exc:
+        for target, old in reversed(completed):
+            try:
+                if old is None:
+                    target.unlink(missing_ok=True)
+                else:
+                    os.replace(old, target)
+            except OSError:
+                preserve_work = True
+                log.exception("Не удалось откатить файл восстановления: %s", target)
+        log.warning("Восстановление %s не завершено; запрос сохранён: %s", name, exc)
+        if preserve_work:
+            log.error("Исходные файлы для ручного восстановления сохранены в %s", work)
         return None
     finally:
-        try:
-            (base / "data" / MARKER).unlink()
-        except OSError:
-            pass
-    return name
+        if work is not None and not preserve_work:
+            shutil.rmtree(work, ignore_errors=True)
 
 
 # ------------------------------------------------------------------ здоровье старта и автооткат
