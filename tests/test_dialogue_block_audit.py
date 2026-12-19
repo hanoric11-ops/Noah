@@ -712,7 +712,8 @@ def test_panel_dialogue_rendering_anchor_and_stale_filtering(tmp_path):
             "route_mode": "local_first",
             "unlimited_heavy_mode": True,
         })
-        assert stub.cb_model.currentText() == "llama3:8b"
+        # Runtime chat model updates must not replace the Settings selection.
+        assert stub.cb_model.currentText() == "qwen3:8b"
         assert stub.chat_model_cb.count() == 3
         assert stub.chat_model_cb.currentText() == "llama3:8b"
         assert stub.chat_unlimited_cb.isChecked() is True
