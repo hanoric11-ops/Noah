@@ -197,6 +197,7 @@ class HandleKernelAdapter(KernelAdapter):
             }
 
         status_fn = getattr(h, "status", None)
+        diagnostic_error = False
         if callable(status_fn):
             try:
                 raw = status_fn()
@@ -223,8 +224,9 @@ class HandleKernelAdapter(KernelAdapter):
                     if "pid_alive" not in out:
                         out["pid_alive"] = _pid_alive(out.get("pid"))
                     return out
+                diagnostic_error = True
             except Exception:
-                pass
+                diagnostic_error = True
 
         pid = _safe_pid(getattr(h, "pid", None))
         running = getattr(h, "running", None)
@@ -243,11 +245,13 @@ class HandleKernelAdapter(KernelAdapter):
             "name": self.name,
             "kind": self.kind,
             "managed": True,
-            "source": "live_handle" if (pid is not None or running is not None) else "adapter",
+            "source": "live_handle" if (diagnostic_error or pid is not None or running is not None) else "adapter",
             "pid": pid,
             "running": bool(running) if running is not None else None,
         }
         out["pid_alive"] = _pid_alive(pid)
+        if diagnostic_error:
+            out.update(ready=None, diagnostic_error="status_unavailable")
         return out
 
 
