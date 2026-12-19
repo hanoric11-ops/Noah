@@ -41,3 +41,19 @@ def test_local_key_is_pinned_to_exact_model_and_engine(tmp_path, monkeypatch):
     assert api_model_providers(router, {'provider': 'llamacpp'}, model_engine='ollama') == {}
     monkeypatch.setattr(catalog, 'discover_local_models', lambda *_: [])
     assert api_model_providers(router, {'provider': 'ollama'}, model_engine='ollama') == {}
+
+
+def test_legacy_alias_resolves_only_configured_local_inference(monkeypatch):
+    from noah import config
+    from noah.brains import local_catalog
+    from noah.remote import _Handler
+
+    local = {'provider': 'ollama', 'preferred_model': 'second'}
+    monkeypatch.setattr(config, 'load', lambda: {'brains': {'local': local, 'cloud': {'enabled': True, 'model': 'second'}}})
+    monkeypatch.setattr(local_catalog, 'discover_local_models', lambda *_: ['first', 'second'])
+    provider = _Handler._openai_local_alias(None)
+    assert provider.requested_model == 'second'
+    local['preferred_model'] = 'not-installed'
+    assert _Handler._openai_local_alias(None) is None
+    local['preferred_model'] = 'auto'
+    assert _Handler._openai_local_alias(None).requested_model == 'first'

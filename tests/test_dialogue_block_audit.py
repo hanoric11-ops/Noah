@@ -1193,7 +1193,7 @@ def test_mind_preprocess_idea_id_and_ollama_json_tool_filter(tmp_path):
     assert txt_ok == "" and len(tcs_ok) == 1 and tcs_ok[0]["name"] == "get_weather"
 
 
-def test_remote_openai_multimodal_and_sse_stream():
+def test_remote_openai_multimodal_and_sse_stream(monkeypatch):
     """/v1/chat/completions поддерживает list content (multimodal) и stream=True SSE."""
     import http.client
     import socket
@@ -1207,7 +1207,20 @@ def test_remote_openai_multimodal_and_sse_stream():
     srv = RemoteServer(port=port, token="tok-oai")
     srv.start()
     try:
-        srv.state.ask_chat = lambda text, rid: {"ok": True, "answer": f"echo:{text}", "brain": "noah-local"}
+        from types import SimpleNamespace
+        from noah.remote import _Handler
+
+        def echo(messages, tools=None, on_delta=None, temperature=None):
+            text = "echo:" + "\n".join(message["content"] for message in messages)
+            if on_delta:
+                on_delta(text)
+            return text, []
+
+        monkeypatch.setattr(_Handler, "_openai_local_alias", lambda self: SimpleNamespace(chat=echo))
+        def reject_dialogue(*args):
+            raise AssertionError("External API must not enter the dialogue bus")
+
+        srv.state.ask_chat = reject_dialogue
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
         body = {
             "model": "noah-local",
