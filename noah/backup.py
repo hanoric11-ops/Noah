@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
+import tempfile
 import sys
 import time
 import zipfile
@@ -51,15 +53,17 @@ _SECRET_KEYS = ("api_key", "apikey", "api-key", "api_token", "token",
 
 def _sanitize_config(cfg: dict) -> dict:
     """Сбросить секреты в config.json → замена значений ключей на ""."""
-    out = {}
-    for k, v in cfg.items():
-        if isinstance(v, dict):
-            out[k] = _sanitize_config(v)
-        elif isinstance(v, str) and any(sk in k.lower() for sk in _SECRET_KEYS):
-            out[k] = ""
-        else:
-            out[k] = v
-    return out
+    def clean(value):
+        if isinstance(value, dict):
+            return {
+                key: "" if any(marker in key.lower() for marker in _SECRET_KEYS) else clean(item)
+                for key, item in value.items()
+            }
+        if isinstance(value, list):
+            return [clean(item) for item in value]
+        return value
+
+    return clean(cfg)
 
 
 def resolve_backup_root() -> Path:
@@ -103,8 +107,31 @@ def _unique_backup_path(out_dir: Path, stem: str) -> Path:
     return out_dir / f"{stem}_{int(time.time() * 1000)}.zip"
 
 
-_SKIP_BACKUP_DIRS = {"secrets", "backups", "__pycache__", "logs", "speech", "models"}
+_SKIP_BACKUP_DIRS = {"secrets", "public_api_ssh", "backups", "__pycache__", "logs", "speech", "models"}
 _SKIP_BACKUP_EXTS = {".onnx", ".gguf", ".bin", ".safetensors", ".pt", ".pth", ".lock", ".tmp"}
+
+
+_PRIVATE_BACKUP_FILES = {"managed_api.json", "private_api_keys.json", "device_ed25519"}
+
+
+def _write_snapshot_member(archive, path: Path, name: str, scratch: Path) -> None:
+    # SQLite's backup API captures committed pages still held in the WAL.
+    if not path.is_symlink() and path.suffix.lower() in {".db", ".sqlite", ".sqlite3"}:
+        with path.open("rb") as source:
+            sqlite_header = source.read(16) == b"SQLite format 3\x00"
+        if sqlite_header:
+            from contextlib import closing
+
+            snapshot = scratch / "snapshot.sqlite"
+            try:
+                with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as src:
+                    with closing(sqlite3.connect(snapshot)) as dst:
+                        src.backup(dst)
+                safe_zip_write(archive, snapshot, name)
+            finally:
+                snapshot.unlink(missing_ok=True)
+            return
+    safe_zip_write(archive, path, name)
 
 
 def create_backup(base: Path, tag: str = "", version: str = "") -> Path:
@@ -130,54 +157,58 @@ def create_backup(base: Path, tag: str = "", version: str = "") -> Path:
     name += f"_{_stamp()}"
     out = _unique_backup_path(out_dir, name)
     seen_arc: set[str] = set()
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        for rel in SNAPSHOT_TOP:
-            p = base / rel
-            if p.exists():
-                seen_arc.add(rel)
-                if rel == "config.json":
-                    try:
-                        cfg = json.loads(p.read_text(encoding="utf-8"))
-                        z.writestr(rel, json.dumps(_sanitize_config(cfg),
-                                                   ensure_ascii=False, indent=2))
-                    except Exception:
-                        safe_zip_write(z, p, rel)  # если конфиг нечитаем — как есть
-                else:
-                    safe_zip_write(z, p, rel)
-        data = base / "data"
-        if data.exists():
-            for rel in SNAPSHOT_DATA:
-                p = data / rel
-                arc = f"data/{rel}"
-                if p.exists() and arc not in seen_arc:
-                    seen_arc.add(arc)
-                    safe_zip_write(z, p, arc)
-            # Полный снимок пользовательских данных в data/ (mind, skills, profiles, …)
-            for p in sorted(data.rglob("*")):
-                if not p.is_file():
-                    continue
-                rel_p = p.relative_to(data)
-                parts_low = {part.lower() for part in rel_p.parts[:-1]}
-                if parts_low & _SKIP_BACKUP_DIRS:
-                    continue
-                if p.suffix.lower() in _SKIP_BACKUP_EXTS:
-                    continue
-                if p.name == MARKER or p.name.endswith((".shm", ".wal", "-wal", "-shm", "-journal")):
-                    continue
-                try:
-                    if p.stat().st_size > 25 * 1024 * 1024:
+    with tempfile.TemporaryDirectory(prefix=".noah-backup-", dir=out_dir) as work:
+        scratch = Path(work)
+        staged = scratch / "backup.zip"
+        with zipfile.ZipFile(staged, "w", zipfile.ZIP_DEFLATED) as z:
+            for rel in SNAPSHOT_TOP:
+                p = base / rel
+                if p.exists():
+                    seen_arc.add(rel)
+                    if rel == "config.json":
+                        try:
+                            cfg = json.loads(p.read_text(encoding="utf-8"))
+                            z.writestr(rel, json.dumps(_sanitize_config(cfg),
+                                                       ensure_ascii=False, indent=2))
+                        except (OSError, ValueError, TypeError, AttributeError):
+                            seen_arc.discard(rel)  # never archive an unsanitized config
+                    else:
+                        safe_zip_write(z, p, rel)
+            data = base / "data"
+            if data.exists():
+                for rel in SNAPSHOT_DATA:
+                    p = data / rel
+                    arc = f"data/{rel}"
+                    if p.exists() and arc not in seen_arc:
+                        seen_arc.add(arc)
+                        _write_snapshot_member(z, p, arc, scratch)
+                # Полный снимок пользовательских данных в data/ (mind, skills, profiles, …)
+                for p in sorted(data.rglob("*")):
+                    if not p.is_file():
                         continue
-                except OSError:
-                    continue
-                arc = f"data/{rel_p.as_posix()}"
-                if arc not in seen_arc:
-                    seen_arc.add(arc)
-                    safe_zip_write(z, p, arc)
-        z.writestr("backup_info.txt",
-                   f"Noah backup {time.strftime('%Y.%m.%d %H:%M')}\n"
-                   f"version: {v or '?'}\ntag: {tag or '-'}\n"
-                   f"files: {len(seen_arc)}\n"
-                   "config.json: sanitized (секреты сброшены)\n")
+                    rel_p = p.relative_to(data)
+                    parts_low = {part.lower() for part in rel_p.parts[:-1]}
+                    if parts_low & _SKIP_BACKUP_DIRS:
+                        continue
+                    if p.suffix.lower() in _SKIP_BACKUP_EXTS:
+                        continue
+                    if p.name.lower() in _PRIVATE_BACKUP_FILES or p.name == MARKER or p.name.endswith((".shm", ".wal", "-wal", "-shm", "-journal")):
+                        continue
+                    try:
+                        if p.stat().st_size > 25 * 1024 * 1024:
+                            continue
+                    except OSError:
+                        continue
+                    arc = f"data/{rel_p.as_posix()}"
+                    if arc not in seen_arc:
+                        seen_arc.add(arc)
+                        _write_snapshot_member(z, p, arc, scratch)
+            z.writestr("backup_info.txt",
+                       f"Noah backup {time.strftime('%Y.%m.%d %H:%M')}\n"
+                       f"version: {v or '?'}\ntag: {tag or '-'}\n"
+                       f"files: {len(seen_arc)}\n"
+                       "config.json: sanitized (секреты сброшены)\n")
+        os.replace(staged, out)
     return out
 
 
