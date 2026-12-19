@@ -90,6 +90,7 @@ def test_tunnel_distinguishes_ssh_failure_from_https_failure(tmp_path, monkeypat
     monkeypatch.setattr(transport, 'FunnelGateway', Gateway)
     monkeypatch.setattr(transport.shutil, 'which', lambda name: name)
     monkeypatch.setattr(transport, '_probe', lambda *args: False)
+    monkeypatch.setattr(transport, '_allow_relay_endpoint', lambda host: True)
     (tmp_path / 'device_ed25519').touch()
     host = 'qp556ma755ktlag5b2xyt334ae.srv.us'
     for address in (False, True):
@@ -121,3 +122,25 @@ def test_tunnel_distinguishes_ssh_failure_from_https_failure(tmp_path, monkeypat
         tunnel._run()
         assert not tunnel.base_url and not tunnel.expected_host
         assert ('проверка HTTPS не прошла' if address else 'не принял ключ') in tunnel.status
+
+
+def test_allowlist_adds_only_valid_endpoint_and_respects_refusal(monkeypatch):
+    from noah import supervisor
+
+    calls = []
+    monkeypatch.setattr(supervisor, 'is_host_allowed', lambda host: False)
+
+    def add(host, who):
+        calls.append((host, who))
+        return {'ok': False, 'error': 'lock_whitelist'}
+
+    monkeypatch.setattr(supervisor, 'add_allowed_host', add)
+    for host in ('srv.us', '*.srv.us', 'user.gh.srv.us'):
+        assert not transport._allow_relay_endpoint(host)
+    assert not calls
+    host = 'qp556ma755ktlag5b2xyt334ae.srv.us'
+    assert not transport._allow_relay_endpoint(host)
+    assert calls == [(host, 'public_api_ssh')]
+    monkeypatch.setattr(supervisor, 'is_host_allowed', lambda name: name == host)
+    assert transport._allow_relay_endpoint(host)
+    assert len(calls) == 1

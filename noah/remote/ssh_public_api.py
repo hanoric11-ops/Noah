@@ -44,6 +44,18 @@ def _ssh_error_reason(line: str) -> str:
     return ""
 
 
+def _allow_relay_endpoint(host: str) -> bool:
+    """Authorize only the endpoint announced by the opted-in SSH transport."""
+    if not re.fullmatch(r'[a-z2-7]{26}\.srv\.us', host):
+        return False
+    from noah.supervisor import add_allowed_host, is_host_allowed
+
+    if is_host_allowed(host):
+        return True
+    result = add_allowed_host(host, who='public_api_ssh')
+    return bool(result.get('ok')) or is_host_allowed(host)
+
+
 def _probe(host: str, probe_id: str) -> bool:
     conn = http.client.HTTPSConnection(host, timeout=5)
     try:
@@ -154,6 +166,9 @@ class PublicApiTunnel:
                             self.status = 'Релей вернул другой адрес. Подключение остановлено.'
                             return
                         if host and not self._stop.is_set() and proc.poll() is None:
+                            if not _allow_relay_endpoint(host):
+                                self.status = 'Адрес получен, но политика Надзирателя не разрешила добавить его в белый список.'
+                                return
                             self.status = 'Адрес получен. Проверяю HTTPS…'
                             failure = 'Адрес получен, но проверка HTTPS не прошла'
                             if _probe(host, gateway.probe_id) and not self._stop.is_set() and proc.poll() is None:
