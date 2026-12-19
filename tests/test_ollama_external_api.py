@@ -28,3 +28,24 @@ def test_non_streaming_ollama_api_does_not_expose_upstream_body(monkeypatch):
     monkeypatch.setattr(provider, '_post', lambda *a, **kw: SimpleNamespace(status_code=500, text='private'))
     with pytest.raises(FallbackNeeded, match=r'^Ollama HTTP 500$'):
         provider.chat_for_api([])
+
+
+@pytest.mark.parametrize('retry_content', ['OK', ''])
+def test_ollama_thinking_only_retries_once_without_leaking_reasoning(monkeypatch, retry_content):
+    provider = OllamaProvider('http://localhost:11434', 'qwen3.5:4b')
+    requests = []
+
+    def post(payload, *, timeout):
+        requests.append(payload)
+        message = {'thinking': 'private reasoning', 'content': retry_content if len(requests) == 2 else ''}
+        return SimpleNamespace(status_code=200, json=lambda: {'message': message})
+
+    monkeypatch.setattr(provider, '_post', post)
+    if retry_content:
+        assert provider.chat_for_api([], max_tokens=8) == 'OK'
+    else:
+        with pytest.raises(FallbackNeeded, match=r'^Ollama returned no text$'):
+            provider.chat_for_api([], max_tokens=8)
+    assert len(requests) == 2
+    assert requests[1] == {**requests[0], 'think': False}
+    assert requests[1]['options']['num_predict'] == 8
