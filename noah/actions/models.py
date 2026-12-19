@@ -70,10 +70,22 @@ def models_install(model_id: str) -> str:
     spec = model(model_id)
     if spec is None and not is_custom_source(model_id):
         return f"Нет такой модели в каталоге: {model_id}"
-    path = install(model_id)
+    try:
+        path = install(model_id)
+    except Exception as exc:
+        return f"Не удалось скачать модель {model_id}: {exc}"
     label = spec.name if spec is not None else path.name
-    return (f"Модель {label} скачана в папку моделей: "
-            f"{path} ({path.stat().st_size / (1 << 30):.1f} ГБ)")
+    result = (f"Модель {label} скачана в папку моделей: "
+              f"{path} ({path.stat().st_size / (1 << 30):.1f} ГБ)")
+    from noah.llama_server import download_prismml_server, find_server_binary
+    if find_server_binary() is None:
+        try:
+            download_prismml_server()
+        except Exception as exc:
+            return (f"{result}\nНе удалось установить llama.cpp: {exc}. "
+                    "Файл модели сохранён. Повторите установку движка через models_setup_engine.")
+        result += "\nДвижок llama.cpp установлен."
+    return result
 
 
 def models_select(model_id: str, route_mode: str = "local_first") -> str:
