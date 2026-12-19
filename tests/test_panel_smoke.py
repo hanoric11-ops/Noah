@@ -352,7 +352,27 @@ def _settings_restart_phase(phase):
                 assert p._privacy_pause_snapshot is not None
             else:
                 assert widget.isChecked() == expected[i], tabs.tabText(i)
+        if phase == "write":
+            assert p.cb_settings_simple.isChecked()
+            for query, expected_tab in (("контекст", 0), ("mobile", 1),
+                                        ("microphone", 2), ("backup", 3), ("privacy", 4)):
+                p._settings_search.setText(query)
+                assert p._settings_matches.currentItem() is not None, query
+                p._settings_search.returnPressed.emit()
+                assert not p._settings_search.text(), query
+                assert tabs.currentIndex() == expected_tab, query
+                app.processEvents()
+            assert not p.cb_settings_simple.isChecked()
+            p._settings_search.setText("noah-no-such-setting")
+            assert p._settings_matches.count() == 1
+            p._settings_search.returnPressed.emit()
+            assert tabs.currentIndex() == 4
+            p._settings_search.clear()
+            QTest.qWait(850)
+        else:
+            assert not p.cb_settings_simple.isChecked()
         cfg = config.load()
+        assert cfg["ui"]["settings_simple"] is False
         assert cfg["user_name"] == expected[0]
         assert cfg["ui"]["island_minimal"] is expected[1]
         assert cfg["voice"]["wake_word"] == expected[2]
