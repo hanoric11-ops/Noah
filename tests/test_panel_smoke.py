@@ -328,23 +328,25 @@ def _settings_restart_phase(phase):
     with _open_panel(persist=True) as (p, app):
         p._switch_page(p.PAGE_SETTINGS)
         tabs = p._settings_tabs
-        widgets = (p.ed_user_name, p.cb_island_minimal, p.cb_voice_rem,
+        widgets = (p.ed_user_name, p.cb_island_minimal, p.ed_wake_word,
                    p.cb_index, p._privacy_pause_btn)
         assert tabs.count() == len(widgets)
-        expected = ("Проверка настроек", True, False, False)
+        expected = ("Проверка настроек", True, "ровер", False)
         for i, widget in enumerate(widgets):
             tabs.setCurrentIndex(i)
             app.processEvents()
             assert tabs.currentIndex() == i
             assert tabs.currentWidget().isAncestorOf(widget), tabs.tabText(i)
             if phase == "write":
-                if i == 0:
+                if i in (0, 2):
                     widget.setText(expected[i])
-                elif i == 4 or widget.isChecked() != expected[i]:
+                else:
+                    if i != 4:
+                        assert widget.isChecked() != expected[i]
                     widget.click()
                 # Let the production debounce timer fire; never call save directly.
                 QTest.qWait(850)
-            elif i == 0:
+            elif i in (0, 2):
                 assert widget.text() == expected[i]
             elif i == 4:
                 assert p._privacy_pause_snapshot is not None
@@ -353,7 +355,7 @@ def _settings_restart_phase(phase):
         cfg = config.load()
         assert cfg["user_name"] == expected[0]
         assert cfg["ui"]["island_minimal"] is expected[1]
-        assert cfg["ui"]["voice_reminders"] is expected[2]
+        assert cfg["voice"]["wake_word"] == expected[2]
         assert cfg["files"]["index_enabled"] is expected[3]
         assert cfg["privacy"]["pause_restore"]
         assert cfg["screensense"]["enabled"] is False

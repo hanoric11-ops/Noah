@@ -458,6 +458,8 @@ class _PanelSettingsMixin:
                 self._privacy_pause_snapshot = None
                 paused = False
             cfgmod.save(cfg)
+            if hasattr(self, "cb_wake"):
+                self.cb_wake.setChecked(bool(cfg.get("voice", {}).get("wake_enabled", True)))
             if hasattr(self, "cb_voice_in"):
                 self.cb_voice_in.setChecked(bool(cfg.get("ui", {}).get("voice_input", False)))
             if hasattr(self, "cb_ss_on"):
