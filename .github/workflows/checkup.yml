@@ -123,12 +123,31 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: |
-          if (-not (Get-Command uv.exe -CommandType Application -ErrorAction SilentlyContinue)) {
-            throw 'Install uv for the runner account and restart the runner with uv on PATH.'
+          $uv = Get-Command uv.exe -CommandType Application -ErrorAction SilentlyContinue
+          if ($uv) {
+            & $uv.Source --version
           }
           $venv = Join-Path $env:RUNNER_TEMP ('noah-py312-' + [guid]::NewGuid().ToString('N'))
-          uv venv --managed-python --python 3.12.16 --seed $venv
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($uv) {
+            & $uv.Source venv --managed-python --python 3.12.16 --seed $venv
+          }
+          if (-not $uv -or $LASTEXITCODE -ne 0) {
+            Write-Warning 'Runner uv unavailable or unable to provision the pinned Python; trying verified uv 0.14.0.'
+            if ($env:RUNNER_ARCH -ne 'X64') { throw 'The uv fallback requires an x64 Windows runner.' }
+            $dir = Join-Path $env:RUNNER_TEMP ('noah-uv-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $dir | Out-Null
+            $zip = Join-Path $dir 'uv.zip'
+            Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-pc-windows-msvc.zip' -OutFile $zip
+            if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f') {
+              throw 'Pinned uv archive checksum mismatch.'
+            }
+            Expand-Archive -Path $zip -DestinationPath $dir
+            $fallback = Get-ChildItem $dir -Filter uv.exe -Recurse | Select-Object -First 1
+            if (-not $fallback) { throw 'uv.exe not found in verified archive.' }
+            $venv = Join-Path $env:RUNNER_TEMP ('noah-py312-' + [guid]::NewGuid().ToString('N'))
+            & $fallback.FullName venv --managed-python --python 3.12.16 --seed $venv
+            if ($LASTEXITCODE -ne 0) { throw "Pinned uv failed to provision Python: $LASTEXITCODE" }
+          }
           $scripts = Join-Path $venv 'Scripts'
           $python = Join-Path $scripts 'python.exe'
           & $python -I -c 'import ctypes'
@@ -149,6 +168,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt || pip install requests websockets send2trash psutil mss Pillow PySide6 sounddevice numpy onnxruntime ruaccent
           pip install pytest pyflakes python-docx openpyxl python-pptx pypdf
+
+      - name: Windows settings persistence (all five tabs)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          python -c 'from PySide6.QtWidgets import QApplication; app = QApplication([])'
+          python -m pytest -q tests/test_panel_smoke.py::test_all_settings_tabs_persist_across_process_restart
 
       - name: 1. Release readiness check (prepare_release --check)
         shell: bash
