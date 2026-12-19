@@ -57,3 +57,49 @@ def test_legacy_alias_resolves_only_configured_local_inference(monkeypatch):
     assert _Handler._openai_local_alias(None) is None
     local['preferred_model'] = 'auto'
     assert _Handler._openai_local_alias(None).requested_model == 'first'
+
+
+def test_llama_discovery_respects_manual_url_and_uses_advertised_model(monkeypatch):
+    from noah.brains import local_catalog as catalog
+
+    url = 'http://127.0.0.1:9821/v1'
+    monkeypatch.setattr(catalog, '_llama_listener_urls', lambda: [url])
+    monkeypatch.setattr(catalog, 'discover_local_models', lambda engine, base, **kw: [base])
+    assert catalog.discover_local_endpoint('llamacpp', '') == (url, [url])
+    manual = 'http://localhost:9822/v1'
+    assert catalog.discover_local_endpoint('llamacpp', manual) == (manual, [manual])
+    monkeypatch.setattr(catalog, '_llama_listener_urls', lambda: [url, manual])
+    with pytest.raises(ValueError, match='несколько'):
+        catalog.discover_local_endpoint('llamacpp', '')
+    assert catalog.discover_local_endpoint('llamacpp', '', manual) == (manual, [manual])
+
+
+def test_ensure_reuses_detected_llama_without_local_gguf(monkeypatch):
+    from noah import config, llama_server, modelstore
+    from noah.brains import local_catalog
+
+    url = 'http://127.0.0.1:9821/v1'
+    monkeypatch.setattr(config, 'load', lambda: {'brains': {'local': {
+        'enabled': True, 'provider': 'llamacpp', 'model': 'auto'}}})
+    monkeypatch.setattr(local_catalog, '_llama_listener_urls', lambda: [url])
+    monkeypatch.setattr(local_catalog, 'discover_local_models', lambda *args, **kwargs: ['real-model'])
+    monkeypatch.setattr(modelstore, 'model_path_for_selected', lambda: pytest.fail('must reuse server'))
+    result = llama_server.ensure_for_config()
+    assert result['started'] and result['base_url'] == url
+    assert result['discovered_models'] == ['real-model']
+
+
+def test_llama_discovery_only_uses_matching_process_loopback_listeners(monkeypatch):
+    import psutil
+    from noah.brains import local_catalog
+
+    def listener(pid, ip, port):
+        return SimpleNamespace(pid=pid, status=psutil.CONN_LISTEN, laddr=(ip, port))
+
+    monkeypatch.setattr(psutil, 'net_connections', lambda **_: [
+        listener(1, '::', 9000), listener(1, '0.0.0.0', 9000),
+        listener(2, '127.0.0.1', 9001), listener(1, '192.168.1.8', 9002),
+    ])
+    monkeypatch.setattr(psutil, 'Process', lambda pid: SimpleNamespace(
+        name=lambda: 'llama-server.exe' if pid == 1 else 'other.exe'))
+    assert local_catalog._llama_listener_urls() == ['http://127.0.0.1:9000/v1']

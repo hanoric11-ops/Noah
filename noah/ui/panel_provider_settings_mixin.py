@@ -12,10 +12,11 @@ class _PanelProviderSettingsMixin:
 
     def _refresh_models(self) -> None:
         from PySide6.QtCore import QTimer
-        from noah.brains.local_catalog import discover_local_models
+        from noah.brains.local_catalog import discover_local_endpoint
 
         engine = self.cmb_local_provider.currentText()
         base = self.ed_base_url.text().strip()
+        model = self.cb_model.currentText().strip()
         job = object()
         self._local_model_refresh = job
         self.refresh_btn.setEnabled(False)
@@ -24,9 +25,9 @@ class _PanelProviderSettingsMixin:
 
         def fetch():
             try:
-                result.append(discover_local_models(engine, base))
-            except (ValueError, OSError):
-                result.append(None)
+                result.append((*discover_local_endpoint(engine, base, model), ""))
+            except (ValueError, OSError) as exc:
+                result.append((base, None, str(exc) if isinstance(exc, ValueError) else ""))
 
         def finish():
             if self._local_model_refresh is not job:
@@ -37,18 +38,26 @@ class _PanelProviderSettingsMixin:
             self.refresh_btn.setEnabled(True)
             if (self.cmb_local_provider.currentText(), self.ed_base_url.text().strip()) != (engine, base):
                 return
-            models = result[0]
+            found_base, models, error = result[0]
             self.refresh_btn.setToolTip(
-                f"{engine}: сервер не ответил или вернул неверный список моделей" if models is None
+                (error or f"{engine}: сервер не ответил") if models is None
                 else f"{engine}: моделей на сервере — {len(models)}")
             current = self.cb_model.currentText().strip() or "auto"
+            previous = current
             blocked = self.cb_model.blockSignals(True)
             try:
                 self.cb_model.clear()
                 self.cb_model.addItems(["auto", *(models or [])])
+                if (engine == "llamacpp" and models and current == model
+                        and current not in models and (current == "auto" or found_base != base)):
+                    current = models[0] if len(models) == 1 else "auto"
                 self.cb_model.setCurrentText(current)
             finally:
                 self.cb_model.blockSignals(blocked)
+            if models and found_base and found_base != base:
+                self.ed_base_url.setText(found_base)
+            elif engine == "llamacpp" and current != previous:
+                self._schedule_settings_save()
 
         threading.Thread(target=fetch, daemon=True).start()
         QTimer.singleShot(100, self, finish)

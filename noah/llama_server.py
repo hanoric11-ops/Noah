@@ -805,6 +805,17 @@ def ensure_for_config() -> dict:
     local = brains.get("local", {}) or {}
     if not local.get("enabled") or local.get("provider") != "llamacpp":
         return {"started": False, "reason": "локальные мозги не включены"}
+    from noah.brains.local_catalog import find_running_llama_endpoint
+
+    base_url = str(local.get("base_url") or "").strip()
+    try:
+        found = find_running_llama_endpoint(base_url, str(local.get("model") or ""))
+    except ValueError as exc:
+        return {"started": False, "reason": str(exc)}
+    if found:
+        endpoint, models = found
+        return {"started": True, "reason": "найден работающий llama-server",
+                "port": urlparse(endpoint).port, "base_url": endpoint, "discovered_models": models}
     model_file = model_path_for_selected()
     if model_file is None or not model_file.exists():
         return {"started": False, "reason": "локальная модель ещё не установлена"}

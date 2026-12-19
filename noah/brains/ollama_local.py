@@ -394,10 +394,11 @@ class OllamaProvider:
 
     def _convert_messages(self, messages: list[dict]) -> list[dict]:
         out = []
+        system_parts = []
         for m in messages:
             role = m.get("role")
             if role == "system":
-                out.append({"role": "system", "content": self._norm_content(m.get("content", ""))})
+                system_parts.append(self._norm_content(m.get("content", "")))
             elif role == "user":
                 out.append({"role": "user", "content": self._norm_content(m.get("content", ""))})
             elif role == "assistant":
@@ -411,6 +412,9 @@ class OllamaProvider:
                 out.append(entry)
             elif role == "tool":
                 out.append({"role": "tool", "content": self._norm_content(m.get("content", ""))})
+        # Strict chat templates (including Qwen3.5) accept one leading system message.
+        if system_parts:
+            out.insert(0, {"role": "system", "content": "\n\n".join(system_parts)})
         return out
 
     # ---------- основной вызов ----------
@@ -768,14 +772,23 @@ class OllamaProvider:
             options["num_predict"] = min(max(1, int(max_tokens)), 32768)
         if options:
             payload["options"] = options
-        response = self._post(payload, timeout=(5, 80))
-        if response.status_code != 200:
-            # Do not expose upstream bodies; they may contain user data or paths.
-            raise FallbackNeeded(f"Ollama HTTP {response.status_code}")
-        message = response.json().get("message") or {}
-        if message.get("tool_calls"):
-            raise FallbackNeeded("Ollama returned tool calls for a text request")
+        def request_message(request_payload):
+            response = self._post(request_payload, timeout=(5, 80))
+            if response.status_code != 200:
+                # Do not expose upstream bodies; they may contain user data or paths.
+                raise FallbackNeeded(f"Ollama HTTP {response.status_code}")
+            message = response.json().get("message") or {}
+            if message.get("tool_calls"):
+                raise FallbackNeeded("Ollama returned tool calls for a text request")
+            return message
+
+        message = request_message(payload)
         content = str(message.get("content") or "")
+        if not content.strip() and str(message.get("thinking") or "").strip():
+            # Short compatibility probes can spend their budget on reasoning alone.
+            # Retry just once with the same model and limit, without returning reasoning.
+            message = request_message({**payload, "think": False})
+            content = str(message.get("content") or "")
         if not content.strip():
             raise FallbackNeeded("Ollama returned no text")
         return content

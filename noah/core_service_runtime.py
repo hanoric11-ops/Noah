@@ -247,7 +247,18 @@ def serve_forever(
                 time.sleep(3.0)
             try:
                 from noah.llama_server import ensure_for_config as _ensure_llama
+                from noah.brains.llamacpp import LlamaCppProvider
+
+                router = getattr(core, "_router", None)
+                provider = getattr(router, "local", None)
                 _llama_info = _ensure_llama()
+                models = _llama_info.get("discovered_models")
+                if (models and isinstance(provider, LlamaCppProvider)
+                        and router is getattr(core, "_router", None)):
+                    provider.base_url = _llama_info["base_url"]
+                    if provider.model not in models:
+                        provider.model = models[0] if len(models) == 1 else "auto"
+                    provider._resolved_model = None
                 if _llama_info.get("started"):
                     journal_log("ядро", "llama_server",
                                 detail=f"llama.cpp сервер: {_llama_info.get('reason')} "
