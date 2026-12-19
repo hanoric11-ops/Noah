@@ -45,6 +45,15 @@ def cores_status_payload(
                     item["runtime"] = probe_runtime_status(name, data_dir=data_dir)
                 except Exception:
                     item["runtime"] = {"known": False, "reason": "probe_error"}
+                if name == "supervisor" and data_dir is not None:
+                    from noah.supervisor_worker import SupervisorIpcClient
+
+                    try:
+                        client = SupervisorIpcClient.from_data_dir(data_dir, timeout=0.5)
+                        responding = client.ping().get("ok") is True if client is not None else None
+                    except Exception:
+                        responding = False
+                    item["runtime"]["ipc_responding"] = responding
                 # Live in-process handle snapshot (preferred when available).
                 if mgr is not None:
                     try:
@@ -53,7 +62,7 @@ def cores_status_payload(
                             item["live"] = live
                             rt = item.get("runtime")
                             if not isinstance(rt, dict) or not rt.get("known"):
-                                promoted = {"known": True, "source": "live_handle"}
+                                promoted = {**(rt or {}), "known": True, "source": "live_handle"}
                                 for k in ("pid", "pid_alive", "running", "profile", "kind", "uptime_s"):
                                     if k in live:
                                         promoted[k] = live[k]

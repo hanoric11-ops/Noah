@@ -41,3 +41,18 @@ def test_supervisor_distinguishes_failed_check_from_last_success(tmp_path, monke
     assert report['last_sample_ts'] >= first['network']['last_ok_ts']
     assert report['checks']['network'] == {'state': 'error', 'last_ok_ts': first['network']['last_ok_ts']}
     assert report['checks']['copies']['state'] == 'ok'
+
+
+def test_active_probe_reports_ipc_independently_of_process(monkeypatch, tmp_path):
+    import json
+    import os
+    from types import SimpleNamespace
+    from noah import supervisor_worker
+    from noah.core_cores_runtime import cores_status_payload
+
+    (tmp_path / 'supervisor_ipc.json').write_text(json.dumps({'pid': os.getpid()}), encoding='utf-8')
+    monkeypatch.setattr(supervisor_worker.SupervisorIpcClient, 'from_data_dir',
+                        lambda *args, **kwargs: SimpleNamespace(ping=lambda: {'ok': False}))
+    report = cores_status_payload(probe_health=True, data_dir=str(tmp_path))
+    status = next(item for item in report['cores'] if item['name'] == 'supervisor')['runtime']
+    assert status['pid_alive'] is True and status['ipc_responding'] is False

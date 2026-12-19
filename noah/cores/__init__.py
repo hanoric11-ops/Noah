@@ -70,6 +70,8 @@ def cores_report_text(*, probe_health: bool = False, statuses: list[dict] | None
             lines.append(f"  health: {state}")
         runtime = item.get("runtime")
         if isinstance(runtime, dict):
+            if "ipc_responding" in runtime:
+                lines.append(f"  ipc_responding: {flag(runtime['ipc_responding'])}")
             if runtime.get("known"):
                 parts = []
                 if runtime.get("pid") is not None:

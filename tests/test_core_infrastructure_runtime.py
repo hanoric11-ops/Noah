@@ -340,3 +340,42 @@ def test_task_status_reports_intentionally_stopped_evolution_worker():
     assert status["running"] is False
     assert "саморазвитие выключено" in status["info"]
     assert "недоступно" not in status["info"]
+
+
+def test_supervisor_control_requires_ipc_and_confirmed_process_exit(tmp_path, monkeypatch):
+    import subprocess
+    from noah import screensense, supervisor, systemwatch, tasks
+    from noah.actions import files as action_files
+    from noah.core_infrastructure_runtime import initialize_infrastructure
+
+    for mod, attr in ((supervisor, 'Supervisor'), (screensense, 'ScreenWatcher'),
+                      (systemwatch, 'SystemWatcher'), (tasks, 'TaskManager')):
+        monkeypatch.setattr(mod, attr, lambda **kwargs: None)
+    monkeypatch.setattr(supervisor, 'adapt_whitelist_from_config', lambda *a, **kw: None)
+    monkeypatch.setattr(action_files, 'set_file_index', lambda value: None)
+    controller = {}
+    manager = SimpleNamespace(set_handle=lambda *args: None, _ensure_adapter=lambda name: SimpleNamespace(
+        set_controller=lambda **kwargs: controller.update(kwargs)))
+    core = SimpleNamespace(_config={}, _mind=None, _kernel_manager=manager)
+    client = SimpleNamespace(ping=lambda: {'ok': False})
+    proc = SimpleNamespace(poll=lambda: None, terminate=lambda: None)
+
+    def connect(path):
+        core._supervisor_proc = proc
+        return client
+
+    def timeout(**kwargs):
+        raise subprocess.TimeoutExpired('test', kwargs['timeout'])
+
+    proc.wait = timeout
+    core._connect_isolated_supervisor = connect
+    initialize_infrastructure(core, tmp_path, file_index_factory=lambda *a, **kw: None,
+                              journal_log_fn=lambda *a, **kw: None)
+    assert controller['start_fn']()['error'] == 'ipc_unavailable'
+    assert controller['stop_fn']()['error'] == 'stop_unconfirmed'
+    assert core._supervisor_proc is proc and core._supervisor_ipc is client
+    client.ping = lambda: {'ok': True}
+    assert controller['start_fn']()['ipc_responding'] is True
+    proc.wait = lambda **kwargs: setattr(proc, 'poll', lambda: 0)
+    assert controller['stop_fn']() == {'ok': True}
+    assert core._supervisor_proc is None and core._supervisor_ipc is None
