@@ -394,10 +394,11 @@ class OllamaProvider:
 
     def _convert_messages(self, messages: list[dict]) -> list[dict]:
         out = []
+        system_parts = []
         for m in messages:
             role = m.get("role")
             if role == "system":
-                out.append({"role": "system", "content": self._norm_content(m.get("content", ""))})
+                system_parts.append(self._norm_content(m.get("content", "")))
             elif role == "user":
                 out.append({"role": "user", "content": self._norm_content(m.get("content", ""))})
             elif role == "assistant":
@@ -411,6 +412,9 @@ class OllamaProvider:
                 out.append(entry)
             elif role == "tool":
                 out.append({"role": "tool", "content": self._norm_content(m.get("content", ""))})
+        # Strict chat templates (including Qwen3.5) accept one leading system message.
+        if system_parts:
+            out.insert(0, {"role": "system", "content": "\n\n".join(system_parts)})
         return out
 
     # ---------- основной вызов ----------

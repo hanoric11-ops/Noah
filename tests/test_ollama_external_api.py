@@ -49,3 +49,21 @@ def test_ollama_thinking_only_retries_once_without_leaking_reasoning(monkeypatch
     assert len(requests) == 2
     assert requests[1] == {**requests[0], 'think': False}
     assert requests[1]['options']['num_predict'] == 8
+
+
+def test_ollama_strict_template_gets_one_leading_system_message():
+    provider = OllamaProvider('http://localhost:11434', 'qwen3.5:4b')
+    provider._resolved_model = 'qwen3.5:4b'
+    messages = [
+        {'role': 'system', 'content': 'Base instructions'},
+        {'role': 'user', 'content': 'Question'},
+        {'role': 'assistant', 'content': '', 'tool_calls': [{'name': 'lookup', 'args': {}}]},
+        {'role': 'tool', 'content': 'Result'},
+        {'role': 'system', 'content': 'Additional context'},
+    ]
+    for stream in (False, True):
+        actual = provider._build_payload(messages, tools=None, stream=stream)['messages']
+        assert [m['role'] for m in actual] == ['system', 'user', 'assistant', 'tool']
+        assert actual[0]['content'].startswith('Base instructions\n\nAdditional context')
+        assert actual[2]['tool_calls'][0]['function']['name'] == 'lookup'
+    assert messages[-1]['role'] == 'system'
