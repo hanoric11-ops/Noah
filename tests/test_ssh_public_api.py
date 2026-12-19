@@ -60,3 +60,64 @@ def test_missing_identity_preserves_old_address_until_explicit_recovery(tmp_path
     assert not fresh.identity_missing
     assert calls == [['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f',
                       str(tmp_path / 'device_ed25519')]]
+
+
+def test_ssh_diagnostics_never_return_raw_output():
+    cases = {
+        'noah@srv.us: Permission denied (publickey).': 'не принял ключ',
+        'Host key verification failed.': 'проверить ключ сервера',
+        'Error: remote port forwarding failed for listen port 1': 'отклонил запрос туннеля',
+    }
+    for line, expected in cases.items():
+        assert expected in transport._ssh_error_reason(line)
+    assert not transport._ssh_error_reason('unknown output with a private path')
+
+
+def test_tunnel_distinguishes_ssh_failure_from_https_failure(tmp_path, monkeypatch):
+    import io
+
+    class Gateway:
+        server_port = 43210
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def serve_forever(self):
+            pass
+
+        shutdown = server_close = serve_forever
+
+    monkeypatch.setattr(transport, 'FunnelGateway', Gateway)
+    monkeypatch.setattr(transport.shutil, 'which', lambda name: name)
+    monkeypatch.setattr(transport, '_probe', lambda *args: False)
+    (tmp_path / 'device_ed25519').touch()
+    host = 'qp556ma755ktlag5b2xyt334ae.srv.us'
+    for address in (False, True):
+        class Process:
+            stdout = io.StringIO(f'https://{host}/\n' if address else '')
+            stderr = io.StringIO('' if address else 'Permission denied (publickey).\n')
+            code = None if address else 255
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def poll(self):
+                return self.code
+
+            def kill(self):
+                self.code = -1
+
+        monkeypatch.setattr(transport.subprocess, 'Popen', lambda *args, **kwargs: Process())
+        tunnel = transport.PublicApiTunnel(tmp_path, 8800)
+
+        def stop_after_attempt(timeout):
+            tunnel.stop()
+            return True
+
+        monkeypatch.setattr(tunnel._stop, 'wait', stop_after_attempt)
+        tunnel._run()
+        assert not tunnel.base_url and not tunnel.expected_host
+        assert ('проверка HTTPS не прошла' if address else 'не принял ключ') in tunnel.status
