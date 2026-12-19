@@ -47,22 +47,6 @@ class _PanelBusCoreStateHandlersMixin:
     def _handle_bus_core_info(self, msg: dict, mtype: str) -> None:
         models = [str(m or "").strip() for m in (msg.get("models") or []) if str(m or "").strip()]
         lm = str(msg.get("local_model") or "").strip()
-        if models:
-            cur = self.cb_model.currentText()
-            self.cb_model.blockSignals(True)
-            self.cb_model.clear()
-            self.cb_model.addItems(models)
-            if lm and lm in models:
-                self.cb_model.setCurrentText(lm)
-            elif cur in models:
-                self.cb_model.setCurrentText(cur)
-            self.cb_model.blockSignals(False)
-        elif lm and hasattr(self, "cb_model"):
-            self.cb_model.blockSignals(True)
-            if self.cb_model.findText(lm) < 0:
-                self.cb_model.addItem(lm)
-            self.cb_model.setCurrentText(lm)
-            self.cb_model.blockSignals(False)
         self._brain_v = lm or "?"
         self.brain_label.setText(
             f"мозг: {lm or '?'} · режим {msg.get('route_mode') or '?'}")

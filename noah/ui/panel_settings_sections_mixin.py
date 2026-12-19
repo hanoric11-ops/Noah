@@ -950,18 +950,24 @@ class _PanelSettingsSectionsMixin:
         name, ok = QInputDialog.getText(self, "API-ключ Noah", "Имя приложения или устройства:")
         if not ok:
             return
-        model_ids = ["noah-local"]
+        from noah.brains.local_catalog import api_model_providers
+        from noah.brains import Router
+        from noah.config import load as load_cfg
+
         try:
-            from noah.brains import Router
-            _router = Router(self.cfg.get("brains") or {}, self.cfg.get("privacy") or {})
-            _info = _router.info()
-            model_ids = list(dict.fromkeys(
-                ["noah-local"] + [str(_info.get(k) or "").strip()
-                                   for k in ("local_model", "cloud_model")
-                                   if str(_info.get(k) or "").strip()]
-            ))
-        except Exception:
-            pass
+            cfg = load_cfg() or {}
+            brains = cfg.get("brains") or {}
+            router = Router(brains, cfg.get("privacy"))
+            local_cfg = brains.get("local") or {}
+            engine = str(local_cfg.get("provider") or "ollama").lower()
+            providers = api_model_providers(router, local_cfg)
+            model_ids = list(providers)
+        except (OSError, ValueError, TypeError):
+            model_ids = []
+        if not model_ids:
+            QMessageBox.warning(self, "Нет доступных моделей",
+                "Запустите выбранный сервер Ollama или llama.cpp, обновите список моделей в настройках и повторите выпуск ключа.")
+            return
         chosen_model, ok = QInputDialog.getItem(
             self, "Модель для ключа", "Разрешить этому ключу только модель:", model_ids, 0, False,
         )
@@ -1010,6 +1016,7 @@ class _PanelSettingsSectionsMixin:
             result = api_keys.create_key(
                 name, scopes=["models:read", "chat:complete"], models=[chosen_model],
                 expires_in=expiry_seconds[expiry_label],
+                model_engine=engine if providers[chosen_model] is not router.cloud else "",
             )
         except (TypeError, ValueError, OSError) as exc:
             QMessageBox.warning(self, "Не удалось создать ключ", str(exc))

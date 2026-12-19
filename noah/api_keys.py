@@ -53,11 +53,11 @@ def _digest(token: str) -> str:
 
 
 def _public(item: dict[str, Any]) -> dict[str, Any]:
-    return {k: item.get(k) for k in ("id", "name", "prefix", "scopes", "models", "created_at", "expires_at", "last_used_at", "revoked")}
+    return {k: item.get(k) for k in ("id", "name", "prefix", "scopes", "models", "model_engine", "created_at", "expires_at", "last_used_at", "revoked")}
 
 
 def create_key(name: str, *, scopes: list[str] | None = None, models: list[str] | None = None,
-               expires_in: int | None = None) -> dict[str, Any]:
+               expires_in: int | None = None, model_engine: str = "") -> dict[str, Any]:
     """Create an API credential. Raw token is returned only in this response."""
     label = str(name or "").strip()[:80]
     if not label:
@@ -67,6 +67,9 @@ def create_key(name: str, *, scopes: list[str] | None = None, models: list[str] 
     if not requested or not set(requested).issubset(allowed_scopes):
         raise ValueError("Unsupported API key scope")
     model_ids = list(dict.fromkeys(str(m).strip() for m in (models or []) if str(m).strip()))[:100]
+    if model_engine and (model_engine not in ("ollama", "llamacpp") or not model_ids
+                         or any(model.lower() in ("auto", "noah-local") for model in model_ids)):
+        raise ValueError("A local engine binding requires concrete model IDs")
     if expires_in is not None:
         expires_in = int(expires_in)
         if not 60 <= expires_in <= 31536000:
@@ -80,6 +83,7 @@ def create_key(name: str, *, scopes: list[str] | None = None, models: list[str] 
         "digest": _digest(token),
         "scopes": requested,
         "models": model_ids,
+        "model_engine": model_engine,
         "created_at": now,
         "expires_at": now + expires_in if expires_in else None,
         "last_used_at": None,
@@ -130,5 +134,6 @@ def authenticate(token: str) -> dict[str, Any] | None:
                 _write(data)
                 return {"id": item.get("id"), "name": item.get("name"),
                         "scopes": list(item.get("scopes") or []),
-                        "models": list(item.get("models") or [])}
+                        "models": list(item.get("models") or []),
+                        "model_engine": item.get("model_engine") or ""}
     return None
