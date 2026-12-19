@@ -53,6 +53,54 @@ class _PanelProviderSettingsMixin:
         threading.Thread(target=fetch, daemon=True).start()
         QTimer.singleShot(100, self, finish)
 
+    def _choose_local_context(self) -> None:
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QInputDialog
+        from noah.brains.local_context import context_presets, detect_context
+
+        def selection():
+            return (self.cmb_local_provider.currentText(), self.ed_base_url.text().strip(),
+                    self.cb_model.currentText().strip())
+
+        selected = selection()
+        self.btn_detect_context.setEnabled(False)
+        result = []
+
+        def fetch():
+            try:
+                result.append(detect_context(*selected))
+            except (OSError, ValueError, AttributeError, TypeError):
+                result.append((None, None))
+
+        def finish():
+            if not result:
+                QTimer.singleShot(100, self, finish)
+                return
+            self.btn_detect_context.setEnabled(True)
+            if selection() != selected:
+                return
+            maximum, running = result[0]
+            presets = context_presets(maximum)
+            lines = [f"Лимит модели: {maximum:,} токенов.".replace(",", " ") if maximum else
+                     "Лимит модели не подтверждён. Ниже стандартные варианты, а не гарантия совместимости."]
+            if running:
+                lines.append(f"Текущий контекст сервера: {running} токенов на слот.")
+            lines.append("Больший контекст требует больше RAM/VRAM.")
+            if selected[0] == "llamacpp":
+                lines.append("Для уже запущенного llama.cpp размер меняется после перезапуска сервера с новым контекстом.")
+            if not maximum and selected[2].lower() in ("", "auto"):
+                lines.append("Чтобы определить лимит, выберите конкретную модель и повторите запрос.")
+            current = self.ed_num_ctx.text().strip()
+            labels = [str(value) for value in presets]
+            default = labels.index(current) if current in labels else max(
+                (index for index, value in enumerate(presets) if value <= 4096), default=0)
+            picked, ok = QInputDialog.getItem(self, "Размер контекста", "\n".join(lines), labels, default, False)
+            if ok and selection() == selected:
+                self.ed_num_ctx.setText(picked)
+
+        threading.Thread(target=fetch, daemon=True).start()
+        QTimer.singleShot(100, self, finish)
+
     def _local_engine_changed(self, _engine: str) -> None:
         self.cb_model.clear()
         self.cb_model.addItem("auto")
