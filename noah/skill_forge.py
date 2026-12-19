@@ -149,14 +149,17 @@ class SkillForge:
         skill_file = target_dir / "SKILL.md"
         skill_file.write_text(draft.markdown, encoding="utf-8")
 
+        result = f"Навык «{draft.slug}» сохранён в {skill_file}."
         if reload_global:
             try:
                 from noah.skills import reload_registry
                 reload_registry()
             except Exception:
-                pass
+                result += " Обновить реестр не удалось."
+            else:
+                result += " Реестр обновлён."
 
-        return True, skill_file, f"Навык «{draft.slug}» сохранён в {skill_file} и загружен в реестр."
+        return True, skill_file, result
 
     def list_custom(self) -> list[dict]:
         if not self.skills_dir.is_dir():

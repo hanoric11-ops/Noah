@@ -120,3 +120,49 @@ def test_core_bus_hotplug_skills_owner_gate(tmp_path, monkeypatch):
     bus.sent.clear()
     _process_bus_message(core, bus, {"type": "skills.reload", "origin": "panel"})
     assert any(m.get("type") == "skills.plugins" for m in bus.sent)
+
+
+def test_failed_upgrade_keeps_previous_skill_on_disk(tmp_path, monkeypatch):
+    from noah import skills
+
+    root = tmp_path / 'installed'
+    src = tmp_path / 'test-skill'
+    _write_skill(src, 'test-skill', 'Original', 'Original body')
+    reg = SkillRegistry(root)
+    assert reg.install_plugin(src)[0]
+    _write_skill(src, 'test-skill', 'Replacement', 'New body')
+
+    def fail(*args, **kwargs):
+        raise OSError('simulated copy failure')
+
+    monkeypatch.setattr(skills.shutil, 'copytree', fail)
+    assert not reg.install_plugin(src)[0]
+    assert SkillRegistry(root).list_skills()[0]['description'] == 'Original'
+
+
+def test_root_skill_toggle_and_recovery_from_damaged_state(tmp_path):
+    pack = tmp_path / 'demo-pack'
+    _write_skill(pack, 'root-skill', 'Root', 'Root body')
+    _write_skill(pack / 'skills' / 'child-skill', 'child-skill', 'Child', 'Child body')
+    (pack / 'plugin.json').write_text('{"name":"demo-pack"}', encoding='utf-8')
+    reg = SkillRegistry(tmp_path)
+    success, text = reg.set_enabled('root-skill', False)
+    assert success and 'независимо от источника' in text
+    assert [s['name'] for s in reg.list_skills()] == ['child-skill']
+    (tmp_path / '.plugins_state.json').write_text('{', encoding='utf-8')
+    assert [s['name'] for s in SkillRegistry(tmp_path).list_skills()] == ['child-skill']
+
+
+def test_forge_reports_save_without_claiming_reload(tmp_path, monkeypatch):
+    from noah import skills
+    from noah.skill_forge import SkillForge
+
+    def fail():
+        raise RuntimeError('simulated registry failure')
+
+    monkeypatch.setattr(skills, 'reload_registry', fail)
+    forge = SkillForge(tmp_path)
+    okay, path, msg = forge.save_skill('demo-skill', 'Список покупок', ['Записать продукты'])
+    assert okay and path.is_file() and 'Обновить реестр не удалось' in msg
+    okay, path, msg = forge.save_skill('demo-skill', 'Список покупок', ['Записать продукты'], reload_global=False)
+    assert okay and path.is_file() and 'реестр' not in msg
