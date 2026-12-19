@@ -3160,7 +3160,13 @@ class _Handler(BaseHTTPRequestHandler):
                 _sse_started = False
                 try:
                     _provider = _model_providers[requested_model]
-                    if getattr(_provider, "requires_api_key", False):
+                    if not body.get("stream") and callable(getattr(_provider, "chat_for_api", None)):
+                        limit = body.get("max_completion_tokens")
+                        if limit is None:
+                            limit = body.get("max_tokens")
+                        ans = _provider.chat_for_api(direct_messages, temperature=body.get("temperature"),
+                                                     max_tokens=limit)
+                    elif getattr(_provider, "requires_api_key", False):
                         # One exact upstream request; avoid provider auto-fallbacks
                         # that could bypass the API key's model allowlist.
                         from noah.supervisor import guard_outbound_url
@@ -3240,9 +3246,23 @@ class _Handler(BaseHTTPRequestHandler):
                 except Exception as exc:
                     self._log_api_activity("chat.complete", model=requested_model,
                                            outcome=f"failed_{type(exc).__name__}")
+                    # Forward only fixed diagnostics or an upstream status number, not the raw exception.
+                    import re
+                    detail = str(exc)
+                    error_text = f"Selected model failed: {type(exc).__name__}"
+                    if type(exc).__name__ == "FallbackNeeded":
+                        upstream_status = re.search(r"\bHTTP ([45][0-9]{2})\b", detail)
+                        if upstream_status:
+                            error_text = f"Selected model server returned HTTP {upstream_status.group(1)}"
+                        elif detail.startswith(("Ollama не запущена", "Локальный llama.cpp сервер недоступен")):
+                            error_text = "Selected local model server is unreachable"
+                        elif detail == "Ollama отвечает слишком долго":
+                            error_text = "Selected local model did not respond in time"
+                        elif detail.startswith(("Ollama returned no text", "Пустой ответ")):
+                            error_text = "Selected model returned no text"
                     if _sse_started:
                         try:
-                            err = {"error": {"message": f"Selected model failed: {type(exc).__name__}",
+                            err = {"error": {"message": error_text,
                                               "type": "server_error", "code": "upstream_error"}}
                             self.wfile.write(("data: " + json.dumps(err) + "\n\n").encode("utf-8"))
                             self.wfile.write(b"data: [DONE]\n\n")
@@ -3250,7 +3270,7 @@ class _Handler(BaseHTTPRequestHandler):
                         except Exception:
                             pass
                     else:
-                        self._openai_error(502, f"Selected model failed: {type(exc).__name__}", error_type="server_error", error_code="upstream_error")
+                        self._openai_error(502, error_text, error_type="server_error", error_code="upstream_error")
                     return
             if bool(body.get("stream")):
                 created_ts = int(time.time())

@@ -755,6 +755,31 @@ class OllamaProvider:
                 break
         return content, continued
 
+    def chat_for_api(self, messages: list[dict], *, temperature=None, max_tokens=None) -> str:
+        """Run a non-streaming API request without the assistant's chat heuristics."""
+        model = self.requested_model
+        if not model or model.lower() == "auto":
+            raise ValueError("An explicit Ollama model is required")
+        payload = {"model": model, "messages": self._convert_messages(messages), "stream": False}
+        options = {}
+        if temperature is not None:
+            options["temperature"] = float(temperature)
+        if max_tokens is not None:
+            options["num_predict"] = min(max(1, int(max_tokens)), 32768)
+        if options:
+            payload["options"] = options
+        response = self._post(payload, timeout=(5, 80))
+        if response.status_code != 200:
+            # Do not expose upstream bodies; they may contain user data or paths.
+            raise FallbackNeeded(f"Ollama HTTP {response.status_code}")
+        message = response.json().get("message") or {}
+        if message.get("tool_calls"):
+            raise FallbackNeeded("Ollama returned tool calls for a text request")
+        content = str(message.get("content") or "")
+        if not content.strip():
+            raise FallbackNeeded("Ollama returned no text")
+        return content
+
     def chat(self, messages: list[dict], tools: list[dict] | None,
              on_delta=None, cancel_event=None,
              temperature: float | None = None) -> tuple[str, list[dict]]:
