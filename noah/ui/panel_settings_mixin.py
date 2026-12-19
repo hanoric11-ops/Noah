@@ -244,6 +244,13 @@ class _PanelSettingsMixin:
         btn_funnel = QPushButton("Без VPS: Tailscale Funnel")
         btn_funnel.clicked.connect(self._show_noah_funnel_setup)
         frl.addRow(btn_funnel)
+        managed_api = QPushButton("Внешний API через релей Ноя")
+        managed_api.clicked.connect(self._show_managed_api)
+        frl.addRow(managed_api)
+        self._noah_public_api_button = QPushButton("Включить внешний API без аккаунта")
+        self._noah_public_api_button.clicked.connect(self._show_noah_public_api)
+        frl.addRow(self._noah_public_api_button)
+        self._update_noah_public_api()
         iv.addWidget(gb_relay)
         self._settings_extra.append(gb_relay)
 

@@ -19,6 +19,7 @@ class FunnelGateway(ThreadingHTTPServer):
     def __init__(self, upstream_port: int, port: int = DEFAULT_PORT, *, concurrency: int = 2):
         if not 1 <= upstream_port <= 65535 or upstream_port == port or concurrency < 1:
             raise ValueError("Invalid gateway or upstream configuration")
+        self.probe_id = ""
         self.upstream_port = upstream_port
         self.slots = threading.BoundedSemaphore(concurrency)
         super().__init__(("127.0.0.1", port), _Handler)
@@ -42,6 +43,9 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        if status == 401 and self.server.probe_id:
+            self.send_header("X-Noah-Gateway", self.server.probe_id)
+            self.send_header("Cache-Control", "no-store")
         if status == 429:
             self.send_header("Retry-After", "2")
         self.end_headers()

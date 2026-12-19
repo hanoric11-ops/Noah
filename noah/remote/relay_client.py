@@ -415,7 +415,8 @@ class RelayTunnelClient:
                 "type": "tunnel.http_resp",
                 "req_id": req_id,
                 "status": status_code,
-                "headers": {"Content-Type": "application/json; charset=utf-8"},
+                "headers": {"Content-Type": "application/json; charset=utf-8",
+                            "X-Noah-Relay-Auth": "denied"},
                 "body_b64": base64.b64encode(err_body).decode("ascii"),
             }]
 
@@ -549,9 +550,9 @@ class RelayTunnelClient:
                     if ack.get("type") != "relay.auth_ok":
                         raise RuntimeError(str(ack.get("error") or "Релей отклонил аутентификацию"))
 
-                    self.connected = True
-                    self.last_error = ""
                     self.last_connected_ts = time.time()
+                    self.last_error = ""
+                    self.connected = True
                     backoff = self.reconnect_min_s
                     last_ping = time.time()
 

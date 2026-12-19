@@ -7,7 +7,11 @@ ENV PYTHONUNBUFFERED=1 \
     NOAH_RELAY_HOST=0.0.0.0 \
     NOAH_RELAY_PORT=8780
 
-RUN useradd --system --no-create-home noahrelay
+RUN useradd --system --no-create-home noahrelay \
+    && install -d -m 0700 -o noahrelay /var/lib/noah-api \
+    && printf '{}\n' > /var/lib/noah-api/nodes.json \
+    && chown noahrelay /var/lib/noah-api/nodes.json \
+    && chmod 0600 /var/lib/noah-api/nodes.json
 USER noahrelay
 
 EXPOSE 8780

@@ -1,0 +1,4 @@
+# Apply only while new devices should be allowed to obtain URLs.
+services:
+  noah-relay:
+    command: ["python3", "/app/noah_relay.py", "--open-enrollment", "--enrollment-limit", "${NOAH_API_ENROLLMENT_LIMIT:-100}"]

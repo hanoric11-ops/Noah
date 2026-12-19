@@ -31,6 +31,9 @@ import hashlib
 import hmac
 import json
 import os
+import re
+import tempfile
+from pathlib import Path
 import secrets
 import signal
 import struct
@@ -219,9 +222,15 @@ class NoahRelayServer:
         secret: str = "",
         client_key: str = "",
         max_body_mb: int = 36,
+        api_nodes: dict[str, str] | None = None,
+        enrollment_file: Path | None = None,
+        enrollment_limit: int = 100,
         request_timeout_s: float = 45.0,
         rate_limit_rpm: int = 240,
     ):
+        self.api_nodes = api_nodes
+        self.enrollment_file = enrollment_file
+        self.enrollment_limit = enrollment_limit
         self.host = host
         self.port = int(port)
         self.secret = str(secret or "").strip() or secrets.token_urlsafe(32)
@@ -418,6 +427,43 @@ class NoahRelayServer:
                 path = "/" + tail
         return (node or "default"), (path or "/")
 
+    def _enroll_api_node(self, body: bytes) -> tuple[int, dict]:
+        if self.enrollment_file is None or self.api_nodes is None:
+            return 404, {"error": "enrollment_disabled"}
+        if len(body) > 1024:
+            return 413, {"error": "request_too_large"}
+        try:
+            payload = json.loads(body)
+            secret = payload.get("secret") if isinstance(payload, dict) else None
+            if not isinstance(secret, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", secret):
+                raise ValueError
+        except (UnicodeError, ValueError):
+            return 400, {"error": "invalid_device_secret"}
+        node = hashlib.sha256(b"noah-managed-api-v1\0" + secret.encode("ascii")).hexdigest()[:32]
+        existing = self.api_nodes.get(node)
+        if existing is not None:
+            if not hmac.compare_digest(existing, secret):
+                return 409, {"error": "device_conflict"}
+            return 200, {"node": node}
+        if len(self.api_nodes) >= self.enrollment_limit:
+            return 429, {"error": "enrollment_limit"}
+        updated = {**self.api_nodes, node: secret}
+        temp = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False,
+                                             dir=self.enrollment_file.parent) as handle:
+                temp = Path(handle.name)
+                json.dump(updated, handle)
+                handle.flush()
+                os.fsync(handle.fileno())
+            temp.replace(self.enrollment_file)
+        except OSError:
+            if temp is not None:
+                temp.unlink(missing_ok=True)
+            return 503, {"error": "enrollment_storage_unavailable"}
+        self.api_nodes[node] = secret
+        return 201, {"node": node}
+
     async def _handle_conn(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
@@ -450,7 +496,18 @@ class NoahRelayServer:
                 })
                 return
 
-            if not self._check_client_key(headers, parsed.query, method=method, path=parsed.path):
+            if method == "POST" and target == "/api/device/enroll":
+                status, payload = self._enroll_api_node(body)
+                await self._write_json(writer, status, payload)
+                return
+
+            if self.api_nodes is not None:
+                node, path = self._resolve_node_and_path(parsed.path, {}, "")
+                if (parsed.query or node not in self.api_nodes or parsed.path != f"/n/{node}{path}"
+                        or (method, path) not in {("GET", "/v1/models"), ("POST", "/v1/chat/completions")}):
+                    await self._write_json(writer, 404, {"error": "route_not_found"})
+                    return
+            elif not self._check_client_key(headers, parsed.query, method=method, path=parsed.path):
                 await self._write_json(writer, 401, {"ok": False, "error": "Неверный X-Relay-Key."})
                 return
 
@@ -514,7 +571,7 @@ class NoahRelayServer:
         ws = _WsConn(reader, writer, max_size=self.max_body_bytes + 4 * 1024 * 1024)
         if parsed.path == "/ws/pc":
             await self._serve_pc_tunnel(ws)
-        elif parsed.path == "/ws/mobile":
+        elif parsed.path == "/ws/mobile" and self.api_nodes is None:
             await self._serve_mobile_ws(ws, parsed, headers)
         else:
             await ws.close(1008, "Unknown WebSocket path")
@@ -533,9 +590,19 @@ class NoahRelayServer:
             await ws.close(1008, "Bad auth JSON")
             return
 
+        if not isinstance(auth_frame, dict):
+            await ws.close(1008, "Bad auth frame")
+            return
+        secret = self.secret
+        if self.api_nodes is not None:
+            node = auth_frame.get("node_id")
+            secret = self.api_nodes.get(node, "") if isinstance(node, str) else ""
+            if not secret:
+                await ws.close(1008, "Unknown device")
+                return
         ok, node_id, err = verify_relay_auth_frame(
             auth_frame,
-            secret=self.secret,
+            secret=secret,
             challenge=challenge,
             seen_nonces=self._seen_nonces,
         )
@@ -693,16 +760,27 @@ class NoahRelayServer:
 
 
 async def _run_server(args: argparse.Namespace) -> None:
+    api_nodes = None
+    if args.api_nodes_file:
+        with open(args.api_nodes_file, encoding="utf-8") as handle:
+            api_nodes = json.load(handle)
+        if not isinstance(api_nodes, dict) or any(
+            not isinstance(secret, str) or len(secret) < 32 for secret in api_nodes.values()
+        ):
+            raise ValueError("Invalid API node registry")
     srv = NoahRelayServer(
         host=args.host,
         port=args.port,
         secret=args.secret,
         client_key=args.client_key,
         max_body_mb=args.max_body_mb,
+        api_nodes=api_nodes,
+        enrollment_file=Path(args.api_nodes_file) if args.open_enrollment else None,
+        enrollment_limit=args.enrollment_limit,
     )
     await srv.start()
     print(f"[NoahRelay] Запущен на {args.host}:{srv.actual_port} (max_body={args.max_body_mb} МБ)")
-    if srv.secret_auto_generated:
+    if srv.secret_auto_generated and api_nodes is None:
         print(f"[NoahRelay] ВНИМАНИЕ: NOAH_RELAY_SECRET не задан, сгенерирован временный: {srv.secret}")
 
     stop_ev = asyncio.Event()
@@ -725,7 +803,12 @@ def main() -> None:
     ap.add_argument("--secret", default=os.environ.get("NOAH_RELAY_SECRET", ""))
     ap.add_argument("--client-key", default=os.environ.get("NOAH_RELAY_CLIENT_KEY", ""))
     ap.add_argument("--max-body-mb", type=int, default=int(os.environ.get("NOAH_RELAY_MAX_MB") or 36))
+    ap.add_argument("--api-nodes-file", default=os.environ.get("NOAH_RELAY_API_NODES_FILE", ""))
+    ap.add_argument("--open-enrollment", action="store_true")
+    ap.add_argument("--enrollment-limit", type=int, default=100)
     args = ap.parse_args()
+    if args.open_enrollment and (not args.api_nodes_file or args.enrollment_limit < 1):
+        ap.error("Open enrollment requires an API node registry and a positive limit")
     asyncio.run(_run_server(args))
 
 
