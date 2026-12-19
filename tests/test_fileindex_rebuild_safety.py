@@ -185,3 +185,30 @@ def test_rebuild_preserves_rows_for_a_temporarily_missing_root(tmp_path, monkeyp
         ).fetchone()
     finally:
         index.close()
+
+
+def test_root_change_incremental_scan_retains_previous_hits_until_rebuild(tmp_path, monkeypatch):
+    """Characterize the current root-setting semantics with real SQLite/search."""
+    from noah import fileindex
+
+    monkeypatch.setattr(fileindex, "SCAN_PAUSE_S", 0.0)
+    old_root, new_root = tmp_path / "original", tmp_path / "replacement"
+    old_root.mkdir()
+    new_root.mkdir()
+    (old_root / "amberledger.txt").write_text("first", encoding="utf-8")
+    (new_root / "violetreport.txt").write_text("second", encoding="utf-8")
+    cfg = {"index_enabled": False, "index_roots": [str(old_root)]}
+    index = fileindex.FileIndex(tmp_path / "scope.db", cfg=cfg)
+    try:
+        index._scan_all()
+        assert index.search("amberledger.txt")
+        # Drive the scans synchronously: no background scheduling or real user files.
+        index.reconfigure({**cfg, "index_roots": [str(new_root)]})
+        index._scan_all()
+        assert index.search("violetreport.txt")
+        assert index.search("amberledger.txt")
+        index.rescan(rebuild=True)
+        assert not index.search("amberledger.txt")
+        assert index.search("violetreport.txt")
+    finally:
+        index.close()
