@@ -5,6 +5,7 @@ owned by the facade while implementation is grouped by responsibility."""
 from __future__ import annotations
 
 from noah.supervisor import ALLOWED_HOSTS
+from noah.ui.settings_search import settings_match
 
 from noah.ui.panel_helpers import (
     _EDGE_M, _edge_flags, _ht_code, greet_word, make_tray_icon, sphere_pixmap,
@@ -68,15 +69,22 @@ class _PanelSettingsMixin:
         self._settings_extra: list = []
         _simple_row = QHBoxLayout()
         self.cb_settings_simple = QCheckBox("Простые настройки — только основное")
-        self.cb_settings_simple.setChecked(True)
-        self.cb_settings_simple.setToolTip(
-            "В простом режиме скрываются продвинутые параметры (профили, специалисты, "
-            "бэкапы и whitelist host). Вкладка «Островок, Обучение и Мобильный» доступна всегда.")
+        self.cb_settings_simple.setChecked(bool(self.cfg.get("ui", {}).get("settings_simple", True)))
+        self.cb_settings_simple.setToolTip(i18nmod.tr("settings.simple_tip", getattr(self, "_ui_lang", "ru")))
+        self._reg_i18n(self.cb_settings_simple, "settings.simple_tip", "tooltip")
         self.cb_settings_simple.toggled.connect(self._toggle_settings_simple)
         self._reg_i18n(self.cb_settings_simple, "settings.simple_mode", "text")
         _simple_row.addWidget(self.cb_settings_simple)
-        _simple_row.addStretch(1)
+        self._settings_search = QLineEdit()
+        self._settings_search.setClearButtonEnabled(True)
+        self._reg_i18n(self._settings_search, "settings.search.placeholder", "placeholder")
+        self._settings_search.setPlaceholderText(i18nmod.tr("settings.search.placeholder", getattr(self, "_ui_lang", "ru")))
+        _simple_row.addWidget(self._settings_search, 1)
         v.addLayout(_simple_row)
+        self._settings_matches = QListWidget()
+        self._settings_matches.setMaximumHeight(125)
+        self._settings_matches.hide()
+        v.addWidget(self._settings_matches)
 
         self._settings_tabs = QTabWidget()
         self._settings_tabs.setObjectName("settingsTabs")
@@ -354,6 +362,30 @@ class _PanelSettingsMixin:
         self._reg_i18n(self._settings_tabs, "settings.tab.island", "tab:1")
         self._reg_i18n(self._settings_tabs, "settings.tab.voice", "tab:2")
         self._reg_i18n(self._settings_tabs, "settings.tab.sys", "tab:3")
+        self._reg_i18n(self._settings_tabs, "settings.tab.access", "tab:4")
+        self._settings_search_sections = []
+        aliases = {
+            gb_relay: "base url https api ключ внешний доступ relay api key funnel ssh",
+            gb_bak: "резервная копия восстановление backup restore",
+            gb_hosts: "сеть домен разрешения network domain allowlist whitelist",
+            gb_voice: "микрофон динамик голос звук microphone speaker audio stt tts",
+            gb_ss: "зрение экран screenshot screen vision",
+            self._privacy_pause_btn: "приватность пауза разрешения privacy permissions pause",
+            self.ed_user_name: "имя пользователь name profile",
+            self.cb_island_minimal: "островок мобильный телефон обучение island mobile teach",
+            self.ed_num_ctx: "контекст токены модель context tokens model ollama llama cpp",
+        }
+        for tab, layout in enumerate((iv_main, iv_isl, iv_voice, iv_sys, iv_access)):
+            for pos in range(layout.count()):
+                group = layout.itemAt(pos).widget()
+                if isinstance(group, QGroupBox):
+                    keywords = " ".join(text for target, text in aliases.items()
+                                        if target is group or group.isAncestorOf(target))
+                    self._settings_search_sections.append((tab, group, keywords))
+        self._settings_search.textChanged.connect(self._find_settings_sections)
+        self._settings_search.returnPressed.connect(self._open_settings_match)
+        self._settings_matches.itemClicked.connect(self._open_settings_match)
+        self._settings_matches.itemActivated.connect(self._open_settings_match)
         v.addWidget(self._settings_tabs, 1)
         v.addWidget(self.lbl_settings_saved)
 
@@ -370,7 +402,47 @@ class _PanelSettingsMixin:
         self._settings_autosave.setInterval(500)
         self._settings_autosave.timeout.connect(lambda: self._save_settings(silent=True))
         self._bind_settings_autosave()
+        self.cb_settings_simple.toggled.connect(self._schedule_settings_save)
         return w
+
+    def _find_settings_sections(self, query: str) -> None:
+        results = self._settings_matches
+        results.clear()
+        for index, (tab, group, keywords) in enumerate(self._settings_search_sections):
+            # Search captions only, never saved values (keys, paths or addresses).
+            captions = [widget.text() for widget in group.findChildren(QCheckBox)]
+            for form in group.findChildren(QFormLayout):
+                for row in range(form.rowCount()):
+                    cell = form.itemAt(row, QFormLayout.ItemRole.LabelRole)
+                    label = cell.widget() if cell is not None else None
+                    if isinstance(label, QLabel):
+                        captions.append(label.text())
+            if settings_match(query, group.title(), keywords, *captions):
+                title = f"{self._settings_tabs.tabText(tab)} → {group.title()}"
+                item = QListWidgetItem(title)
+                item.setData(Qt.ItemDataRole.UserRole, index)
+                item.setToolTip(title)
+                results.addItem(item)
+        if results.count():
+            results.setCurrentRow(0)
+        elif query.strip():
+            item = QListWidgetItem(i18nmod.tr("settings.search.empty", getattr(self, "_ui_lang", "ru")))
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            results.addItem(item)
+        results.setVisible(bool(query.strip()))
+
+    def _open_settings_match(self, item=None) -> None:
+        item = item if item is not None else self._settings_matches.currentItem()
+        index = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        if index is None:
+            return
+        tab, target, _ = self._settings_search_sections[index]
+        if target in self._settings_extra:
+            self.cb_settings_simple.setChecked(False)
+        self._settings_tabs.setCurrentIndex(tab)
+        self._settings_search.clear()
+        scroll = self._settings_tabs.widget(tab)
+        QTimer.singleShot(0, lambda: scroll.ensureWidgetVisible(target, 0, 12))
 
     def _build_access_overview(self, layout) -> None:
         """Single-page, read-only overview of currently enabled privacy access."""
@@ -458,6 +530,8 @@ class _PanelSettingsMixin:
                 self._privacy_pause_snapshot = None
                 paused = False
             cfgmod.save(cfg)
+            if hasattr(self, "cb_wake"):
+                self.cb_wake.setChecked(bool(cfg.get("voice", {}).get("wake_enabled", True)))
             if hasattr(self, "cb_voice_in"):
                 self.cb_voice_in.setChecked(bool(cfg.get("ui", {}).get("voice_input", False)))
             if hasattr(self, "cb_ss_on"):

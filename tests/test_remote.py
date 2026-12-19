@@ -374,7 +374,7 @@ def test_remote_personas_and_appgen_live_preview(tmp_path):
         srv.stop()
 
 
-def test_remote_openai_compat_and_pairdrop_share(tmp_path):
+def test_remote_openai_compat_and_pairdrop_share(tmp_path, monkeypatch):
     """OpenAI-совместимый API (/v1/models, /v1/chat/completions) + LAN PairDrop (/api/share)."""
     import base64
     import socket
@@ -387,7 +387,20 @@ def test_remote_openai_compat_and_pairdrop_share(tmp_path):
     port = s.getsockname()[1]
     s.close()
     srv, tok = _start_server(port)
-    srv.state.ask_chat = lambda text, rid: {"ok": True, "answer": f"echo:{text}", "brain": "noah-local"}
+    from types import SimpleNamespace
+    from noah.remote import _Handler
+
+    def echo(messages, tools=None, on_delta=None, temperature=None):
+        text = "echo:" + "\n".join(message["content"] for message in messages)
+        if on_delta:
+            on_delta(text)
+        return text, []
+
+    monkeypatch.setattr(_Handler, "_openai_local_alias", lambda self: SimpleNamespace(chat=echo))
+    def reject_dialogue(*args):
+        raise AssertionError("External API must not enter the dialogue bus")
+
+    srv.state.ask_chat = reject_dialogue
     try:
         # 1. Без токена -> 401
         c0, _ = _get(f"http://127.0.0.1:{port}/v1/models")
@@ -455,7 +468,20 @@ def test_generated_api_key_works_for_openai_clients_and_is_scoped(tmp_path, monk
     port = s.getsockname()[1]
     s.close()
     srv, admin_token = _start_server(port)
-    srv.state.ask_chat = lambda text, rid: {"ok": True, "answer": f"echo:{text}", "brain": "noah-local"}
+    from types import SimpleNamespace
+    from noah.remote import _Handler
+
+    def echo(messages, tools=None, on_delta=None, temperature=None):
+        text = "echo:" + "\n".join(message["content"] for message in messages)
+        if on_delta:
+            on_delta(text)
+        return text, []
+
+    monkeypatch.setattr(_Handler, "_openai_local_alias", lambda self: SimpleNamespace(chat=echo))
+    def reject_dialogue(*args):
+        raise AssertionError("External API must not enter the dialogue bus")
+
+    srv.state.ask_chat = reject_dialogue
     usage_events = []
     srv.state.record_usage = lambda kind, detail="": usage_events.append((kind, detail)) or {"ok": True}
     from noah.remote import _Handler

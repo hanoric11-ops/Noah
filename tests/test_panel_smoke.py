@@ -15,6 +15,7 @@ Panel. Этот тест его и строит, а затем переключ�
 Qt требует дисплея (или offscreen-плагина) и системных библиотек: там, где
 Qt не загружается (headless-песочница без libGL), тест пропускается.
 """
+from contextlib import contextmanager
 import os
 import subprocess
 import sys
@@ -47,6 +48,12 @@ def panel():
     имеет права менять боевой конфиг, поэтому cfgmod.save на время теста
     подменяется пустышкой (и восстанавливается в конце).
     """
+    with _open_panel() as result:
+        yield result
+
+
+@contextmanager
+def _open_panel(*, persist=False):
     pytest.importorskip("PySide6")
     from PySide6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])
@@ -57,7 +64,8 @@ def panel():
     mp = pytest.MonkeyPatch()
     p = None
     try:
-        mp.setattr(panelmod.cfgmod, "save", lambda *a, **k: None, raising=False)
+        if not persist:
+            mp.setattr(panelmod.cfgmod, "save", lambda *a, **k: None, raising=False)
         mp.setattr(panelmod.ve.ENGINE, "build", lambda *a, **k: None, raising=False)
         mp.setattr(panelmod.Panel, "_audio_enum_start", lambda self: None, raising=False)
 
@@ -311,3 +319,79 @@ def test_studio_ui_payload_progress_result_and_failure(panel):
     assert p.studio_prog.value() == 0 and p.studio_prog.isHidden()
     assert all(button.isEnabled() for button in p._studio_action_btns)
     assert p.studio_gallery_list.count() == 0
+
+
+def _settings_restart_phase(phase):
+    from PySide6.QtTest import QTest
+    from noah import config
+
+    with _open_panel(persist=True) as (p, app):
+        p._switch_page(p.PAGE_SETTINGS)
+        tabs = p._settings_tabs
+        widgets = (p.ed_user_name, p.cb_island_minimal, p.ed_wake_word,
+                   p.cb_index, p._privacy_pause_btn)
+        assert tabs.count() == len(widgets)
+        expected = ("Проверка настроек", True, "ровер", False)
+        for i, widget in enumerate(widgets):
+            tabs.setCurrentIndex(i)
+            app.processEvents()
+            assert tabs.currentIndex() == i
+            assert tabs.currentWidget().isAncestorOf(widget), tabs.tabText(i)
+            if phase == "write":
+                if i in (0, 2):
+                    widget.setText(expected[i])
+                else:
+                    if i != 4:
+                        assert widget.isChecked() != expected[i]
+                    widget.click()
+                # Let the production debounce timer fire; never call save directly.
+                QTest.qWait(850)
+            elif i in (0, 2):
+                assert widget.text() == expected[i]
+            elif i == 4:
+                assert p._privacy_pause_snapshot is not None
+            else:
+                assert widget.isChecked() == expected[i], tabs.tabText(i)
+        if phase == "write":
+            assert p.cb_settings_simple.isChecked()
+            for query, expected_tab in (("контекст", 0), ("mobile", 1),
+                                        ("microphone", 2), ("backup", 3), ("privacy", 4)):
+                p._settings_search.setText(query)
+                assert p._settings_matches.currentItem() is not None, query
+                p._settings_search.returnPressed.emit()
+                assert not p._settings_search.text(), query
+                assert tabs.currentIndex() == expected_tab, query
+                app.processEvents()
+            assert not p.cb_settings_simple.isChecked()
+            p._settings_search.setText("noah-no-such-setting")
+            assert p._settings_matches.count() == 1
+            p._settings_search.returnPressed.emit()
+            assert tabs.currentIndex() == 4
+            p._settings_search.clear()
+            QTest.qWait(850)
+        else:
+            assert not p.cb_settings_simple.isChecked()
+        cfg = config.load()
+        assert cfg["ui"]["settings_simple"] is False
+        assert cfg["user_name"] == expected[0]
+        assert cfg["ui"]["island_minimal"] is expected[1]
+        assert cfg["voice"]["wake_word"] == expected[2]
+        assert cfg["files"]["index_enabled"] is expected[3]
+        assert cfg["privacy"]["pause_restore"]
+        assert cfg["screensense"]["enabled"] is False
+        assert cfg["voice"]["wake_enabled"] is False
+
+
+def test_all_settings_tabs_persist_across_process_restart(tmp_path):
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    env = dict(os.environ, NOAH_CONFIG_PATH=str(tmp_path / "config.json"),
+               NOAH_DATA_DIR=str(tmp_path / "data"))
+    script = ("import runpy, sys; "
+              "runpy.run_path(sys.argv[1])['_settings_restart_phase'](sys.argv[2])")
+    for phase in ("write", "read"):
+        result = subprocess.run([sys.executable, "-c", script, str(Path(__file__).resolve()), phase],
+                                env=env, cwd=root, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=90)
+        assert result.returncode == 0, f"{phase}:\n{result.stdout}\n{result.stderr}"

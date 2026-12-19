@@ -138,7 +138,7 @@ def test_relay_url_helpers_and_hmac_replay_protection():
     assert ok_bad is False
 
 
-def test_vps_relay_routes_stable_per_key_openai_endpoints(tmp_path):
+def test_vps_relay_routes_stable_per_key_openai_endpoints(tmp_path, monkeypatch):
     """Публичный stable URL-путь ключа проксируется только для совпадающего Noah API key."""
     from noah import api_keys
 
@@ -154,7 +154,20 @@ def test_vps_relay_routes_stable_per_key_openai_endpoints(tmp_path):
     runner = _RelayLoopRunner(relay)
     relay_port = runner.start()
     srv = RemoteServer(port=_free_port(), token=noah_token, relay_cfg={"enabled": False})
-    srv.state.ask_chat = lambda text, rid: {"ok": True, "answer": f"echo:{text}", "brain": "noah-local"}
+    from types import SimpleNamespace
+    from noah.remote import _Handler
+
+    def echo(messages, tools=None, on_delta=None, temperature=None):
+        text = "echo:" + "\n".join(message["content"] for message in messages)
+        if on_delta:
+            on_delta(text)
+        return text, []
+
+    monkeypatch.setattr(_Handler, "_openai_local_alias", lambda self: SimpleNamespace(chat=echo))
+    def reject_dialogue(*args):
+        raise AssertionError("External API must not enter the dialogue bus")
+
+    srv.state.ask_chat = reject_dialogue
     srv.start()
     try:
         status = configure_relay(

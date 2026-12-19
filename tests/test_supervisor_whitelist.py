@@ -33,6 +33,10 @@ def _project_hosts() -> set[str]:
                     text = f.read_text(encoding="utf-8", errors="ignore")
                 except Exception:
                     continue
+                if f == repo_root / "docs" / "API_KEYS.md":
+                    # Manual installation and support links, not Noah HTTP endpoints.
+                    for url in ("https://tailscale.com/download", "https://tailscale.com/kb/1223/funnel"):
+                        text = text.replace(url + ">", ">").replace(url + ")", ")")
                 for m in _HOST_RE.finditer(text):
                     host = m.group(1).lower().rstrip(".")
                     # Human-facing examples such as "https://…" have no host

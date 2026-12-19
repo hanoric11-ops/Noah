@@ -2226,12 +2226,31 @@ class _Handler(BaseHTTPRequestHandler):
         return router, api_model_providers(router, brains.get("local") or {},
                                            model_engine=context.get("model_engine") or "")
 
+    def _openai_local_alias(self):
+        """Resolve the legacy alias to inference only, never to the panel chat bus."""
+        from noah.brains import Router
+        from noah.brains.local_catalog import api_model_providers
+        from noah.config import load as load_cfg
+
+        cfg = load_cfg() or {}
+        brains = cfg.get("brains") or {}
+        local = brains.get("local") or {}
+        engine = str(local.get("provider") or "ollama").lower()
+        router = Router(brains, cfg.get("privacy"))
+        providers = api_model_providers(router, local, model_engine=engine)
+        field = "model" if engine == "llamacpp" else "preferred_model"
+        selected = str(local.get(field) or "auto").strip()
+        if selected.lower() == "auto":
+            return next(iter(providers.values()), None)
+        return providers.get(selected)
+
     def _sse_begin(self, req_id: str, model: str) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache, no-transform")
         self.send_header("X-Accel-Buffering", "no")
-        self.send_header("Connection", "keep-alive")
+        self.send_header("Connection", "close")
+        self.close_connection = True
         self.end_headers()
         self._sse_req_id = req_id
         self._sse_model = model
@@ -3070,10 +3089,14 @@ class _Handler(BaseHTTPRequestHandler):
                                    error_code="insufficient_scope")
                 return
             try:
-                _router, _model_providers = self._openai_provider_map() if requested_model != "noah-local" else (None, {})
+                if requested_model == "noah-local":
+                    provider = self._openai_local_alias()
+                    _model_providers = {"noah-local": provider} if provider is not None else {}
+                else:
+                    _router, _model_providers = self._openai_provider_map()
             except Exception:
-                _router, _model_providers = None, {}
-            if requested_model != "noah-local" and requested_model not in _model_providers:
+                _model_providers = {}
+            if requested_model not in _model_providers:
                 self._log_api_activity("chat.complete", model=requested_model, outcome="model_not_found")
                 self._openai_error(400, f"Model '{requested_model}' is unavailable. Check the selected local server and GET /v1/models.",
                                    error_type="invalid_request_error", error_code="model_not_found")
@@ -3082,27 +3105,17 @@ class _Handler(BaseHTTPRequestHandler):
             if not isinstance(msgs, list) or not msgs:
                 self._openai_error(400, "messages must be a non-empty array")
                 return
-            user_msgs = []
-            for m in msgs:
-                if not (isinstance(m, dict) and m.get("role") == "user"):
+            direct_messages = []
+            for message in msgs:
+                if not isinstance(message, dict) or message.get("role") not in ("system", "developer", "user", "assistant"):
                     continue
-                raw_mc = m.get("content")
-                if isinstance(raw_mc, list):
-                    parts = []
-                    for blk in raw_mc:
-                        if isinstance(blk, dict):
-                            t = blk.get("text") or blk.get("content") or ""
-                            if t:
-                                parts.append(str(t))
-                        elif isinstance(blk, str) and blk:
-                            parts.append(blk)
-                    txt_m = "\n".join(parts).strip()
-                else:
-                    txt_m = str(raw_mc or "").strip()
-                if txt_m:
-                    user_msgs.append(txt_m)
-            prompt = user_msgs[-1] if user_msgs else ""
-            if not prompt:
+                content = message.get("content")
+                if isinstance(content, list):
+                    content = "\n".join(str(block.get("text") or block.get("content") or "")
+                                        if isinstance(block, dict) else block
+                                        for block in content if isinstance(block, (dict, str)))
+                direct_messages.append({"role": message["role"], "content": str(content or "")})
+            if not any(m["role"] == "user" and m["content"].strip() for m in direct_messages):
                 self._openai_error(400, "messages must contain a non-empty user message")
                 return
             if body.get("tools") or body.get("tool_choice") not in (None, "none"):
@@ -3113,165 +3126,126 @@ class _Handler(BaseHTTPRequestHandler):
                 self._openai_error(400, "Only n=1 is supported",
                                    error_type="invalid_request_error", error_code="unsupported_feature")
                 return
-            if requested_model == "noah-local" and len(msgs) > 1:
-                # The local assistant route accepts one prompt, so preserve the
-                # client's chat history as an explicit, bounded transcript.
-                _transcript = []
-                _total = 0
-                for _msg in msgs:
-                    if not isinstance(_msg, dict) or _msg.get("role") not in ("system", "developer", "user", "assistant"):
-                        continue
-                    _raw = _msg.get("content")
-                    if isinstance(_raw, list):
-                        _raw = "\n".join(str(x.get("text") or "") for x in _raw if isinstance(x, dict))
-                    _text = str(_raw or "").strip()
-                    if not _text:
-                        continue
-                    _line = f"{_msg['role']}: {_text}"
-                    _total += len(_line)
-                    if _total > 100_000:
-                        self._openai_error(413, "Conversation exceeds the 100k character limit",
-                                           error_type="request_too_large", error_code="context_too_large")
-                        return
-                    _transcript.append(_line)
-                prompt = "Conversation from API client (continue naturally, follow system/developer messages):\n" + "\n".join(_transcript)
             req_id = "chatcmpl-" + str(int(time.time() * 1000))
             # Usage analytics may retain a model label, never any prompt text.
             self.state.record_usage("openai_api", f"model={requested_model[:100]}")
-            if requested_model == "noah-local":
-                r = self.state.ask_chat(prompt, req_id)
-                if not r.get("ok"):
-                    self._openai_error(504, r.get("answer") or "Core timeout",
-                                       error_type="server_error", error_code="core_timeout")
-                    return
-                ans = str(r.get("answer") or "")
-                mdl_name = str(r.get("brain") or requested_model)
-            else:
-                # Explicit model IDs bypass Noah's auto-router and call only the
-                # selected configured provider. Tool execution is intentionally off.
-                direct_messages = []
-                for _msg in msgs:
-                    if not isinstance(_msg, dict) or _msg.get("role") not in ("system", "developer", "user", "assistant"):
-                        continue
-                    _content = _msg.get("content")
-                    if isinstance(_content, list):
-                        _content = "\n".join(str(x.get("text") or "") for x in _content if isinstance(x, dict))
-                    direct_messages.append({"role": _msg["role"], "content": str(_content or "")})
-                _sse_started = False
-                try:
-                    _provider = _model_providers[requested_model]
-                    if not body.get("stream") and callable(getattr(_provider, "chat_for_api", None)):
-                        limit = body.get("max_completion_tokens")
-                        if limit is None:
-                            limit = body.get("max_tokens")
-                        ans = _provider.chat_for_api(direct_messages, temperature=body.get("temperature"),
-                                                     max_tokens=limit)
-                    elif getattr(_provider, "requires_api_key", False):
-                        # One exact upstream request; avoid provider auto-fallbacks
-                        # that could bypass the API key's model allowlist.
-                        from noah.supervisor import guard_outbound_url
-                        import requests as _requests
-                        _url = str(getattr(_provider, "base_url", "") or "").rstrip("/") + "/chat/completions"
-                        _ok, _why = guard_outbound_url(_url, service="external OpenAI-compatible API")
-                        if not _ok:
-                            raise RuntimeError("Configured provider endpoint blocked by Noah security policy")
-                        _streaming = bool(body.get("stream"))
-                        _payload = {"model": str(getattr(_provider, "model", "") or requested_model),
-                                    "messages": direct_messages, "stream": _streaming}
-                        for _param in ("temperature", "top_p", "max_tokens", "presence_penalty", "frequency_penalty", "stop", "response_format"):
-                            if body.get(_param) is not None:
-                                _payload[_param] = body[_param]
-                        if body.get("max_completion_tokens") is not None and "max_tokens" not in _payload:
-                            _payload["max_tokens"] = body["max_completion_tokens"]
-                        _up = _requests.post(_url, headers=_provider._headers(), json=_payload,
-                                             timeout=(10, 120), stream=_streaming)
-                        if _up.status_code != 200:
-                            raise RuntimeError(f"upstream HTTP {_up.status_code}")
-                        if _streaming:
-                            self._sse_begin(req_id, requested_model)
-                            _sse_started = True
-                            for _raw_line in _up.iter_lines(decode_unicode=True):
-                                _line = _raw_line.decode("utf-8", errors="replace") if isinstance(_raw_line, bytes) else str(_raw_line or "")
-                                if not _line.startswith("data:"):
-                                    continue
-                                _event = _line[5:].strip()
-                                if _event == "[DONE]":
-                                    break
-                                try:
-                                    _packet = json.loads(_event)
-                                    _choice = (_packet.get("choices") or [{}])[0]
-                                    _delta = _choice.get("delta") or {}
-                                    if _delta.get("tool_calls"):
-                                        raise RuntimeError("upstream tool calls are not enabled")
-                                    _piece = _delta.get("content")
-                                    if _piece:
-                                        self._sse_delta({"content": str(_piece)})
-                                except json.JSONDecodeError:
-                                    continue
-                            self._sse_finish()
-                            _up.close()
-                            return
-                        _choice = (_up.json().get("choices") or [{}])[0]
-                        _message = _choice.get("message") or {}
-                        if _message.get("tool_calls"):
-                            self._openai_error(400, "This endpoint does not execute model tool calls", error_type="invalid_request_error", error_code="unsupported_feature")
-                            return
-                        ans = str(_message.get("content") or "")
+            # API chat bypasses the panel chat bus and calls only the
+            # selected configured provider. Tool execution is intentionally off.
+            _sse_started = False
+            try:
+                _provider = _model_providers[requested_model]
+                if not body.get("stream") and callable(getattr(_provider, "chat_for_api", None)):
+                    limit = body.get("max_completion_tokens")
+                    if limit is None:
+                        limit = body.get("max_tokens")
+                    ans = _provider.chat_for_api(direct_messages, temperature=body.get("temperature"),
+                                                 max_tokens=limit)
+                elif getattr(_provider, "requires_api_key", False):
+                    # One exact upstream request; avoid provider auto-fallbacks
+                    # that could bypass the API key's model allowlist.
+                    from noah.supervisor import guard_outbound_url
+                    import requests as _requests
+                    _url = str(getattr(_provider, "base_url", "") or "").rstrip("/") + "/chat/completions"
+                    _ok, _why = guard_outbound_url(_url, service="external OpenAI-compatible API")
+                    if not _ok:
+                        raise RuntimeError("Configured provider endpoint blocked by Noah security policy")
+                    _streaming = bool(body.get("stream"))
+                    _payload = {"model": str(getattr(_provider, "model", "") or requested_model),
+                                "messages": direct_messages, "stream": _streaming}
+                    for _param in ("temperature", "top_p", "max_tokens", "presence_penalty", "frequency_penalty", "stop", "response_format"):
+                        if body.get(_param) is not None:
+                            _payload[_param] = body[_param]
+                    if body.get("max_completion_tokens") is not None and "max_tokens" not in _payload:
+                        _payload["max_tokens"] = body["max_completion_tokens"]
+                    _up = _requests.post(_url, headers=_provider._headers(), json=_payload,
+                                         timeout=(10, 120), stream=_streaming)
+                    if _up.status_code != 200:
+                        raise RuntimeError(f"upstream HTTP {_up.status_code}")
+                    if _streaming:
+                        self._sse_begin(req_id, requested_model)
+                        _sse_started = True
+                        for _raw_line in _up.iter_lines(decode_unicode=True):
+                            _line = _raw_line.decode("utf-8", errors="replace") if isinstance(_raw_line, bytes) else str(_raw_line or "")
+                            if not _line.startswith("data:"):
+                                continue
+                            _event = _line[5:].strip()
+                            if _event == "[DONE]":
+                                break
+                            try:
+                                _packet = json.loads(_event)
+                                _choice = (_packet.get("choices") or [{}])[0]
+                                _delta = _choice.get("delta") or {}
+                                if _delta.get("tool_calls"):
+                                    raise RuntimeError("upstream tool calls are not enabled")
+                                _piece = _delta.get("content")
+                                if _piece:
+                                    self._sse_delta({"content": str(_piece)})
+                            except json.JSONDecodeError:
+                                continue
+                        self._sse_finish()
+                        _up.close()
+                        return
+                    _choice = (_up.json().get("choices") or [{}])[0]
+                    _message = _choice.get("message") or {}
+                    if _message.get("tool_calls"):
+                        self._openai_error(400, "This endpoint does not execute model tool calls", error_type="invalid_request_error", error_code="unsupported_feature")
+                        return
+                    ans = str(_message.get("content") or "")
+                else:
+                    if bool(body.get("stream")):
+                        self._sse_begin(req_id, requested_model)
+                        _sse_started = True
+                        _out = _provider.chat(
+                            direct_messages, tools=None,
+                            on_delta=lambda token: (self._sse_delta({"content": str(token)}) if token is not None else None),
+                            temperature=body.get("temperature"),
+                        )
                     else:
-                        if bool(body.get("stream")):
-                            self._sse_begin(req_id, requested_model)
-                            _sse_started = True
-                            _out = _provider.chat(
-                                direct_messages, tools=None,
-                                on_delta=lambda token: (self._sse_delta({"content": str(token)}) if token is not None else None),
-                                temperature=body.get("temperature"),
-                            )
-                        else:
-                            _out = _provider.chat(
-                                direct_messages, tools=None, temperature=body.get("temperature"),
-                            )
-                        ans = str(_out[0] or "")
-                        if len(_out) > 1 and _out[1]:
-                            if _sse_started:
-                                self.wfile.write(("data: " + json.dumps({"error": {"message": "Tool calls are unsupported", "type": "invalid_request_error", "code": "unsupported_feature"}}) + "\n\n").encode())
-                                self.wfile.write(b"data: [DONE]\n\n")
-                                self.wfile.flush()
-                            else:
-                                self._openai_error(400, "This endpoint does not execute model tool calls", error_type="invalid_request_error", error_code="unsupported_feature")
-                            return
+                        _out = _provider.chat(
+                            direct_messages, tools=None, temperature=body.get("temperature"),
+                        )
+                    ans = str(_out[0] or "")
+                    if len(_out) > 1 and _out[1]:
                         if _sse_started:
-                            self._sse_finish()
-                            return
-                    mdl_name = requested_model
-                except Exception as exc:
-                    self._log_api_activity("chat.complete", model=requested_model,
-                                           outcome=f"failed_{type(exc).__name__}")
-                    # Forward only fixed diagnostics or an upstream status number, not the raw exception.
-                    import re
-                    detail = str(exc)
-                    error_text = f"Selected model failed: {type(exc).__name__}"
-                    if type(exc).__name__ == "FallbackNeeded":
-                        upstream_status = re.search(r"\bHTTP ([45][0-9]{2})\b", detail)
-                        if upstream_status:
-                            error_text = f"Selected model server returned HTTP {upstream_status.group(1)}"
-                        elif detail.startswith(("Ollama не запущена", "Локальный llama.cpp сервер недоступен")):
-                            error_text = "Selected local model server is unreachable"
-                        elif detail == "Ollama отвечает слишком долго":
-                            error_text = "Selected local model did not respond in time"
-                        elif detail.startswith(("Ollama returned no text", "Пустой ответ")):
-                            error_text = "Selected model returned no text"
-                    if _sse_started:
-                        try:
-                            err = {"error": {"message": error_text,
-                                              "type": "server_error", "code": "upstream_error"}}
-                            self.wfile.write(("data: " + json.dumps(err) + "\n\n").encode("utf-8"))
+                            self.wfile.write(("data: " + json.dumps({"error": {"message": "Tool calls are unsupported", "type": "invalid_request_error", "code": "unsupported_feature"}}) + "\n\n").encode())
                             self.wfile.write(b"data: [DONE]\n\n")
                             self.wfile.flush()
-                        except Exception:
-                            pass
-                    else:
-                        self._openai_error(502, error_text, error_type="server_error", error_code="upstream_error")
-                    return
+                        else:
+                            self._openai_error(400, "This endpoint does not execute model tool calls", error_type="invalid_request_error", error_code="unsupported_feature")
+                        return
+                    if _sse_started:
+                        self._sse_finish()
+                        return
+                mdl_name = requested_model
+            except Exception as exc:
+                self._log_api_activity("chat.complete", model=requested_model,
+                                       outcome=f"failed_{type(exc).__name__}")
+                # Forward only fixed diagnostics or an upstream status number, not the raw exception.
+                import re
+                detail = str(exc)
+                error_text = f"Selected model failed: {type(exc).__name__}"
+                if type(exc).__name__ == "FallbackNeeded":
+                    upstream_status = re.search(r"\bHTTP ([45][0-9]{2})\b", detail)
+                    if upstream_status:
+                        error_text = f"Selected model server returned HTTP {upstream_status.group(1)}"
+                    elif detail.startswith(("Ollama не запущена", "Локальный llama.cpp сервер недоступен")):
+                        error_text = "Selected local model server is unreachable"
+                    elif detail == "Ollama отвечает слишком долго":
+                        error_text = "Selected local model did not respond in time"
+                    elif detail.startswith(("Ollama returned no text", "Пустой ответ")):
+                        error_text = "Selected model returned no text"
+                if _sse_started:
+                    try:
+                        err = {"error": {"message": error_text,
+                                          "type": "server_error", "code": "upstream_error"}}
+                        self.wfile.write(("data: " + json.dumps(err) + "\n\n").encode("utf-8"))
+                        self.wfile.write(b"data: [DONE]\n\n")
+                        self.wfile.flush()
+                    except Exception:
+                        pass
+                else:
+                    self._openai_error(502, error_text, error_type="server_error", error_code="upstream_error")
+                return
             if bool(body.get("stream")):
                 created_ts = int(time.time())
                 c1 = {
@@ -3310,6 +3284,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._log_api_activity("chat.complete", model=mdl_name, outcome="ok_stream_buffered")
                 return
             self._log_api_activity("chat.complete", model=mdl_name, outcome="ok")
+            prompt_tokens = max(1, sum(len(message["content"]) for message in direct_messages) // 4)
+            completion_tokens = max(1, len(ans) // 4)
             self._json(200, {
                 "id": req_id,
                 "object": "chat.completion",
@@ -3321,9 +3297,9 @@ class _Handler(BaseHTTPRequestHandler):
                     "finish_reason": "stop",
                 }],
                 "usage": {
-                    "prompt_tokens": max(1, len(prompt) // 4),
-                    "completion_tokens": max(1, len(ans) // 4),
-                    "total_tokens": max(2, (len(prompt) + len(ans)) // 4),
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": completion_tokens,
+                    "total_tokens": prompt_tokens + completion_tokens,
                 },
             })
             return

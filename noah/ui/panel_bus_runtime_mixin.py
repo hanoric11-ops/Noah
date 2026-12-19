@@ -464,6 +464,13 @@ class _PanelBusRuntimeMixin:
             _rel["secret"] = self.ed_relay_secret.text().strip()
             _rel["client_key"] = self.ed_relay_client_key.text().strip()
             _rel["node_id"] = self.ed_relay_node.text().strip() or "default"
+        if hasattr(self, "cb_settings_simple"):
+            cfg["ui"]["settings_simple"] = self.cb_settings_simple.isChecked()
+        # A delayed save from another tab must not reactivate paused capture.
+        if cfg["privacy"].get("pause_restore"):
+            cfg["voice"]["wake_enabled"] = False
+            cfg["ui"]["voice_input"] = False
+            cfg["screensense"]["enabled"] = False
         cfg_changed = (cfg != prev_cfg)
         if cfg_changed:
             cfgmod.save(cfg)
