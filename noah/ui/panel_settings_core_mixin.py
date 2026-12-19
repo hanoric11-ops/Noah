@@ -110,6 +110,10 @@ class _PanelSettingsCoreMixin:
         _sync_local_base_url(self.cmb_local_provider.currentText())
         self.cb_model = QComboBox()
         self.cb_model.setEditable(True)
+        self.cb_model.addItem("auto")
+        local_cfg = self.cfg["brains"]["local"]
+        model_field = "model" if self.cmb_local_provider.currentText() == "llamacpp" else "preferred_model"
+        self.cb_model.setCurrentText(str(local_cfg.get(model_field) or "auto"))
         _no_wheel(self.cb_model)
         self.ed_num_ctx = QLineEdit(str(self.cfg["brains"]["local"].get("num_ctx", 8192)))
         self._reg_form_row(fl, "Адрес сервера:", self.ed_base_url, "settings.lbl.server_url")
@@ -117,6 +121,8 @@ class _PanelSettingsCoreMixin:
         self.refresh_btn = QPushButton("Обновить список")
         self.refresh_btn.setObjectName("ghost")
         self.refresh_btn.clicked.connect(self._refresh_models)
+        self.cmb_local_provider.currentTextChanged.connect(self._local_engine_changed)
+        self.ed_base_url.editingFinished.connect(self._refresh_models)
         self._reg_i18n(self.refresh_btn, "settings.btn.refresh_list", "text")
         row.addWidget(self.cb_model, 1)
         row.addWidget(self.refresh_btn)

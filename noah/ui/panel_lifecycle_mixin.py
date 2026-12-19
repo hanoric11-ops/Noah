@@ -272,6 +272,7 @@ class _PanelLifecycleMixin:
         QTimer.singleShot(1500, lambda: self.bus.send({"type": "companion_life.action", "action": "status"}))
         QTimer.singleShot(1600, self._restore_noah_public_api)
         QTimer.singleShot(1650, self._restore_managed_api)
+        QTimer.singleShot(1750, self._refresh_models)
         # v0.17.0: начальное состояние кнопки «Уши» — из config (ядро пришлёт
         # точное состояние voice.wake_state, если шина уже живая)
         self._set_ears_state(bool(self.cfg.get("voice", {}).get("wake_enabled", True)))

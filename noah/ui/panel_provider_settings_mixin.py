@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from noah.ui.panel_components import _KeyTestWorker, _ModelPickWorker
 from PySide6.QtWidgets import QLineEdit, QPushButton, QComboBox, QMessageBox
-from noah.ui.panel_helpers import requests
 import json
 import threading
 
@@ -12,67 +11,52 @@ class _PanelProviderSettingsMixin:
     """Panel implementation for this runtime concern."""
 
     def _refresh_models(self) -> None:
-        cur_txt = self.cb_model.currentText().strip() if hasattr(self, "cb_model") else ""
-        self.cb_model.blockSignals(True)
-        try:
-            self.cb_model.clear()
-            self.cb_model.addItem("auto")
-            seen = {"auto"}
-            # Локальные GGUF-модели из каталога / modelstore
+        from PySide6.QtCore import QTimer
+        from noah.brains.local_catalog import discover_local_models
+
+        engine = self.cmb_local_provider.currentText()
+        base = self.ed_base_url.text().strip()
+        job = object()
+        self._local_model_refresh = job
+        self.refresh_btn.setEnabled(False)
+        self.refresh_btn.setToolTip("Запрос списка у выбранного сервера…")
+        result = []
+
+        def fetch():
             try:
-                from noah import modelstore
-                for st in modelstore.installed_models():
-                    if st.model_id not in seen:
-                        seen.add(st.model_id)
-                        self.cb_model.addItem(st.model_id)
-                if "bonsai-2.5-27b-q2" not in seen:
-                    seen.add("bonsai-2.5-27b-q2")
-                    self.cb_model.addItem("bonsai-2.5-27b-q2")
-            except Exception:
-                pass
-            base = self.ed_base_url.text().rstrip("/")
+                result.append(discover_local_models(engine, base))
+            except (ValueError, OSError):
+                result.append(None)
+
+        def finish():
+            if self._local_model_refresh is not job:
+                return
+            if not result:
+                QTimer.singleShot(100, self, finish)
+                return
+            self.refresh_btn.setEnabled(True)
+            if (self.cmb_local_provider.currentText(), self.ed_base_url.text().strip()) != (engine, base):
+                return
+            models = result[0]
+            self.refresh_btn.setToolTip(
+                f"{engine}: сервер не ответил или вернул неверный список моделей" if models is None
+                else f"{engine}: моделей на сервере — {len(models)}")
+            current = self.cb_model.currentText().strip() or "auto"
+            blocked = self.cb_model.blockSignals(True)
             try:
-                r = requests.get(f"{base}/api/tags", timeout=3)
-                for m in r.json().get("models", []):
-                    name = str(m.get("name", "")).strip()
-                    if name and name not in seen:
-                        seen.add(name)
-                        self.cb_model.addItem(name)
-            except Exception:
-                pass
-            try:
-                r2 = requests.get(f"{base}/v1/models", timeout=3)
-                for m in r2.json().get("data", []):
-                    name = str(m.get("id", "")).strip()
-                    if name and name not in seen:
-                        seen.add(name)
-                        self.cb_model.addItem(name)
-            except Exception:
-                pass
-            if cur_txt:
-                idx = self.cb_model.findText(cur_txt)
-                if idx >= 0:
-                    self.cb_model.setCurrentIndex(idx)
-                else:
-                    self.cb_model.setEditText(cur_txt)
-            if hasattr(self, "chat_model_cb"):
-                self.chat_model_cb.blockSignals(True)
-                try:
-                    chat_cur = self.chat_model_cb.currentText().strip()
-                    self.chat_model_cb.clear()
-                    for i in range(self.cb_model.count()):
-                        it_m = self.cb_model.itemText(i).strip()
-                        if it_m and self.chat_model_cb.findText(it_m) < 0:
-                            self.chat_model_cb.addItem(it_m)
-                    pick_m = chat_cur or cur_txt
-                    if pick_m and self.chat_model_cb.findText(pick_m) >= 0:
-                        self.chat_model_cb.setCurrentText(pick_m)
-                    elif self.chat_model_cb.count() > 0:
-                        self.chat_model_cb.setCurrentIndex(0)
-                finally:
-                    self.chat_model_cb.blockSignals(False)
-        finally:
-            self.cb_model.blockSignals(False)
+                self.cb_model.clear()
+                self.cb_model.addItems(["auto", *(models or [])])
+                self.cb_model.setCurrentText(current)
+            finally:
+                self.cb_model.blockSignals(blocked)
+
+        threading.Thread(target=fetch, daemon=True).start()
+        QTimer.singleShot(100, self, finish)
+
+    def _local_engine_changed(self, _engine: str) -> None:
+        self.cb_model.clear()
+        self.cb_model.addItem("auto")
+        self._refresh_models()
 
     @staticmethod
     def _autostrip(edit: QLineEdit) -> None:

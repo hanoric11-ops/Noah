@@ -2221,14 +2221,10 @@ class _Handler(BaseHTTPRequestHandler):
         cfg = load_cfg() or {}
         brains = cfg.get("brains") or {}
         router = Router(brains, cfg.get("privacy"))
-        mapping = {}
-        local_model = str(router.info().get("local_model") or "").strip()
-        cloud_model = str(router.info().get("cloud_model") or "").strip()
-        if local_model and router.local is not None:
-            mapping[local_model] = router.local
-        if cloud_model and router.cloud is not None:
-            mapping[cloud_model] = router.cloud
-        return router, mapping
+        from noah.brains.local_catalog import api_model_providers
+        context = getattr(self, "_noah_api_key_context", None) or {}
+        return router, api_model_providers(router, brains.get("local") or {},
+                                           model_engine=context.get("model_engine") or "")
 
     def _sse_begin(self, req_id: str, model: str) -> None:
         self.send_response(200)
@@ -3074,12 +3070,12 @@ class _Handler(BaseHTTPRequestHandler):
                                    error_code="insufficient_scope")
                 return
             try:
-                _router, _model_providers = self._openai_provider_map()
+                _router, _model_providers = self._openai_provider_map() if requested_model != "noah-local" else (None, {})
             except Exception:
                 _router, _model_providers = None, {}
             if requested_model != "noah-local" and requested_model not in _model_providers:
                 self._log_api_activity("chat.complete", model=requested_model, outcome="model_not_found")
-                self._openai_error(400, f"model '{requested_model}' is not available",
+                self._openai_error(400, f"Model '{requested_model}' is unavailable. Check the selected local server and GET /v1/models.",
                                    error_type="invalid_request_error", error_code="model_not_found")
                 return
             msgs = body.get("messages")
