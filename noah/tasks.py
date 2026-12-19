@@ -166,7 +166,8 @@ class TaskManager:
                     self.supervisor.start()
                 if self.syswatch is not None and not self.syswatch.running:
                     self.syswatch.start()
-                if self.gateway_daemon is not None and not self.gateway_daemon.running:
+                if (self.gateway_daemon is not None and not self.gateway_daemon.running
+                        and not getattr(self.gateway_daemon, "stop_requested", False)):
                     self.gateway_daemon.start()
             except Exception:
                 pass

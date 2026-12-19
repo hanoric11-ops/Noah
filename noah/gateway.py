@@ -924,6 +924,8 @@ class GatewayDaemon:
     уведомления в интерфейсе/облачке аватара.
     """
 
+    _STARTUP_DELAY_S = 4.0
+
     def __init__(
         self,
         *,
@@ -937,6 +939,9 @@ class GatewayDaemon:
         self.on_notice = on_notice
         self.interval_s = max(5.0, float(interval_s or 25.0))
         self._stop = threading.Event()
+        self._lifecycle_lock = threading.Lock()
+        self._channel_last_ok: dict[str, float] = {}
+        self._poll_healthy = False
         self._thread: threading.Thread | None = None
         self.running = False
         self.last_poll: dict = {}
@@ -950,48 +955,61 @@ class GatewayDaemon:
         from noah.config import load as _load_cfg
         cfg = (_load_cfg() or {}).get("gateway") or {}
         if not bool(cfg.get("poll_enabled", True)):
+            self._poll_healthy = False
             return {"skipped": True, "reason": "gateway.poll_enabled=false"}
         auto_tg = bool(cfg.get("auto_reply_telegram", True))
         auto_dc = bool(cfg.get("auto_reply_discord", False))
-        out = {
-            "telegram": self.gateway.poll_telegram_once(
-                core=self.core, reply_back=auto_tg, on_notice=self.on_notice,
-            ),
-            "discord": self.gateway.poll_discord_once(
-                core=self.core, reply_back=auto_dc, on_notice=self.on_notice,
-            ),
-            "email": self.gateway.poll_email_once(on_notice=self.on_notice),
-            "gmail": self.gateway.poll_gmail_once(on_notice=self.on_notice),
-            "ts": round(time.time(), 2),
-        }
+        calls = (
+            ("telegram", lambda: self.gateway.poll_telegram_once(
+                core=self.core, reply_back=auto_tg, on_notice=self.on_notice)),
+            ("discord", lambda: self.gateway.poll_discord_once(
+                core=self.core, reply_back=auto_dc, on_notice=self.on_notice)),
+            ("email", lambda: self.gateway.poll_email_once(on_notice=self.on_notice)),
+            ("gmail", lambda: self.gateway.poll_gmail_once(on_notice=self.on_notice)),
+        )
+        out: dict = {}
+        for channel, call in calls:
+            if self._stop.is_set():
+                break
+            try:
+                out[channel] = call()
+            except Exception:
+                out[channel] = {"ok": False, "reason": "poll_exception"}
+        cancelled = self._stop.is_set()
+        now = time.time()
+        successful = [name for name, item in out.items() if isinstance(item, dict)
+                      and item.get("ok") is True and not item.get("skipped")]
+        errors = sum(isinstance(item, dict) and item.get("ok") is False for item in out.values())
+        if not cancelled and successful:
+            self._last_ok_ts = now
+            self._channel_last_ok.update(dict.fromkeys(successful, now))
+        self._poll_healthy = bool(successful) and not errors and not cancelled
+        self._poll_count += 1
+        self._error_count += errors
+        self._last_error = f"channel_errors={errors}" if errors else ""
+        out.update(ts=round(now, 2), cancelled=cancelled)
         self.last_poll = out
-        self._poll_count = int(getattr(self, "_poll_count", 0) or 0) + 1
-        self._last_ok_ts = time.time()
-        # count per-channel errors (non-secret)
-        err_n = 0
-        for k in ("telegram", "discord", "email", "gmail"):
-            v = out.get(k)
-            if isinstance(v, dict) and v.get("ok") is False:
-                err_n += 1
-        if err_n:
-            self._error_count = int(getattr(self, "_error_count", 0) or 0) + err_n
-            self._last_error = f"channel_errors={err_n}"
-        else:
-            self._last_error = ""
         return out
 
-    def start(self) -> None:
-        if self.running:
-            return
-        self._stop.clear()
-        self.running = True
-        self._started_at_ts = time.time()
-        self._thread = threading.Thread(target=self._loop, daemon=True, name="noah-gateway-daemon")
-        self._thread.start()
+    def start(self) -> bool:
+        with self._lifecycle_lock:
+            if self._thread is not None and self._thread.is_alive():
+                return not self._stop.is_set()
+            self._stop.clear()
+            self._poll_healthy = False
+            self.running = True
+            self._started_at_ts = time.time()
+            self._thread = threading.Thread(target=self._loop, daemon=True, name="noah-gateway-daemon")
+            self._thread.start()
+            return True
 
     def stop(self) -> None:
-        self.running = False
-        self._stop.set()
+        with self._lifecycle_lock:
+            self._stop.set()
+
+    @property
+    def stop_requested(self) -> bool:
+        return self._stop.is_set()
 
     def status(self) -> dict:
         """Non-secret runtime snapshot for kernel manager / diagnostics."""
@@ -1012,8 +1030,10 @@ class GatewayDaemon:
             "name": "gateway",
             "kind": "gateway",
             "running": bool(getattr(self, "running", False)),
-            "ready": True,
-            "enabled": bool(getattr(self, "running", False)),
+            "ready": self.running and not self._stop.is_set() and self._poll_healthy,
+            "enabled": self.running and not self._stop.is_set(),
+            "stopping": self.running and self._stop.is_set(),
+            "channel_last_ok": dict(self._channel_last_ok),
             "interval_s": float(getattr(self, "interval_s", 0.0) or 0.0),
             "uptime_s": round(uptime_s, 3),
             "poll_count": int(getattr(self, "_poll_count", 0) or 0),
@@ -1025,19 +1045,22 @@ class GatewayDaemon:
         }
 
     def _loop(self) -> None:
-        # Первая пауза, чтобы службы ядра и шина успели полностью подняться
-        if self._stop.wait(4.0):
-            self.running = False
-            return
-        while not self._stop.is_set():
-            try:
-                from noah.config import load as _load_cfg
-                gcfg = (_load_cfg() or {}).get("gateway") or {}
-                self.interval_s = max(5.0, float(gcfg.get("poll_interval_s") or 25.0))
-                self.poll_once()
-            except Exception:
-                pass
-            if self._stop.wait(self.interval_s):
-                break
-        self.running = False
-
+        try:
+            # Give core services and the bus time to start.
+            if self._stop.wait(self._STARTUP_DELAY_S):
+                return
+            while not self._stop.is_set():
+                try:
+                    from noah.config import load as _load_cfg
+                    gcfg = (_load_cfg() or {}).get("gateway") or {}
+                    self.interval_s = max(5.0, float(gcfg.get("poll_interval_s") or 25.0))
+                    self.poll_once()
+                except Exception:
+                    self._poll_healthy = False
+                    self._last_error = "poll_exception"
+                    self._error_count += 1
+                if self._stop.wait(self.interval_s):
+                    break
+        finally:
+            with self._lifecycle_lock:
+                self.running = False
