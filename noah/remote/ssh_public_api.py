@@ -24,6 +24,26 @@ def endpoint_from_line(line: str) -> str:
     return match[1] if match else ''
 
 
+
+def _ssh_error_reason(line: str) -> str:
+    """Map known OpenSSH errors without exposing raw output, paths or keys."""
+    message = line.lower()
+    for markers, reason in (
+        (("host key verification failed", "remote host identification has changed"),
+         "Не удалось проверить ключ сервера SSH"),
+        (("permission denied", "no supported authentication methods"),
+         "Релей не принял ключ устройства"),
+        (("remote port forwarding failed", "remote forward failure"),
+         "Релей отклонил запрос туннеля SSH"),
+        (("could not resolve hostname",), "Не удалось определить адрес srv.us"),
+        (("connection timed out", "connection refused", "connection reset"),
+         "Соединение SSH не установлено или прервалось"),
+    ):
+        if any(marker in message for marker in markers):
+            return reason
+    return ""
+
+
 def _probe(host: str, probe_id: str) -> bool:
     conn = http.client.HTTPSConnection(host, timeout=5)
     try:
@@ -98,40 +118,66 @@ class PublicApiTunnel:
             while not self._stop.is_set():
                 self.status = 'Подключение к srv.us…'
                 with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                      stderr=subprocess.DEVNULL, text=True, encoding='utf-8',
+                                      stderr=subprocess.PIPE, text=True, encoding='utf-8',
                                       errors='replace', creationflags=flags) as proc:
                     messages = queue.SimpleQueue()
-                    def read_output(pipe=proc.stdout, results=messages):
+                    ssh_errors: list[str] = []
+
+                    def read_output(pipe, *, diagnostics=False):
                         for line in pipe:
                             host = endpoint_from_line(line)
                             if host:
-                                results.put(host)
-                    threading.Thread(target=read_output, daemon=True).start()
+                                messages.put(host)
+                            if diagnostics and not ssh_errors:
+                                reason = _ssh_error_reason(line)
+                                if reason:
+                                    ssh_errors.append(reason)
+
+                    output_reader = threading.Thread(target=read_output, args=(proc.stdout,), daemon=True)
+                    error_reader = threading.Thread(target=read_output, args=(proc.stderr,),
+                                                    kwargs={'diagnostics': True}, daemon=True)
+                    output_reader.start()
+                    error_reader.start()
+                    failure = 'Релей не сообщил публичный адрес'
                     try:
                         host = ''
                         for _ in range(100):
-                            if proc.poll() is not None or self._stop.wait(0.2):
+                            if self._stop.is_set():
                                 break
                             try:
-                                host = messages.get_nowait()
+                                host = messages.get(timeout=0.2)
                                 break
                             except queue.Empty:
-                                pass
+                                if proc.poll() is not None:
+                                    break
                         if host and self.expected_host and self.expected_host != host:
                             self.status = 'Релей вернул другой адрес. Подключение остановлено.'
                             return
-                        if host and not self._stop.is_set() and _probe(host, gateway.probe_id) and not self._stop.is_set() and proc.poll() is None:
-                            self.expected_host = host
-                            self.base_url = f'https://{host}/v1'
-                            self.status = 'Доступен'
-                            retry = 2
-                            while proc.poll() is None and not self._stop.wait(0.5):
-                                pass
+                        if host and not self._stop.is_set() and proc.poll() is None:
+                            self.status = 'Адрес получен. Проверяю HTTPS…'
+                            failure = 'Адрес получен, но проверка HTTPS не прошла'
+                            if _probe(host, gateway.probe_id) and not self._stop.is_set() and proc.poll() is None:
+                                self.expected_host = host
+                                self.base_url = f'https://{host}/v1'
+                                self.status = 'Доступен'
+                                retry = 2
+                                failure = 'Соединение с релеем прервалось'
+                                while proc.poll() is None and not self._stop.wait(0.5):
+                                    pass
                     finally:
                         self.base_url = ''
-                        if proc.poll() is None:
+                        exit_code = proc.poll()
+                        if exit_code is None:
                             proc.kill()
-                self.status = 'Релей недоступен. Повтор подключения…'
+                        output_reader.join(timeout=0.5)
+                        error_reader.join(timeout=0.5)
+                if self._stop.is_set():
+                    break
+                if ssh_errors:
+                    failure = ssh_errors[0]
+                elif not host and exit_code not in (None, 0):
+                    failure += f' (код выхода SSH: {exit_code})'
+                self.status = failure + '. Повтор подключения…'
                 self._stop.wait(retry)
                 retry = min(60, retry * 2)
         except (OSError, ValueError, subprocess.SubprocessError):
