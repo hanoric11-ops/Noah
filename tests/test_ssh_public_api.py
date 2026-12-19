@@ -38,3 +38,25 @@ def test_probe_requires_this_gateway(monkeypatch):
     monkeypatch.setattr(transport.http.client, 'HTTPSConnection', Connection)
     assert transport._probe('example.srv.us', 'gateway-instance')
     assert not transport._probe('example.srv.us', 'other-gateway')
+
+
+def test_missing_identity_preserves_old_address_until_explicit_recovery(tmp_path, monkeypatch):
+    host = 'qp556ma755ktlag5b2xyt334ae.srv.us'
+    monkeypatch.setattr(transport.shutil, 'which', lambda name: name)
+    calls = []
+
+    def fake_run(args, **kwargs):
+        calls.append(args)
+        raise OSError('stop test before network setup')
+
+    monkeypatch.setattr(transport.subprocess, 'run', fake_run)
+    retry = transport.PublicApiTunnel(tmp_path, 8800, host)
+    retry._run()
+    assert retry.identity_missing and retry.expected_host == host
+    assert not retry.base_url and not calls
+
+    fresh = transport.PublicApiTunnel(tmp_path, 8800)
+    fresh._run()
+    assert not fresh.identity_missing
+    assert calls == [['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f',
+                      str(tmp_path / 'device_ed25519')]]

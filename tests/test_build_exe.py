@@ -215,3 +215,17 @@ def test_installer_assets_disclaimer_and_prefs_integration(tmp_path, monkeypatch
     assert ver_out.returncode == 0
     assert __version__ in ver_out.stdout
 
+
+
+def test_release_defaults_do_not_pin_source_machine_models():
+    from noah.config import DEFAULTS
+    from scripts.prepare_release import sanitize_commercial_config
+
+    source = {'brains': {'models_dir': '/source/models', 'route_mode': 'cloud_first',
+                         'local': {'provider': 'ollama', 'model': 'source-only'},
+                         'roles': {'chat': 'source-only'},
+                         'task_models': {'chat': {'local_model': 'source-only'}}}}
+    result = sanitize_commercial_config(source)
+    assert result['brains'] == DEFAULTS['brains']
+    assert result['brains']['local']['model'] == 'auto'
+    assert source['brains']['local']['model'] == 'source-only'
