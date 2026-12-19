@@ -187,8 +187,8 @@ def test_rebuild_preserves_rows_for_a_temporarily_missing_root(tmp_path, monkeyp
         index.close()
 
 
-def test_root_change_incremental_scan_retains_previous_hits_until_rebuild(tmp_path, monkeypatch):
-    """Characterize the current root-setting semantics with real SQLite/search."""
+def test_root_change_hides_previous_hits_without_rebuild(tmp_path, monkeypatch):
+    """Scope cached search results immediately without a destructive rebuild."""
     from noah import fileindex
 
     monkeypatch.setattr(fileindex, "SCAN_PAUSE_S", 0.0)
@@ -204,11 +204,44 @@ def test_root_change_incremental_scan_retains_previous_hits_until_rebuild(tmp_pa
         assert index.search("amberledger.txt")
         # Drive the scans synchronously: no background scheduling or real user files.
         index.reconfigure({**cfg, "index_roots": [str(new_root)]})
+        assert not index.search("amberledger.txt")
         index._scan_all()
         assert index.search("violetreport.txt")
-        assert index.search("amberledger.txt")
+        assert not index.search("amberledger.txt")
         index.rescan(rebuild=True)
         assert not index.search("amberledger.txt")
         assert index.search("violetreport.txt")
     finally:
         index.close()
+
+
+def test_reconfigured_roots_filter_persisted_rows_before_search_limits(tmp_path, monkeypatch):
+    from noah.fileindex import FileIndex
+
+    allowed = tmp_path / 'docs'
+    removed = tmp_path / 'docs-old'
+    allowed.mkdir()
+    removed.mkdir()
+    target = allowed / 'quarterly.txt'
+    target.write_text('unifiedneedle', encoding='utf-8')
+    for n in range(8):
+        (removed / f'quarterly{n}.txt').write_text('unifiedneedle ' * 20, encoding='utf-8')
+    db = tmp_path / 'index.db'
+    idx = FileIndex(db, cfg={'index_roots': [str(removed), str(allowed)]})
+    try:
+        assert idx.scan_folder(removed) == 8
+        assert idx.scan_folder(allowed) == 1
+        monkeypatch.setattr(idx, 'start', lambda: None)
+        idx.reconfigure({'index_roots': [str(allowed)]})
+        assert idx.scan_folder(removed) == 0
+        for query in ('quarterly', 'quartely', 'docs'):
+            assert [r['path'] for r in idx.search(query, limit=1)] == [str(target)]
+        if idx._has_fts5:
+            assert [r['path'] for r in idx.search_content('unifiedneedle', limit=1)] == [str(target)]
+    finally:
+        idx.close()
+    idx = FileIndex(db, cfg={'index_roots': [str(allowed)]})
+    try:
+        assert [r['path'] for r in idx.search('quarterly', limit=20)] == [str(target)]
+    finally:
+        idx.close()

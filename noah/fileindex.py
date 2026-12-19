@@ -395,6 +395,8 @@ class FileIndex:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.cfg = cfg or {}
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False, timeout=5.0)
+        self._search_roots = self._configured_search_roots()
+        self._conn.create_function("in_search_roots", 1, self._in_search_roots)
         try:
             self._conn.execute("PRAGMA busy_timeout=5000")
             self._conn.execute("PRAGMA journal_mode=WAL")
@@ -538,7 +540,7 @@ class FileIndex:
     def scan_folder(self, folder: str | Path, max_depth: int = 5, limit_files: int = 5000) -> int:
         """Быстро доиндексировать одну открытую в проводнике папку."""
         p = Path(str(folder or "")).expanduser()
-        if not p.is_dir():
+        if not self._in_search_roots(str(p)) or not p.is_dir():
             return 0
         added = 0
         saved_depth = self._depth
@@ -574,7 +576,7 @@ class FileIndex:
     def roots(self) -> list[Path]:
         """Папки для индекса: заданные хозяином (Настройки → «Свои папки»)
         заменяют набор по умолчанию — так предсказуемо, что именно в индексе."""
-        extra = [Path(str(p)) for p in (self.cfg.get("index_roots") or [])]
+        extra = [Path(str(p)).expanduser() for p in (self.cfg.get("index_roots") or [])]
         if extra:
             uniq: list[Path] = []
             for p in extra:
@@ -583,9 +585,21 @@ class FileIndex:
             return uniq
         return default_roots()
 
+    def _configured_search_roots(self) -> tuple[str, ...]:
+        return tuple(os.path.normcase(os.path.abspath(os.path.expanduser(str(p))))
+                     for p in self.cfg.get("index_roots") or [])
+
+    def _in_search_roots(self, path: str) -> bool:
+        roots = self._search_roots
+        if not roots:
+            return True  # Default mode also supports indexing the current folder on demand.
+        path = os.path.normcase(os.path.abspath(path))
+        return any(path == root or path.startswith(os.path.join(root, "")) for root in roots)
+
     def reconfigure(self, cfg: dict) -> None:
         """После config.updated — новые корни/исключения; индекс перезапускаем."""
         self.cfg = cfg or {}
+        self._search_roots = self._configured_search_roots()
         self._exclude = {str(e).strip().lower() for e in (self.cfg.get("index_exclude") or []) if str(e).strip()}
         cfg_max = int(self.cfg.get("index_max_files") or 0)
         self._max_files = 0 if cfg_max in (0, 40000, 80000) else max(0, cfg_max)
@@ -703,7 +717,7 @@ class FileIndex:
                 like = f"%{v}%"
                 rows = self._conn.execute(
                     "SELECT path, name, ext, dir, size, mtime, name_low FROM files "
-                    "WHERE name_low LIKE ? "
+                    "WHERE name_low LIKE ? AND in_search_roots(path) "
                     "ORDER BY (name_low = ?) DESC, (name_low LIKE ?) DESC, size DESC "
                     "LIMIT ?", (like, v, v + "%", int(limit) * 3)).fetchall()
                 put(rows, 60)
@@ -712,7 +726,7 @@ class FileIndex:
                 for v in variants:
                     rows = self._conn.execute(
                         "SELECT path, name, ext, dir, size, mtime, name_low FROM files "
-                        "WHERE dir_low LIKE ? ORDER BY size DESC LIMIT ?",
+                        "WHERE dir_low LIKE ? AND in_search_roots(path) ORDER BY size DESC LIMIT ?",
                         (f"%{v}%", int(limit) * 2)).fetchall()
                     put(rows, 35)
 
@@ -721,7 +735,7 @@ class FileIndex:
             put(self._fuzzy_scan(q_low, int(limit) * 2), 20)
 
         ranked = sorted(best.values(), key=lambda p: -p[0])
-        return [item for _score, item in ranked[:int(limit)]]
+        return [item for _score, item in ranked if self._in_search_roots(item["path"])][:int(limit)]
 
     def _fuzzy_scan(self, q_low: str, limit: int) -> list[tuple]:
         """Нечёткий проход по индексу (difflib). На очень больших индексах
@@ -734,13 +748,13 @@ class FileIndex:
                     q_len = max(3, len(q_low))
                     rows = self._conn.execute(
                         "SELECT path, name, ext, dir, size, mtime, name_low FROM files "
-                        "WHERE LENGTH(name_low) BETWEEN ? AND ? "
+                        "WHERE LENGTH(name_low) BETWEEN ? AND ? AND in_search_roots(path) "
                         "LIMIT 50000",
                         (max(1, q_len - 3), q_len + 12),
                     ).fetchall()
                 else:
                     rows = self._conn.execute(
-                        "SELECT path, name, ext, dir, size, mtime, name_low FROM files"
+                        "SELECT path, name, ext, dir, size, mtime, name_low FROM files WHERE in_search_roots(path)"
                     ).fetchall()
         except Exception:
             return []
@@ -1038,7 +1052,7 @@ class FileIndex:
                     "SELECT f.path, f.name, f.ext, f.dir, f.size, f.mtime, "
                     "snippet(files_fts, 2, '[', ']', '…', 12) "
                     "FROM files_fts JOIN files f ON f.path = files_fts.path "
-                    "WHERE files_fts MATCH ? LIMIT ?",
+                    "WHERE files_fts MATCH ? AND in_search_roots(f.path) LIMIT ?",
                     (fts_query, int(limit)),
                 ).fetchall()
             for path, name, ext, dir_, size, mtime, snip in rows:
@@ -1056,7 +1070,7 @@ class FileIndex:
                     results.append(item)
                     if len(results) >= int(limit):
                         break
-        return results[:int(limit)]
+        return [item for item in results if self._in_search_roots(item["path"])][:int(limit)]
 
     def open_result(self, item: dict) -> str:
         """Открыть найденное: папка → проводник, файл — системный обработчик."""
