@@ -213,8 +213,8 @@ def sanitize_commercial_config(raw_cfg: dict | None = None) -> dict:
     prof["data"] = {"default": {"user_name": "", "user_city": ""}}
     base["profiles"] = prof
     base["firstrun"] = {"done": False, "chosen_model": "", "hardware": {}}
-    if isinstance(base.get("brains"), dict):
-        base["brains"]["models_dir"] = ""
+    # A fresh distribution must select its engine/model on the destination PC.
+    base["brains"] = copy.deepcopy(DEFAULTS["brains"])
     if isinstance(base.get("files"), dict):
         base["files"]["index_roots"] = []
     if isinstance(base.get("telegram"), dict):

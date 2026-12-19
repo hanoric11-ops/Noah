@@ -43,6 +43,7 @@ class PublicApiTunnel:
         self.upstream = upstream
         self.expected_host = expected_host
         self.base_url = ''
+        self.identity_missing = False
         self.status = 'Подключение…'
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -74,6 +75,7 @@ class PublicApiTunnel:
             identity = self.storage / 'device_ed25519'
             if not identity.is_file():
                 if self.expected_host:
+                    self.identity_missing = True
                     self.status = 'Ключ устройства потерян. Прежний адрес восстановить нельзя.'
                     return
                 subprocess.run([keygen, '-q', '-t', 'ed25519', '-N', '', '-f', str(identity)],

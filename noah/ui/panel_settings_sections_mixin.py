@@ -690,7 +690,8 @@ class _PanelSettingsSectionsMixin:
         from PySide6.QtCore import QSettings
         tunnel = getattr(self, "_noah_public_tunnel", None)
         settings = QSettings("Noah", "PublicAPI")
-        if tunnel and tunnel.expected_host and settings.value("host", "", type=str) != tunnel.expected_host:
+        if (settings.value("enabled", False, type=bool) and tunnel and tunnel.expected_host
+                and settings.value("host", "", type=str) != tunnel.expected_host):
             settings.setValue("host", tunnel.expected_host)
             settings.sync()
         button = getattr(self, "_noah_public_api_button", None)
@@ -715,6 +716,9 @@ class _PanelSettingsSectionsMixin:
             issue.setEnabled(bool(tunnel and tunnel.base_url))
             retry = dialog.addButton("Повторить запуск", QMessageBox.ActionRole)
             retry.setEnabled(not tunnel or not tunnel.running)
+            replace = None
+            if tunnel and tunnel.identity_missing and not tunnel.running:
+                replace = dialog.addButton("Получить новый адрес", QMessageBox.ActionRole)
             stop = dialog.addButton("Выключить внешний API", QMessageBox.ActionRole)
             dialog.addButton(QMessageBox.Close)
             dialog.exec()
@@ -722,6 +726,20 @@ class _PanelSettingsSectionsMixin:
                 self._create_noah_external_api_key()
             elif dialog.clickedButton() is retry:
                 self._restore_noah_public_api()
+            elif replace is not None and dialog.clickedButton() is replace:
+                confirmed = QMessageBox.question(
+                    self, "Получить новый адрес?",
+                    "Прежний адрес не восстановится без прежнего ключа устройства. "
+                    "Ной запросит новый адрес, который нужно будет указать во внешнем клиенте. "
+                    "Существующие API-ключи не удаляются. Продолжить?",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+                )
+                if confirmed == QMessageBox.Yes:
+                    settings.remove("host")
+                    settings.sync()
+                    self._noah_public_tunnel = None
+                    self._restore_noah_public_api()
+                    self._update_noah_public_api()
             elif dialog.clickedButton() is stop:
                 settings.setValue("enabled", False)
                 settings.sync()

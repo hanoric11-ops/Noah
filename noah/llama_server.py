@@ -675,13 +675,20 @@ def _safe_extract_archive(archive_path: Path, dest_dir: Path) -> list[Path]:
     return extracted
 
 
+def _prismml_install_dir() -> Path:
+    """Write downloaded binaries to user data, not PyInstaller resources."""
+    from noah.paths import app_data_dir
+
+    return Path(app_data_dir()) / "bin" / "prismml"
+
+
 def download_prismml_server(progress=None, on_done=None, force: bool = False) -> Path:
     """Скачать актуальный форк PrismML-Eng/llama.cpp под текущую ОС и GPU в bin/prismml/."""
     import json
     from urllib.request import Request, urlopen
     from noah import dlman
 
-    target_dir = _project_bin_dirs()[0] / "prismml"
+    target_dir = _prismml_install_dir()
     exe = target_dir / _server_exe_name()
     if exe.exists() and not force:
         return exe
