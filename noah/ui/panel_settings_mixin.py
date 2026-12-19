@@ -402,6 +402,8 @@ class _PanelSettingsMixin:
         self._settings_autosave.setInterval(500)
         self._settings_autosave.timeout.connect(lambda: self._save_settings(silent=True))
         self._bind_settings_autosave()
+        if self.cmb_local_provider.currentText() == "llamacpp":
+            self._refresh_models()
         self.cb_settings_simple.toggled.connect(self._schedule_settings_save)
         return w
 

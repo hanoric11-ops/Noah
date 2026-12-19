@@ -68,3 +68,68 @@ def api_model_providers(router, local_cfg: dict, *, model_engine: str = "") -> d
         provider._resolved_model = None
         mapping[model] = provider
     return mapping
+
+
+_LLAMA_DEFAULT = 'http://127.0.0.1:8080/v1'
+_LLAMA_DEFAULTS = {'', _LLAMA_DEFAULT, 'http://localhost:8080/v1',
+                   'http://127.0.0.1:8080', 'http://localhost:8080'}
+
+
+def _llama_listener_urls() -> list[str]:
+    """Find listeners owned by llama-server, without scanning the network."""
+    import psutil
+
+    urls: dict[tuple[int, int], str] = {}
+    try:
+        listeners = psutil.net_connections(kind='tcp')
+    except (OSError, psutil.Error):
+        return []
+    names: dict[int, str] = {}
+    for conn in listeners:
+        if conn.status != psutil.CONN_LISTEN or not conn.pid or not conn.laddr:
+            continue
+        if conn.pid not in names:
+            try:
+                names[conn.pid] = psutil.Process(conn.pid).name().lower()
+            except (OSError, psutil.Error):
+                names[conn.pid] = ''
+        if names[conn.pid] not in ('llama-server', 'llama-server.exe'):
+            continue
+        ip, port = conn.laddr
+        if ip in ('0.0.0.0', '127.0.0.1'):
+            urls[conn.pid, port] = f'http://127.0.0.1:{port}/v1'
+        elif ip in ('::', '::1'):
+            urls.setdefault((conn.pid, port), f'http://[::1]:{port}/v1')
+    return sorted(set(urls.values()))
+
+
+def discover_local_endpoint(engine: str, base_url: str, model: str = '') -> tuple[str, list[str]]:
+    """Resolve the default llama.cpp slot to a live local server and its IDs."""
+    base = base_url.strip().rstrip('/')
+    if engine != 'llamacpp' or base not in _LLAMA_DEFAULTS:
+        return base, discover_local_models(engine, base)
+
+    return find_running_llama_endpoint(base, model) or (
+        base or _LLAMA_DEFAULT, discover_local_models(engine, base))
+
+
+def find_running_llama_endpoint(base: str, model: str = '') -> tuple[str, list[str]] | None:
+    if base.strip().rstrip('/') not in _LLAMA_DEFAULTS:
+        return None
+    detected = _llama_listener_urls()
+    live: list[tuple[str, list[str]]] = []
+    for url in detected[:16]:
+        try:
+            models = discover_local_models('llamacpp', url, timeout=0.6)
+        except (OSError, ValueError):
+            continue
+        if models:
+            live.append((url, models))
+    matching = [entry for entry in live if model in entry[1]]
+    if len(matching) == 1:
+        return matching[0]
+    if len(live) == 1:
+        return live[0]
+    if len(live) > 1:
+        raise ValueError('Найдено несколько llama-server: укажите адрес нужного сервера')
+    return None
