@@ -40,11 +40,13 @@ def handle_skills(core: Any, bus: Any, message: dict) -> None:
             ok, msg_out = reg.set_enabled(
                 str(message.get("name", "") or ""),
                 bool(message.get("enabled", True)),
+                source=str(message["source"]) if message.get("source") else "",
             )
         elif msg_type == "skills.install":
             ok, msg_out = reg.install_plugin(str(message.get("path", "") or ""))
         elif msg_type == "skills.uninstall":
-            ok, msg_out = reg.uninstall_plugin(str(message.get("name", "") or ""))
+            ok, msg_out = reg.uninstall_plugin(str(message.get("name", "") or ""),
+                                                source=str(message.get("source") or ""))
         bus.send({"type": "skills.hotplug_result", "ok": ok, "message": msg_out})
         bus.send({"type": "skills.plugins", "items": reg.list_plugins(),
                   "total_skills": len(reg.list_skills())})

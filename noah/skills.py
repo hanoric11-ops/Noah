@@ -1112,8 +1112,14 @@ class SkillRegistry:
                     for key in ("disabled", "enabled")
                 ):
                     raise ValueError("invalid skill state")
-                return {key: sorted({str(x).strip().lower() for x in data.get(key, []) if str(x).strip()})
-                        for key in ("disabled", "enabled")}
+                source_rules = {}
+                for key in ("disabled_sources", "enabled_sources"):
+                    sources = data.get(key, [])
+                    if not isinstance(sources, list) or any(not isinstance(x, str) for x in sources):
+                        raise ValueError("invalid skill source rules")
+                    source_rules[key] = sorted(set(sources))
+                return {**{key: sorted({x.strip().lower() for x in data.get(key, []) if x.strip()})
+                           for key in ("disabled", "enabled")}, **source_rules}
             except FileNotFoundError:
                 continue
             except (OSError, ValueError):
@@ -1123,7 +1129,7 @@ class SkillRegistry:
     def _write_state(self, state: dict) -> None:
         from noah.atomic_io import atomic_write_json
 
-        payload = {key: sorted(set(state.get(key) or [])) for key in ("disabled", "enabled")}
+        payload = {key: sorted(set(state.get(key) or [])) for key in ("disabled", "enabled", "disabled_sources", "enabled_sources")}
         atomic_write_json(self._state_file, payload)
         backup = self._state_file.with_suffix(self._state_file.suffix + ".bak")
         try:
@@ -1230,6 +1236,9 @@ class SkillRegistry:
         state = self._read_state()
         disabled = set(state.get("disabled") or [])
         enabled_ovr = set(state.get("enabled") or [])
+        disabled_sources = set(state.get("disabled_sources") or [])
+        enabled_sources = set(state.get("enabled_sources") or [])
+        plain_builtin = {}
 
         for d in self.dirs:
             d = Path(d)
@@ -1243,6 +1252,7 @@ class SkillRegistry:
             for sub in sorted(d.iterdir(), key=lambda p: p.name):
                 if not sub.is_dir():
                     continue
+                source = str(sub.resolve())
                 manifest_p = sub / "plugin.json"
                 if manifest_p.is_file():
                     try:
@@ -1260,6 +1270,7 @@ class SkillRegistry:
                     p_enabled = (pname in enabled_ovr) or (
                         (pname not in disabled) and bool(m.get("enabled", True))
                     )
+                    p_enabled = (p_enabled or source in enabled_sources) and pname not in disabled and source not in disabled_sources
                     ps_skills: list[str] = []
                     # Сам корень плагина может содержать SKILL.md
                     if (sub / "SKILL.md").is_file():
@@ -1282,8 +1293,8 @@ class SkillRegistry:
                                 )
                                 if s_name:
                                     ps_skills.append(s_name)
-                    if pname not in self._plugins:
-                        self._plugins[pname] = {
+                    if source not in self._plugins:
+                        self._plugins[source] = {
                             "name": pname,
                             "version": str(m.get("version") or "1.0.0"),
                             "description": str(m.get("description") or ""),
@@ -1294,18 +1305,25 @@ class SkillRegistry:
                         }
                     continue
 
-                # Обычная папка навыка <slug>/SKILL.md
-                s_name = self._register_skill_dir(sub, found, disabled)
-                if s_name and not is_builtin and s_name not in self._plugins:
-                    self._plugins[s_name] = {
+                # A disabled source is still listed, but must not win lookup.
+                candidate: dict[str, dict] = {}
+                s_name = self._register_skill_dir(sub, candidate, set())
+                if s_name:
+                    if s_name not in disabled and source not in disabled_sources:
+                        found.setdefault(s_name, candidate[s_name])
+                    card = {
                         "name": s_name,
                         "version": "1.0.0",
-                        "description": (found[s_name]["description"] if s_name in found else ""),
-                        "enabled": (s_name not in disabled),
+                        "description": candidate[s_name]["description"],
+                        "enabled": s_name not in disabled and source not in disabled_sources,
                         "skills": [s_name],
                         "path": str(sub),
-                        "builtin": False,
+                        "builtin": is_builtin,
                     }
+                    (plain_builtin if is_builtin else self._plugins)[source] = card
+        visible_names = {card["name"] for card in self._plugins.values()}
+        self._plugins.update({source: card for source, card in plain_builtin.items()
+                              if card["name"] in visible_names or source in disabled_sources})
         return found
 
     def _ensure(self) -> dict[str, dict]:
@@ -1328,12 +1346,36 @@ class SkillRegistry:
         self._ensure()
         return [dict(v) for v in sorted(self._plugins.values(), key=lambda x: x["name"])]
 
-    def set_enabled(self, name: str, enabled: bool) -> tuple[bool, str]:
+    def set_enabled(self, name: str, enabled: bool, *, source: str = "") -> tuple[bool, str]:
         """Включить/выключить плагин или навык без перезапуска Ноя."""
         key = str(name or "").strip().lower()
         if not _valid_name(key):
             return False, "Некорректное имя навыка/плагина (ожидается kebab-case)."
         st = self._read_state()
+        if source:
+            self._ensure()
+            source_key = str(Path(source).resolve())
+            card = self._plugins.get(source_key)
+            if card is None or card["name"] != key:
+                return False, "Источник навыка не найден."
+            if enabled and key in st.get("disabled", []):
+                return False, "Навык отключён общим правилом по имени. Сначала снимите общее отключение."
+            blocked = set(st.get("disabled_sources", []))
+            allowed = set(st.get("enabled_sources", []))
+            if enabled:
+                blocked.discard(source_key)
+                allowed.add(source_key)
+            else:
+                blocked.add(source_key)
+                allowed.discard(source_key)
+            st["disabled_sources"] = sorted(blocked)
+            st["enabled_sources"] = sorted(allowed)
+            self._write_state(st)
+            self.reload()
+            active = bool(self._plugins.get(source_key, {}).get("enabled"))
+            if enabled and not active:
+                return False, "Источник остаётся отключён настройкой пакета."
+            return True, f"Источник навыка «{key}» {'включён' if enabled else 'отключён'}."
         dis = set(st.get("disabled") or [])
         ena = set(st.get("enabled") or [])
         if enabled:
@@ -1342,7 +1384,7 @@ class SkillRegistry:
         else:
             ena.discard(key)
             dis.add(key)
-        self._write_state({"disabled": sorted(dis), "enabled": sorted(ena)})
+        self._write_state({**st, "disabled": sorted(dis), "enabled": sorted(ena)})
         self.reload()
         return True, f"Навык/плагин «{key}» {'включён' if enabled else 'отключён'} без перезапуска. Настройка действует по имени, независимо от источника."
 
@@ -1432,7 +1474,7 @@ class SkillRegistry:
             return True, f"Файлы плагина «{slug}» сохранены, но обновить реестр не удалось."
         return True, f"Плагин «{slug}» горячо установлен ({len(md_files)} SKILL.md). Реестр обновлён."
 
-    def uninstall_plugin(self, name: str) -> tuple[bool, str]:
+    def uninstall_plugin(self, name: str, *, source: str = "") -> tuple[bool, str]:
         """Удалить пользовательский плагин/навык из data/skills (встроенные защищены)."""
         key = str(name or "").strip().lower()
         if not _valid_name(key):
@@ -1440,6 +1482,8 @@ class SkillRegistry:
         entry = self._user_dir / key
         target = entry.resolve()
         base_r = self._user_dir.resolve()
+        if source and Path(source).resolve() != target:
+            return False, "Выбранный источник нельзя удалить этой командой."
         if entry.is_symlink() or target.parent != base_r:
             return False, "Небезопасный путь удаления."
         if not target.is_dir():

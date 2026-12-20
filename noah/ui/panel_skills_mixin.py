@@ -258,8 +258,8 @@ class _PanelSkillsMixin:
         lbl = getattr(self, "plugins_detail", None)
         cur_detail = lbl.text() if lbl is not None else ""
         if cur_name == "" and cur_detail.startswith("Сначала выберите плагин") and (
-            [(str(p.get("name") or ""), bool(p.get("enabled", True))) for p in getattr(self, "_plugins_cache", [])]
-            == [(str(p.get("name") or ""), bool(p.get("enabled", True))) for p in (items or [])]
+            [(str(p.get("path") or p.get("name") or ""), bool(p.get("enabled", True))) for p in getattr(self, "_plugins_cache", [])]
+            == [(str(p.get("path") or p.get("name") or ""), bool(p.get("enabled", True))) for p in (items or [])]
         ):
             return
         self._plugins_cache = [dict(x) for x in (items or [])]
@@ -272,16 +272,18 @@ class _PanelSkillsMixin:
             badge = "🟢 ВКЛ" if enabled else "⚪ ВЫКЛ"
             desc = str(pl.get("description") or "").strip()
             sks = ", ".join(str(s) for s in (pl.get("skills") or []))
-            line = f"{badge}  {name}  (v{ver})"
+            source_label = "встроенный" if pl.get("builtin") else "пользовательский"
+            line = f"{badge}  {name}  (v{ver}, {source_label})"
             if desc:
                 line += f"\n     {desc}"
             if sks:
                 line += f"\n     Навыки: {sks}"
             it = QListWidgetItem(line)
-            it.setData(Qt.UserRole, name)
+            identity = str(pl.get("path") or name)
+            it.setData(Qt.UserRole, identity)
             it.setToolTip(f"{name} v{ver} — {'включён' if enabled else 'выключен'}")
             lst.addItem(it)
-            if name == cur_name:
+            if identity == cur_name:
                 reselect = it
         if reselect is not None:
             lst.setCurrentItem(reselect)
@@ -302,11 +304,11 @@ class _PanelSkillsMixin:
         if it is None:
             return None
         name = str(it.data(Qt.UserRole) or "")
-        return next((p for p in getattr(self, "_plugins_cache", []) if str(p.get("name") or "") == name), None)
+        return next((p for p in getattr(self, "_plugins_cache", []) if str(p.get("path") or p.get("name") or "") == name), None)
 
     def _on_plugin_clicked(self, item: QListWidgetItem | None = None) -> None:
         name = str(item.data(Qt.UserRole) or "") if item is not None else ""
-        pl = next((p for p in getattr(self, "_plugins_cache", []) if str(p.get("name") or "") == name), None)
+        pl = next((p for p in getattr(self, "_plugins_cache", []) if str(p.get("path") or p.get("name") or "") == name), None)
         if pl is None:
             pl = self._plugin_current()
         lbl = getattr(self, "plugins_detail", None)
@@ -324,7 +326,8 @@ class _PanelSkillsMixin:
                 self.plugins_detail.setText("Сначала выберите плагин в списке.")
             return
         new_state = not bool(pl.get("enabled", True))
-        self.bus.send({"type": "skills.toggle", "name": pl.get("name"), "enabled": new_state})
+        self.bus.send({"type": "skills.toggle", "name": pl.get("name"), "enabled": new_state,
+                       "source": pl.get("path")})
 
     def _plugin_install_clicked(self) -> None:
         d = QFileDialog.getExistingDirectory(self, "Выберите папку плагина (с plugin.json или SKILL.md)")
@@ -337,7 +340,10 @@ class _PanelSkillsMixin:
             if hasattr(self, "plugins_detail"):
                 self.plugins_detail.setText("Сначала выберите плагин для удаления.")
             return
-        self.bus.send({"type": "skills.uninstall", "name": pl.get("name")})
+        if pl.get("builtin"):
+            self.plugins_detail.setText("Встроенный источник нельзя удалить; его можно отключить.")
+            return
+        self.bus.send({"type": "skills.uninstall", "name": pl.get("name"), "source": pl.get("path")})
 
     def _load_system_skills(self) -> None:
         """Системные навыки SKILL.md — читаем реестр напрямую и раскладываем по категориям."""
