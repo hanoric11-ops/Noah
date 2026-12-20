@@ -149,6 +149,9 @@ def test_root_skill_toggle_and_recovery_from_damaged_state(tmp_path):
     success, text = reg.set_enabled('root-skill', False)
     assert success and 'независимо от источника' in text
     assert [s['name'] for s in reg.list_skills()] == ['child-skill']
+    # Valid JSON with an invalid value must also fall back to the backup.
+    (tmp_path / '.plugins_state.json').write_text('{"disabled": [42]}', encoding='utf-8')
+    assert [s['name'] for s in reg.list_skills()] == ['child-skill']
     (tmp_path / '.plugins_state.json').write_text('{', encoding='utf-8')
     assert [s['name'] for s in SkillRegistry(tmp_path).list_skills()] == ['child-skill']
     assert [s['name'] for s in reg.list_skills()] == ['child-skill']

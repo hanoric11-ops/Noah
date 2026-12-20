@@ -1107,7 +1107,9 @@ class SkillRegistry:
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 if not isinstance(data, dict) or any(
-                    not isinstance(data.get(key, []), list) for key in ("disabled", "enabled")
+                    not isinstance(data.get(key, []), list)
+                    or any(not isinstance(entry, str) for entry in data.get(key, []))
+                    for key in ("disabled", "enabled")
                 ):
                     raise ValueError("invalid skill state")
                 return {key: sorted({str(x).strip().lower() for x in data.get(key, []) if str(x).strip()})

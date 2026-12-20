@@ -15,6 +15,8 @@ import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.List;
 import java.util.Locale;
 
@@ -278,6 +280,7 @@ final class NoahTransport {
                 String query = s.substring(qIdx + 1, fragment < 0 ? s.length() : fragment);
                 String mode = "", host = "", relay = "", tok = "", rkey = "",
                         node = "", dev = "", tgTok = "", tgChat = "";
+                Set<String> seen = new HashSet<>();
                 for (String pair : query.split("&")) {
                     if (pair.isEmpty()) {
                         continue;
@@ -285,16 +288,25 @@ final class NoahTransport {
                     int eq = pair.indexOf('=');
                     String k = URLDecoder.decode(eq >= 0 ? pair.substring(0, eq) : pair, "UTF-8");
                     String v = eq >= 0 ? URLDecoder.decode(pair.substring(eq + 1), "UTF-8") : "";
-                    switch (k) {
+                    String field = switch (k) {
+                        case "host" -> "lan";
+                        case "relay_url" -> "relay";
+                        case "node_id" -> "node";
+                        case "device_id" -> "device";
+                        case "tg_chat_id" -> "tg_chat";
+                        default -> k;
+                    };
+                    if (!seen.add(field)) {
+                        return null;
+                    }
+                    switch (field) {
                         case "mode":
                             mode = v;
                             break;
                         case "lan":
-                        case "host":
                             host = v;
                             break;
                         case "relay":
-                        case "relay_url":
                             relay = v;
                             break;
                         case "token":
@@ -304,18 +316,15 @@ final class NoahTransport {
                             rkey = v;
                             break;
                         case "node":
-                        case "node_id":
                             node = v;
                             break;
                         case "device":
-                        case "device_id":
                             dev = v;
                             break;
                         case "tg_token":
                             tgTok = v;
                             break;
                         case "tg_chat":
-                        case "tg_chat_id":
                             tgChat = v;
                             break;
                         default:

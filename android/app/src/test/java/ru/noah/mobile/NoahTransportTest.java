@@ -102,6 +102,18 @@ public class NoahTransportTest {
     }
 
     @Test
+    public void pairingLinkRejectsRepeatedFieldsAndAliases() {
+        assertNull(NoahTransport.parseConnectConfig(
+                "noah://connect?lan=10.0.2.2:8800&token=first&%74oken=second"));
+        assertNull(NoahTransport.parseConnectConfig(
+                "noah://connect?lan=10.0.2.2:8800&host=other.local"));
+        assertNull(NoahTransport.parseConnectConfig(
+                "noah://connect?lan=10.0.2.2:8800&node=first&node_id=second"));
+        assertNotNull(NoahTransport.parseConnectConfig(
+                "noah://connect?host=10.0.2.2:8800&node_id=pc"));
+    }
+
+    @Test
     public void pairingLinkPreservesExplicitIpv6Port() {
         var cfg = NoahTransport.parseConnectConfig(
                 "noah://connect?lan=%5B2001%3Adb8%3A%3A10%5D%3A9876&token=test");
