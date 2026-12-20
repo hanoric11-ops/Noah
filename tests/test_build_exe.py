@@ -250,3 +250,24 @@ def test_release_defaults_do_not_pin_source_machine_models():
     assert result['brains'] == DEFAULTS['brains']
     assert result['brains']['local']['model'] == 'auto'
     assert source['brains']['local']['model'] == 'source-only'
+
+
+def test_runtime_smoke_rejects_incomplete_packaged_catalog(tmp_path, monkeypatch):
+    import importlib
+    import noah
+    import run_noah
+
+    monkeypatch.setattr(noah, 'RESOURCE_DIR', tmp_path)
+    monkeypatch.setattr(importlib, 'import_module', lambda name: None)
+    for resource in ('Noah.png', 'assets/calculator.html', 'assets/sound_samples/tone_440hz.wav',
+                     'noah/ui/web3d/index.html'):
+        file = tmp_path / resource
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.touch()
+    folder = tmp_path / 'docs' / 'skills' / 'example'
+    folder.mkdir(parents=True)
+    manifest = folder.parent / 'MANIFEST.md'
+    manifest.write_text('- **example**\n', encoding='utf-8')
+    assert run_noah._run_smoke_check() == 1
+    (folder / 'SKILL.md').write_text('---\nname: example\ndescription: test\n---\nBody', encoding='utf-8')
+    assert run_noah._run_smoke_check() == 0

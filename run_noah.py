@@ -679,12 +679,35 @@ def _run_smoke_check() -> int:
         RESOURCE_DIR / "noah" / "ui" / "web3d" / "index.html",
     )
     missing_res = [str(p) for p in required_res if not p.exists()]
-    if missing_mods or missing_res:
+    catalog_errors = []
+    try:
+        import re
+        from noah.actions import REGISTRY
+        from noah.skills import _parse_frontmatter
+
+        for name in ("os_control", "reminders", "list_skills"):
+            if name not in REGISTRY or not callable(REGISTRY[name].func):
+                catalog_errors.append(f"Missing action: {name}")
+        skills_dir = RESOURCE_DIR / "docs" / "skills"
+        manifest = (skills_dir / "MANIFEST.md").read_text(encoding="utf-8")
+        expected = set(re.findall(r"^- \*\*([a-z0-9-]+)\*\*", manifest, re.M))
+        files = {f.parent.name: f for f in skills_dir.glob("*/SKILL.md")}
+        if not expected or expected != files.keys():
+            catalog_errors.append("Bundled skill catalog does not match its manifest")
+        for name, file in files.items():
+            fields, body = _parse_frontmatter(file.read_text(encoding="utf-8"))
+            if fields.get("name") != name or not fields.get("description") or not body.strip():
+                catalog_errors.append(f"Invalid skill: {name}")
+    except Exception as exc:
+        catalog_errors.append(f"Catalog check failed: {exc}")
+    if missing_mods or missing_res or catalog_errors:
         print("SMOKE FAIL")
         if missing_mods:
             print("Missing modules:", "; ".join(missing_mods))
         if missing_res:
             print("Missing resources:", "; ".join(missing_res))
+        if catalog_errors:
+            print("Catalog errors:", "; ".join(catalog_errors))
         return 1
     print(f"SMOKE OK: Noah v{_NOAH_VERSION}")
     return 0

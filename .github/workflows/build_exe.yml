@@ -176,25 +176,50 @@ jobs:
           print(f"Created {out_zip} ({out_zip.stat().st_size / (1024 * 1024):.1f} MB)")
           EOF
 
-      - name: Smoke-check графического установщика (Noah-Setup-*.exe)
-        shell: bash
+      - name: Smoke-check установки, повторной установки и удаления
+        shell: powershell
         env:
-          MSYS_NO_PATHCONV: "1"
+          QT_QPA_PLATFORM: offscreen
         run: |
-          SETUP_EXE="$(ls -1 dist/Noah-Setup-v*.exe | head -n 1)"
-          INST_DIR_WIN="$(cygpath -w "$RUNNER_TEMP/noah_setup_smoke")"
-          LOG_WIN="$(cygpath -w "$RUNNER_TEMP/noah_setup_smoke.log")"
-          "$SETUP_EXE" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /NOICONS /TASKS="" "/DIR=$INST_DIR_WIN" "/LOG=$LOG_WIN"
-          if [ ! -f "$RUNNER_TEMP/noah_setup_smoke/Noah.exe" ] || [ ! -f "$RUNNER_TEMP/noah_setup_smoke/installer_prefs.json" ] || [ ! -f "$RUNNER_TEMP/noah_setup_smoke/THIRD_PARTY_NOTICES.md" ] || [ ! -d "$RUNNER_TEMP/noah_setup_smoke/LICENSES" ]; then
-            cat "$RUNNER_TEMP/noah_setup_smoke.log" || true
-            exit 1
-          fi
-          cat "$RUNNER_TEMP/noah_setup_smoke/installer_prefs.json"
-          if [ -f "$RUNNER_TEMP/noah_setup_smoke/unins000.exe" ]; then
-            "$RUNNER_TEMP/noah_setup_smoke/unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART || true
-            sleep 3
-          fi
-          rm -rf "$RUNNER_TEMP/noah_setup_smoke" "$RUNNER_TEMP/noah_setup_smoke.log" || true
+          $ErrorActionPreference = 'Stop'
+          $appId = '{8A9D5F24-6E41-4A1E-9C35-48E72A93D038}_is1'
+          foreach ($root in @('HKCU:\Software', 'HKLM:\Software', 'HKLM:\Software\WOW6432Node')) {
+            if (Test-Path "$root\Microsoft\Windows\CurrentVersion\Uninstall\$appId") {
+              throw 'An existing Noah installation was found. Use a clean runner account for installer smoke tests.'
+            }
+          }
+          $commonPrefs = Join-Path $env:ProgramData 'Noah\installer_prefs.json'
+          if (Test-Path $commonPrefs) { throw 'Existing machine-wide Noah installer preferences; use a clean runner.' }
+          $setup = @(Get-ChildItem dist/Noah-Setup-v*.exe)
+          if ($setup.Count -ne 1) { throw 'Expected exactly one Noah installer' }
+          $target = Join-Path $env:RUNNER_TEMP "noah_setup_smoke_$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $log = Join-Path $env:GITHUB_WORKSPACE 'build/noah_setup_smoke.log'
+          $env:NOAH_DATA_DIR = "$target-data"
+          if (Test-Path $target) { throw "Smoke directory already exists: $target" }
+          $flags = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /NOICONS /TASKS=""'
+          $exe = Join-Path $target 'Noah.exe'
+          $uninstaller = Join-Path $target 'unins000.exe'
+          function Invoke-Checked($file, $arguments) {
+            $p = Start-Process -FilePath $file -ArgumentList $arguments -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "$file returned exit code $($p.ExitCode)" }
+          }
+          try {
+            foreach ($phase in @('install', 'reinstall')) {
+              Invoke-Checked $setup[0].FullName "$flags /DIR=`"$target`" /LOG=`"$log.$phase`""
+              foreach ($file in @('Noah.exe', 'unins000.exe', 'installer_prefs.json', 'THIRD_PARTY_NOTICES.md', 'LICENSES')) {
+                if (-not (Test-Path (Join-Path $target $file))) { throw "Missing installed resource: $file" }
+              }
+              Invoke-Checked $exe '--smoke-check'
+            }
+          } finally {
+            if (Test-Path $uninstaller) {
+              Invoke-Checked $uninstaller '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+              if (Test-Path $exe) { throw 'Noah.exe remains after uninstall' }
+              if ((Test-Path (Join-Path $target 'installer_prefs.json')) -or (Test-Path $commonPrefs)) {
+                throw 'Installer preferences remain after uninstall'
+              }
+            }
+          }
 
       - name: Сборка portable-пакета (prepare_release --pack)
         shell: bash
@@ -209,6 +234,7 @@ jobs:
           path: |
             build_exe_out.txt
             build/Noah_Setup.iss
+            build/noah_setup_smoke.log.*
           if-no-files-found: ignore
 
       - name: Публикация деталей ошибки сборки в коммит
