@@ -2743,6 +2743,9 @@ class _Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/keys":
             # Management uses the existing full device token; generated keys
             # cannot create or revoke credentials.
+            if not self._token_ok(parsed):
+                self._json(401, {"ok": False, "error": "unauthorized"})
+                return
             from noah.api_keys import list_keys
             self._json(200, {"ok": True, "keys": list_keys()})
             return
@@ -2858,6 +2861,8 @@ class _Handler(BaseHTTPRequestHandler):
                     self._json(400, {"ok": False, "error": "action must be create or revoke"})
             except (TypeError, ValueError) as exc:
                 self._json(400, {"ok": False, "error": str(exc)})
+            except OSError:
+                self._json(503, {"ok": False, "error": "API key store unavailable"})
             return
         if parsed.path in ("/api/media", "/api/home", "/api/workflows/run", "/api/coach", "/api/companion_life"):
             from noah.remote.pwa import execute_remote_deck_action
@@ -3424,7 +3429,6 @@ class RemoteServer:
         self._thread: threading.Thread | None = None
         self._relay_cfg = dict(relay_cfg) if isinstance(relay_cfg, dict) else None
         self.state = _RemoteState(bus_url, token)
-        _Handler.state = self.state
 
     def start(self) -> str:
         global _ACTIVE_SERVER
@@ -3432,7 +3436,8 @@ class RemoteServer:
             return f"Пульт уже запущен на порту {self.port}"
         self.state.start()
         try:
-            self._http = ThreadingHTTPServer(("0.0.0.0", self.port), _Handler)
+            handler = type("RemoteRequestHandler", (_Handler,), {"state": self.state})
+            self._http = ThreadingHTTPServer(("0.0.0.0", self.port), handler)
             self.port = int(self._http.server_address[1])
         except OSError as exc:
             self.state.stop()
@@ -3473,10 +3478,11 @@ class RemoteServer:
     def stop(self) -> None:
         global _ACTIVE_SERVER, _ACTIVE_RELAY
         with _STATE_LOCK:
+            rel = None
             if _ACTIVE_SERVER is self:
                 _ACTIVE_SERVER = None
-            rel = _ACTIVE_RELAY
-            _ACTIVE_RELAY = None
+                rel = _ACTIVE_RELAY
+                _ACTIVE_RELAY = None
         if rel is not None:
             try:
                 rel.stop()
