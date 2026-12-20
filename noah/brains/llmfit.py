@@ -6,7 +6,7 @@ import math
 import os
 import subprocess
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Thread
 
@@ -160,6 +160,8 @@ class RecommendationRow:
     estimate: Recommendation
     status: str
     installed_model_id: str | None = None
+    model_context_limit: int | None = None
+    running_context: int | None = None
 
 
 @dataclass(frozen=True)
@@ -202,17 +204,31 @@ def inspect_local_models(executable: str, engine: str, base_url: str,
                          current_model: str) -> RecommendationReport:
     """Read estimates and inventory without editing any runtime or saved selection."""
     from noah.brains.local_catalog import discover_local_endpoint
+    from noah.brains.local_context import detect_context
 
     if engine not in ('ollama', 'llamacpp'):
         return recommendation_report(engine, None, None)
     estimates = recommend(executable)
     inventory = None
+    endpoint = base_url
     if estimates:
         try:
-            _, inventory = discover_local_endpoint(engine, base_url, current_model)
+            endpoint, inventory = discover_local_endpoint(engine, base_url, current_model)
         except (OSError, ValueError):
             pass
-    return recommendation_report(engine, estimates, inventory)
+    report = recommendation_report(engine, estimates, inventory)
+    # Check only the first unambiguous installed result. Avoid a burst of
+    # provider requests and never send a prompt or change the server settings.
+    for index, row in enumerate(report.rows):
+        if row.installed_model_id is None:
+            continue
+        try:
+            limit, running = detect_context(engine, endpoint, row.installed_model_id)
+        except (OSError, ValueError, AttributeError, TypeError):
+            break
+        checked = replace(row, model_context_limit=limit, running_context=running)
+        return replace(report, rows=report.rows[:index] + (checked,) + report.rows[index + 1:])
+    return report
 
 
 def report_text(report: RecommendationReport) -> str:
@@ -235,7 +251,16 @@ def report_text(report: RecommendationReport) -> str:
         estimate = row.estimate
         identity = f' ({row.installed_model_id})' if row.installed_model_id else ''
         context = f'{estimate.context:,}'.replace(',', ' ')
-        sections.append(f'{estimate.catalog_name}\n{labels[row.status]}{identity}\n'
-                        f'{estimate.quantization} · {context} токенов · '
-                        f'≈ {estimate.memory_gb:g} ГБ памяти')
+        lines = [estimate.catalog_name, f'{labels[row.status]}{identity}',
+                 f'Оценка: {estimate.quantization} · {context} токенов · ≈ {estimate.memory_gb:g} ГБ памяти']
+        if row.model_context_limit is not None:
+            lines.append(f'Предел установленной модели: {row.model_context_limit} токенов.')
+        if row.running_context is not None:
+            lines.append(f'Текущий контекст сервера: {row.running_context} токенов.')
+        limits = [limit for limit in (row.model_context_limit, row.running_context) if limit is not None]
+        if limits and estimate.context > min(limits):
+            lines.append('Оценка контекста llmfit выше подтверждённого предела.')
+        elif row.installed_model_id is not None and not limits:
+            lines.append('Контекст установленной модели не подтверждён.')
+        sections.append('\n'.join(lines))
     return '\n\n'.join(sections)

@@ -198,13 +198,45 @@ def test_screen_report_runs_executable_protocol_end_to_end(tmp_path):
             self.end_headers()
             self.wfile.write(b'{"models":[{"name":"example:8b"}]}')
 
+        def do_POST(self):
+            assert self.path == '/api/show'
+            assert json.loads(self.rfile.read(int(self.headers['Content-Length']))) == {'model': 'example:8b'}
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"model_info":{"general.architecture":"example","example.context_length":4096}}')
+
     with ThreadingHTTPServer(('127.0.0.1', 0), Inventory) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
             report = llmfit.inspect_local_models(str(binary), 'ollama',
                                                 f'http://127.0.0.1:{server.server_port}', 'manual')
-            assert 'Совпала с установленной (example:8b)' in llmfit.report_text(report)
+            text = llmfit.report_text(report)
+            assert 'Совпала с установленной (example:8b)' in text
+            assert 'Предел установленной модели: 4096' in text
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_context_check_uses_detected_endpoint_and_only_first_exact_match(monkeypatch):
+    from noah.brains import local_catalog, local_context
+
+    first, = llmfit._parse(payload())
+    second, = llmfit._parse(payload(name='Example/Second'))
+    monkeypatch.setattr(llmfit, 'recommend', lambda _: (first, second))
+    endpoint = 'http://127.0.0.1:9875/v1'
+    monkeypatch.setattr(local_catalog, 'discover_local_endpoint',
+                        lambda *_: (endpoint, ['Example/Model', 'Example/Second']))
+    calls = []
+
+    def context(*args):
+        calls.append(args)
+        return 4096, 2048
+
+    monkeypatch.setattr(local_context, 'detect_context', context)
+    text = llmfit.report_text(llmfit.inspect_local_models('/llmfit', 'llamacpp', '', 'manual'))
+    assert calls == [('llamacpp', endpoint, 'Example/Model')]
+    assert 'Предел установленной модели: 4096' in text
+    assert 'Текущий контекст сервера: 2048' in text
+    assert 'выше подтверждённого предела' in text
