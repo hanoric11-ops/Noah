@@ -172,3 +172,23 @@ def test_forge_reports_save_without_claiming_reload(tmp_path, monkeypatch):
     assert okay and path.is_file() and 'Обновить реестр не удалось' in msg
     okay, path, msg = forge.save_skill('demo-skill', 'Список покупок', ['Записать продукты'], reload_global=False)
     assert okay and path.is_file() and 'реестр' not in msg
+
+
+def test_uninstall_duplicate_preserves_disabled_rule_and_reports_fallback(tmp_path):
+    user = tmp_path / 'user'
+    bundled = tmp_path / 'bundled'
+    reg = SkillRegistry(user)
+    reg.dirs.append(bundled)
+    _write_skill(bundled / 'same-name', 'same-name', 'Bundled', 'Bundled body')
+    _write_skill(user / 'same-name', 'same-name', 'User', 'User body')
+    assert reg.get_skill('same-name')['description'] == 'User'
+    assert reg.set_enabled('same-name', False)[0]
+    assert reg.uninstall_plugin('same-name')[0]
+    assert reg.get_skill('same-name') is None
+
+    assert reg.set_enabled('same-name', True)[0]
+    _write_skill(user / 'same-name', 'same-name', 'User', 'User body')
+    assert reg.get_skill('same-name')['description'] == 'User'
+    ok, message = reg.uninstall_plugin('same-name')
+    assert ok and 'Из другого источника' in message and 'same-name' in message
+    assert reg.get_skill('same-name')['description'] == 'Bundled'

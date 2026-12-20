@@ -1437,22 +1437,29 @@ class SkillRegistry:
         key = str(name or "").strip().lower()
         if not _valid_name(key):
             return False, "Некорректное имя плагина."
-        target = (self._user_dir / key).resolve()
+        entry = self._user_dir / key
+        target = entry.resolve()
         base_r = self._user_dir.resolve()
-        if not str(target).startswith(str(base_r) + "/") and not str(target).startswith(str(base_r) + "\\"):
+        if entry.is_symlink() or target.parent != base_r:
             return False, "Небезопасный путь удаления."
         if not target.is_dir():
             return False, f"Пользовательский плагин «{key}» не найден в {self._user_dir} (встроенные удалять нельзя)."
+        active_removed = {
+            name for name, skill in self._ensure().items()
+            if Path(skill["path"]).resolve().is_relative_to(target)
+        }
         shutil.rmtree(target)
-        st = self._read_state()
-        dis = set(st.get("disabled") or [])
-        ena = set(st.get("enabled") or [])
-        if key in dis or key in ena:
-            dis.discard(key)
-            ena.discard(key)
-            self._write_state({"disabled": sorted(dis), "enabled": sorted(ena)})
+        # Enable/disable flags are scoped by name, not by this installation.
+        # Deleting one copy must not implicitly change policy for the others.
         self.reload()
-        return True, f"Пользовательский плагин «{key}» удалён без перезапуска."
+        fallback = sorted(active_removed & self._cache.keys())
+        message = f"Пользовательский плагин «{key}» удалён без перезапуска."
+        if fallback:
+            shown = ", ".join(fallback[:5])
+            if len(fallback) > 5:
+                shown += f" и ещё {len(fallback) - 5}"
+            message += f" Из другого источника теперь доступны: {shown}."
+        return True, message
 
     # ------------------------------------------------------------- API
     def categories_summary(self) -> list[dict]:
