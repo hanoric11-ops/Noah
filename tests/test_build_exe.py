@@ -77,7 +77,7 @@ def test_prepare_release_runs_check():
         [sys.executable, "scripts/prepare_release.py", "--check"],
         capture_output=True, text=True, cwd=str(ROOT), timeout=60)
     assert out.returncode == 0, out.stderr
-    assert "Проверка личных следов" in out.stdout
+    assert "Проверка готовности релиза" in out.stdout
 
 
 def test_installer_assets_disclaimer_and_prefs_integration(tmp_path, monkeypatch):
