@@ -17,6 +17,7 @@
 import base64
 import logging
 import sys
+import tempfile
 import threading
 import time
 from collections import deque
@@ -55,6 +56,8 @@ class ScreenWatcher:
         self.on_change = on_change  # callback(ts: float, diff: float)
 
         self._stop = threading.Event()
+        self._lifecycle = threading.RLock()
+        self._restart_pending = False
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
         self._prev_thumb = None            # PIL Image (L) предыдущего взгляда
@@ -65,19 +68,37 @@ class ScreenWatcher:
 
     # ------------------------------------------------------------ управление
     def start(self) -> None:
-        if not self.enabled:
-            log.info("Зрение выключено в настройках (screensense.enabled=false)")
-            return
-        if self._thread is not None and self._thread.is_alive():
-            return
-        self._stop.clear()
+        with self._lifecycle:
+            if not self.enabled:
+                return
+            if self._thread is not None:
+                if self._stop.is_set():
+                    self._restart_pending = True
+                return
+            self._start_locked()
+
+    def _start_locked(self) -> None:
+        self._stop = threading.Event()
         self._failed = False
-        self._thread = threading.Thread(target=self._loop, daemon=True, name="screen-watcher")
+        with self._lock:
+            self._prev_thumb = None
+        self._thread = threading.Thread(target=self._run, args=(self._stop,), daemon=True, name="screen-watcher")
         self._thread.start()
-        log.info("Наблюдатель экрана запущен (каждые %d с, порог %.1f)", self.interval, self.threshold)
 
     def stop(self) -> None:
-        self._stop.set()
+        with self._lifecycle:
+            self._restart_pending = False
+            self._stop.set()
+
+    def _run(self, stop: threading.Event) -> None:
+        try:
+            self._loop(stop)
+        finally:
+            with self._lifecycle:
+                self._thread = None
+                if self._restart_pending and self.enabled:
+                    self._restart_pending = False
+                    self._start_locked()
 
     def status(self) -> dict:
         """Non-secret runtime snapshot for diagnostics."""
@@ -89,83 +110,60 @@ class ScreenWatcher:
             "name": "screenwatcher",
             "kind": "component",
             "running": running,
-            "ready": bool(enabled and not failed),
+            "ready": bool(running and enabled and not failed and not self._stop.is_set()),
+            "stopping": running and self._stop.is_set(),
             "enabled": enabled,
             "last_error": "unavailable" if failed else None,
         }
 
     # ------------------------------------------------------------ цикл взгляда
-    def _loop(self) -> None:
-        try:
-            import PIL.Image as _pil_img  # noqa: F401
-            del _pil_img
-        except Exception as e:
-            log.warning("Зрение недоступно (нет Pillow): %s", e)
-            self._failed = True
-            return
-
-        # первый взгляд сразу, дальше — по интервалу; не умираем из-за единичного сбоя захвата (UAC/блокировка)
+    def _loop(self, stop: threading.Event) -> None:
         consec_fails = 0
-        while not self._stop.is_set():
+        while not stop.is_set():
             try:
-                thumb = self._capture_thumb()
-                if thumb is not None:
+                if self._tick(stop):
                     consec_fails = 0
                     self._failed = False
-                    with self._lock:
-                        prev = self._prev_thumb
-                        self._prev_thumb = thumb
-                    if prev is not None:
-                        diff = images_diff(prev, thumb)
-                        if diff >= self.threshold:
-                            now = time.time()
-                            with self._lock:
-                                self._events.append(now)
-                                self._total_changes += 1
-                                self._last_change_ts = now
-                            self._save_latest()
-                            log.debug("Экран изменился (diff=%.1f)", diff)
-                            if self.on_change:
-                                try:
-                                    self.on_change(now, diff)
-                                except Exception:
-                                    pass
                 else:
                     consec_fails += 1
-                    if consec_fails >= 3:
-                        self._failed = True
             except Exception:
                 consec_fails += 1
                 if consec_fails == 1:
                     log.exception("Сбой взгляда на экран — повторю позже")
-                if consec_fails >= 3:
-                    self._failed = True
-            self._stop.wait(self.interval)
+            if consec_fails >= 3:
+                self._failed = True
+            stop.wait(self.interval)
 
-    def _tick(self) -> None:
+    def _tick(self, stop: threading.Event | None = None) -> bool:
+        stop = self._stop if stop is None else stop
+        if stop.is_set():
+            return False
         thumb = self._capture_thumb()
-        if thumb is None:
-            return
-        with self._lock:
-            prev = self._prev_thumb
-            self._prev_thumb = thumb
+        with self._lifecycle:
+            if thumb is None or stop.is_set() or not self.enabled:
+                return False
+            with self._lock:
+                prev = self._prev_thumb
+                self._prev_thumb = thumb
         if prev is None:
-            return  # первая точка сравнения — просто запомнили
+            return True
         diff = images_diff(prev, thumb)
         if diff >= self.threshold:
-            now = time.time()
-            with self._lock:
-                self._events.append(now)
-                self._total_changes += 1
-                self._last_change_ts = now
-            # обновляем «последний вид экрана» (уменьшенный JPEG) — только на изменении
-            self._save_latest()
-            log.debug("Экран изменился (diff=%.1f)", diff)
-            if self.on_change:
-                try:
-                    self.on_change(now, diff)
-                except Exception:
-                    pass
+            self._save_latest(stop)
+            with self._lifecycle:
+                if stop.is_set() or not self.enabled:
+                    return False
+                now = time.time()
+                with self._lock:
+                    self._events.append(now)
+                    self._total_changes += 1
+                    self._last_change_ts = now
+                if self.on_change:
+                    try:
+                        self.on_change(now, diff)
+                    except Exception:
+                        pass
+        return True
 
     # ------------------------------------------------------------ съёмка
     @staticmethod
@@ -243,9 +241,16 @@ class ScreenWatcher:
             img.save(save_path)
         return save_path
 
-    def _save_latest(self) -> None:
+    def _save_latest(self, stop: threading.Event) -> None:
         try:
-            self._capture_full(self.screen_dir / "latest.jpg")
+            if stop.is_set() or not self.enabled:
+                return
+            self.screen_dir.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix=".capture-", dir=self.screen_dir) as tmp:
+                captured = self._capture_full(Path(tmp) / "latest.jpg")
+                with self._lifecycle:
+                    if captured is not None and not stop.is_set() and self.enabled:
+                        captured.replace(self.screen_dir / captured.name)
         except Exception:
             pass
 
