@@ -55,3 +55,25 @@ def test_pairing_link_preserves_lan_port(host, expected):
 
     uri = build_mobile_connect_uri(lan_host=host, port=9876, token='test-token')
     assert parse_qs(urlsplit(uri).query)['lan'] == [expected]
+
+
+def test_pending_remote_port_does_not_redirect_pairing_from_live_listener(monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+    from noah import config
+    from noah.remote import build_mobile_connect_uri, effective_remote_port
+
+    cfg = {'remote': {'port': 12345}}
+    monkeypatch.setattr(config, 'load', lambda: cfg)
+    monkeypatch.setattr(_RemoteState, 'start', lambda self: None)
+    monkeypatch.setattr(_RemoteState, 'stop', lambda self: None)
+    server = RemoteServer(port=0, token='test-token', relay_cfg={'enabled': False})
+    try:
+        server.start()
+        cfg['remote']['port'] = 12345 if server.port != 12345 else 12346
+        uri = build_mobile_connect_uri(lan_host='127.0.0.1', token='test-token')
+        assert parse_qs(urlsplit(uri).query)['lan'] == [f'127.0.0.1:{server.port}']
+        assert effective_remote_port(cfg) == server.port
+        assert request(server, '/api/status', 'X-Noah-Token', 'test-token') == 200
+    finally:
+        server.stop()
+    assert effective_remote_port(cfg) == cfg['remote']['port']

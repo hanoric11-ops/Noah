@@ -301,6 +301,15 @@ def lan_ip_candidates() -> list[str]:
     return found or ["127.0.0.1"]
 
 
+def effective_remote_port(cfg: dict) -> int:
+    """Prefer the bound listener over pending settings in this process."""
+    with _STATE_LOCK:
+        server = _ACTIVE_SERVER
+        if server is not None and server._http is not None:
+            return server.port
+    return int((cfg.get("remote") or {}).get("port") or DEFAULT_PORT)
+
+
 def build_mobile_connect_uri(
     *,
     lan_host: str = "",
@@ -324,7 +333,7 @@ def build_mobile_connect_uri(
     rc = rem.get("relay") or {}
     tg = cfg.get("telegram") or {}
 
-    use_port = int(port or rem.get("port") or DEFAULT_PORT)
+    use_port = int(port or effective_remote_port(cfg))
     ip = str(lan_host or "").strip() or lan_ip_candidates()[0]
     from ipaddress import IPv6Address
 

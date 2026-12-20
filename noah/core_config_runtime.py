@@ -15,6 +15,18 @@ def apply_runtime_config(
     """Перечитать config.json и применить на лету (мозги, зрение, индекс, голос)."""
     cfg = load_config()
     core._config = cfg
+    server = getattr(core, "_remote_srv", None)
+    remote_cfg = cfg.get("remote") or {}
+    if server is not None and getattr(server, "_http", None) is not None:
+        from noah.remote import DEFAULT_PORT
+
+        try:
+            configured_port = int(remote_cfg.get("port") or DEFAULT_PORT)
+        except (ValueError, TypeError):
+            configured_port = None
+        if configured_port != server.port or not remote_cfg.get("enabled", True):
+            journal_log("ядро", "remote_restart_required",
+                        detail=f"Порт {server.port} остаётся активным до перезапуска Ноя.", level="w")
     try:
         core._configure_usage_runtime(cfg)
     except Exception as exc:

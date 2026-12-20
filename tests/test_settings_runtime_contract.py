@@ -61,3 +61,15 @@ def test_persisted_configuration_reaches_live_services(tmp_path, monkeypatch):
     screen.start.assert_called_once_with()
     index.reconfigure.assert_called_once_with(config.load()["files"])
     journal.assert_not_called()
+
+
+def test_runtime_remote_port_change_is_reported_as_pending(monkeypatch):
+    monkeypatch.setattr(llama_server, 'reconfigure_for_config', lambda: {'restart_scheduled': True})
+    monkeypatch.setattr(voice_engine, 'ENGINE', Mock())
+    core = SimpleNamespace(_remote_srv=SimpleNamespace(port=8800, _http=object()),
+                           _configure_usage_runtime=Mock(), _save_active_profile_bindings=Mock())
+    cfg = {'remote': {'port': 8801, 'enabled': True}}
+    journal = Mock()
+    apply_runtime_config(core, load_config=lambda: cfg, router_factory=Mock(), journal_log=journal)
+    journal.assert_any_call('ядро', 'remote_restart_required', detail='Порт 8800 остаётся активным до перезапуска Ноя.', level='w')
+    assert core._remote_srv.port == 8800

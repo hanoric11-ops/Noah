@@ -16,7 +16,7 @@ def handle_automation(
         act = str(message.get("action", "status") or "status").strip().lower()
         from noah import DATA_DIR as _data_dir
         from noah.actions.n8n import format_n8n_status, n8n as _n8n_fn
-        from noah.remote import DEFAULT_PORT, list_office_files
+        from noah.remote import effective_remote_port, list_office_files
         from noah.workflow_builder import WorkflowEngine
 
         auto_extra: dict = {}
@@ -110,11 +110,11 @@ def handle_automation(
                 f"• {f['name']} ({f['kind']})" for f in files
             )
         else:
-            port = int(((core._config.get("remote") or {}).get("port")) or DEFAULT_PORT)
+            port = effective_remote_port(core._config)
             url = f"http://127.0.0.1:{port}/office"
             auto_extra["office_url"] = url
-            _rem_srv = getattr(core, "_remote_server", None)
-            _port_open = bool(_rem_srv is not None)
+            _rem_srv = getattr(core, "_remote_srv", None)
+            _port_open = bool(getattr(_rem_srv, "_http", None) is not None)
             if not _port_open:
                 import socket as _sock
                 try:
