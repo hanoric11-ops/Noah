@@ -16,6 +16,10 @@ on:
         default: false
   workflow_dispatch:
     inputs:
+      upload_artifacts:
+        description: 'Загрузить APK в Actions (не требуется для проверки сборки)'
+        type: boolean
+        default: false
       publish_release:
         description: 'Опубликовать APK в GitHub Release'
         required: false
@@ -350,7 +354,7 @@ jobs:
             });
 
       - name: Артефакт NoahMobile.apk
-        if: github.workflow == 'Build NoahMobile.apk (Android)' || inputs.upload_artifacts
+        if: inputs.upload_artifacts
         uses: ./.github/actions/upload-artifact
         with:
           name: NoahMobile-apk
@@ -465,7 +469,22 @@ jobs:
           }
           Copy-Item android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/debug/NoahMobile.apk
 
+      - name: Verify APK package and version (Windows)
+        run: |
+          $aapt = Join-Path $env:ANDROID_HOME 'build-tools\34.0.0\aapt.exe'
+          $apk = 'android/app/build/outputs/apk/debug/NoahMobile.apk'
+          $badging = & $aapt dump badging $apk
+          if ($LASTEXITCODE -ne 0) { throw 'aapt dump badging failed.' }
+          $package = $badging | Where-Object { $_ -clike 'package: name=*' } | Select-Object -First 1
+          $expected = (Get-Content -Raw VERSION.txt).Trim()
+          if ($package -cnotlike "package: name='ru.noah.mobile' *" -or
+              $package -cnotlike "* versionName='$expected'*") {
+            throw "Unexpected APK identity: $package; expected ru.noah.mobile $expected"
+          }
+          "Windows APK: Gradle/JUnit and package metadata verified. No emulator or device test." >> $env:GITHUB_STEP_SUMMARY
+
       - name: Upload NoahMobile.apk
+        if: inputs.upload_artifacts
         uses: ./.github/actions/upload-artifact
         with:
           name: NoahMobile-apk
