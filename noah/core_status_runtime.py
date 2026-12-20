@@ -98,6 +98,19 @@ def supervisor_report_text(core: Any, *, time_module: Any) -> str:
                 f"• Служба Надзирателя: {'активна' if rep.get('running') else 'в режиме ожидания'} "
                 f"(PID {rep.get('pid')}, проверок: {rep.get('samples', 0)})"
             )
+            checks = rep.get("checks") or {}
+            stale_after = max(5.0, float(rep.get("sample_interval_s") or 20) * 2)
+            for key, label in (("network", "Проверка сети"), ("copies", "Поиск копий")):
+                check = checks.get(key) or {}
+                state = {"ok": "успешно", "error": "ошибка", "disabled": "отключена"}.get(
+                    check.get("state"), "ещё не выполнена")
+                ts = float(check.get("last_ok_ts") or 0)
+                if ts:
+                    age = max(0.0, time.time() - ts)
+                    state += f"; последний успех {age:.0f} с назад"
+                    if age > stale_after:
+                        state += " (данные устарели)"
+                lines.append(f"• {label}: {state}")
             viols = rep.get("violations") or []
             copies = rep.get("copies") or []
             lines.append(f"• Нарушения сети: {len(viols)}")

@@ -21,6 +21,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import zipfile
@@ -128,20 +129,51 @@ def _actions_summary() -> dict:
     """Сводка по действиям (REGISTRY)."""
     try:
         from noah.actions import REGISTRY
-        return {"total": len(REGISTRY),
-                "names": sorted(REGISTRY)}
-    except Exception as e:
-        return {"total": 0, "error": str(e)}
+        required = {"os_control", "reminders", "list_skills"}
+        errors = [f"не зарегистрировано действие {name}" for name in sorted(required - REGISTRY.keys())]
+        for name, action in sorted(REGISTRY.items()):
+            if action.name != name or not callable(action.func) or not isinstance(action.parameters, dict):
+                errors.append(f"некорректная регистрация действия {name}")
+        return {"total": len(REGISTRY), "names": sorted(REGISTRY), "errors": errors}
+    except Exception as exc:
+        return {"total": 0, "error": str(exc)}
 
 
 def _skills_summary() -> dict:
-    """Сводка по навыкам SKILL.md."""
+    """Validate the shipped catalog with the runtime frontmatter parser."""
     skills_dir = ROOT / "docs" / "skills"
-    count = 0
-    if skills_dir.is_dir():
-        count = sum(1 for d in skills_dir.iterdir()
-                    if d.is_dir() and (d / "SKILL.md").is_file())
-    return {"count": count, "dir": "docs/skills"}
+    errors = []
+    files = sorted(skills_dir.glob("*/SKILL.md"))
+    try:
+        from noah.skills import _parse_frontmatter, _valid_name
+
+        manifest = (skills_dir / "MANIFEST.md").read_text(encoding="utf-8")
+        entries = re.findall(r"^- \*\*([a-z0-9-]+)\*\*", manifest, re.M)
+        actual = {file.parent.name for file in files}
+        if len(entries) != len(set(entries)):
+            errors.append("повторяющиеся имена в MANIFEST.md")
+        for name in sorted(set(entries) - actual):
+            errors.append(f"{name}: нет SKILL.md")
+        for name in sorted(actual - set(entries)):
+            errors.append(f"{name}: нет записи в MANIFEST.md")
+        if not files:
+            errors.append("каталог навыков пуст")
+        for file in files:
+            folder = file.parent.name
+            try:
+                fields, body = _parse_frontmatter(file.read_text(encoding="utf-8"))
+                name = fields.get("name", "")
+                if name != folder or not _valid_name(name):
+                    errors.append(f"{folder}: некорректное имя навыка")
+                if not 0 < len(fields.get("description", "").strip()) <= 1024:
+                    errors.append(f"{folder}: некорректное описание навыка")
+                if not body.strip():
+                    errors.append(f"{folder}: пустое тело навыка")
+            except (OSError, UnicodeError):
+                errors.append(f"{folder}: не удалось прочитать SKILL.md")
+    except Exception as exc:
+        errors.append(f"проверка каталога недоступна: {exc}")
+    return {"count": len(files), "dir": "docs/skills", "errors": errors}
 
 
 def _icons_summary() -> dict:
@@ -298,7 +330,7 @@ def pack_portable_release(out_dir: Path | None = None) -> tuple[Path, Path, int]
     return zip_path, sums_path, files_count
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Подготовка релиза Ной")
     ap.add_argument("--check", action="store_true",
                     help="только проверка, без записи")
@@ -306,7 +338,7 @@ def main() -> int:
                     help="собрать чистый portable-ZIP и SHA256SUMS.txt")
     ap.add_argument("--clean", action="store_true",
                     help="очистить предыдущий релизный вывод")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     if args.clean:
         out = ROOT / "data" / "release"
@@ -318,6 +350,11 @@ def main() -> int:
 
     report = build_report(check_only=args.check)
     problems = list(report["tree_check"]) + list(report.get("pyflakes_undefined") or [])
+    for section in ("actions", "skills"):
+        summary = report[section]
+        if "error" in summary:
+            problems.append(f"{section}: {summary['error']}")
+        problems.extend(f"{section}: {error}" for error in summary.get("errors", []))
 
     print(f"=== Подготовка релиза Ной (v{report['version']}) ===")
     print(f"Действий: {report['actions'].get('total', '?')}")
@@ -325,7 +362,7 @@ def main() -> int:
     print(f"Иконок UI: {report['icons'].get('count', '?')}")
     if report["runtime"]:
         print(f"Runtime: {report['runtime']}")
-    print(f"Проверка личных следов: "
+    print(f"Проверка готовности релиза: "
           f"{'✅ чисто' if not problems else '❌ ' + str(len(problems))}")
     for p in problems:
         print(f"  - {p}")

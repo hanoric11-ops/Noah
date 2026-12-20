@@ -577,10 +577,11 @@ def _run_heavy_target(kind: str, prompt: str, params: dict[str, Any], confirmed:
             return f"Неизвестное действие: {aname}"
         try:
             from noah.config import load as load_config
-            loaded_cfg = load_config()
-            policy_cfg = loaded_cfg if isinstance(loaded_cfg, dict) else {}
+            policy_cfg = load_config(strict_policy=True)
+            if not isinstance(policy_cfg, dict):
+                raise ValueError("Invalid action permissions")
         except Exception:
-            policy_cfg = {}
+            return "Политика разрешений недоступна; действие не запущено."
         risk = effective_risk(aname, aargs, policy_cfg)
         if risk == "deny":
             return f"Действие «{aname}» запрещено настройками разрешений пользователя."

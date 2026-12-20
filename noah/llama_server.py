@@ -1126,7 +1126,10 @@ def reconfigure_for_config() -> dict:
             try:
                 stop_port(port)
                 proc = _start_compat(model_file, port, plan["ctx"], want_ngl, plan)
-                if proc is not None and should_warmup_on_start(model_file, plan, local):
+                if proc is None:
+                    log.error("llama-server перезапуск не удался: процесс не запущен (порт %s)", port)
+                    return
+                if should_warmup_on_start(model_file, plan, local):
                     try:
                         from noah.brains.llamacpp import LlamaCppProvider
                         LlamaCppProvider(
@@ -1139,7 +1142,7 @@ def reconfigure_for_config() -> dict:
                 log.error("llama-server перезапуск не удался: %s", e)
 
     threading.Thread(target=_restart, daemon=True, name="noah-llama-reconf").start()
-    return {"restarted": True, "port": port, "n_gpu_layers": want_params[4]}
+    return {"restarted": False, "restart_scheduled": True, "port": port, "n_gpu_layers": want_params[4]}
 
 # Регистрация операций для noah.brains.llamacpp (разрыв цикла llamacpp <-> llama_server).
 from noah import llama_ops as _llama_ops  # noqa: E402

@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 import uuid
@@ -147,39 +148,52 @@ class WorkflowEngine:
         self._data = self._load()
 
     def _load(self) -> dict[str, Any]:
+        empty = {"workflows": [], "executions": [], "file_mtimes": {}, "kanban": []}
+        self._load_error = False
         try:
-            if self._path.is_file():
-                raw = json.loads(self._path.read_text(encoding="utf-8"))
-                if isinstance(raw, dict):
-                    wfs = [WorkflowDef.from_dict(w) for w in (raw.get("workflows") or []) if isinstance(w, dict)]
-                    execs = list(raw.get("executions") or [])[-40:]
-                    file_mtimes = dict(raw.get("file_mtimes") or {})
-                    kanban = [
-                        c for c in (raw.get("kanban") or [])
-                        if isinstance(c, dict) and c.get("title")
-                    ][:120]
-                    return {"workflows": wfs, "executions": execs, "file_mtimes": file_mtimes, "kanban": kanban}
-        except Exception:
-            pass
-        return {"workflows": [], "executions": [], "file_mtimes": {}, "kanban": []}
+            raw = json.loads(self._path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return empty
+        except (OSError, ValueError):
+            raw = None
+        try:
+            if not isinstance(raw, dict):
+                raise ValueError("invalid workflow document")
+            definitions = raw.get("workflows", [])
+            if not isinstance(definitions, list) or not all(isinstance(w, dict) for w in definitions):
+                raise ValueError("invalid workflow definitions")
+            wfs = [WorkflowDef.from_dict(w) for w in definitions]
+        except (ValueError, TypeError, AttributeError, OverflowError):
+            self._load_error = True
+            logging.getLogger(__name__).warning("Не удалось прочитать workflows.json; запись заблокирована")
+            return empty
+
+        for key, expected in (("executions", list), ("file_mtimes", dict), ("kanban", list)):
+            section = raw.get(key, empty[key])
+            if not isinstance(section, expected):
+                logging.getLogger(__name__).warning("Повреждён раздел workflows.json: %s", key)
+            else:
+                empty[key] = section
+        return {"workflows": wfs,
+                "executions": [e for e in empty["executions"] if isinstance(e, dict)][-40:],
+                "file_mtimes": empty["file_mtimes"],
+                "kanban": [c for c in empty["kanban"] if isinstance(c, dict) and c.get("title")][:120]}
+
+    def _require_writable(self) -> None:
+        if self._load_error:
+            raise ValueError("Не удалось прочитать workflows.json. Исходный файл сохранён; сначала восстановите его.")
 
     def _save(self) -> None:
+        self._require_writable()
+        from noah.atomic_io import atomic_write_json
+
         payload = {
             "workflows": [asdict(w) for w in self._data["workflows"]],
             "executions": list(self._data["executions"])[-40:],
             "file_mtimes": dict(self._data["file_mtimes"]),
             "kanban": list(self._data.get("kanban") or [])[:120],
         }
-        try:
-            from noah.atomic_io import atomic_write_json
-            self._dir.mkdir(parents=True, exist_ok=True)
-            atomic_write_json(self._path, payload, indent=2)
-        except Exception:
-            try:
-                self._dir.mkdir(parents=True, exist_ok=True)
-                self._path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-            except Exception:
-                pass
+        atomic_write_json(self._path, payload, indent=2)
 
     def list_workflows(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -194,6 +208,7 @@ class WorkflowEngine:
         return None
 
     def save_workflow(self, wf_dict: dict[str, Any]) -> dict[str, Any]:
+        self._require_writable()
         wf = WorkflowDef.from_dict(wf_dict)
         with self._lock:
             idx = next((i for i, cur in enumerate(self._data["workflows"]) if cur.id == wf.id), None)
@@ -293,10 +308,11 @@ class WorkflowEngine:
             return False, f"Действие «{step.action_name}» не найдено в REGISTRY."
         try:
             from noah.config import load as load_config
-            loaded_cfg = load_config()
-            policy_cfg = loaded_cfg if isinstance(loaded_cfg, dict) else {}
+            policy_cfg = load_config(strict_policy=True)
+            if not isinstance(policy_cfg, dict):
+                raise ValueError("Invalid action permissions")
         except Exception:
-            policy_cfg = {}
+            return False, "Политика разрешений недоступна; действие не запущено."
         risk = effective_risk(step.action_name, rargs, policy_cfg)
         if risk == "deny":
             return False, f"Действие «{step.action_name}» запрещено настройками разрешений пользователя."
@@ -403,11 +419,14 @@ class WorkflowEngine:
             except (TypeError, ValueError):
                 return default
 
+        if self._load_error:
+            return []
         ts = _sfloat(now_ts, time.time())
         to_run: list[tuple[str, str]] = []
 
         with self._lock:
-            file_mtimes: dict[str, float] = dict(self._data.get("file_mtimes") or {})
+            previous_mtimes: dict[str, float] = self._data.get("file_mtimes") or {}
+            file_mtimes = dict(previous_mtimes)
             for w in self._data["workflows"]:
                 if not w.enabled:
                     continue
@@ -446,7 +465,7 @@ class WorkflowEngine:
                         if p.exists():
                             try:
                                 mtime = p.stat().st_mtime
-                                prev_mt = file_mtimes.get(watch_path)
+                                prev_mt = previous_mtimes.get(watch_path)
                                 file_mtimes[watch_path] = mtime
                                 if prev_mt is not None and mtime > float(prev_mt):
                                     to_run.append((w.id, f"изменён файл: {p.name}"))
@@ -502,7 +521,7 @@ class WorkflowEngine:
             })
             connections[prev_name] = {"main": [[{"node": nname, "type": "main", "index": 0}]]}
             prev_name = nname
-        return {"name": wf["name"], "nodes": nodes, "connections": connections, "active": bool(wf["enabled"])}
+        return {"name": wf["name"], "nodes": nodes, "connections": connections, "active": False}
 
     # ── Kanban-доска идей и сценариев (Идея / План / В работе / Готово) ──
     def _kanban_snapshot_unlocked(self) -> dict[str, Any]:

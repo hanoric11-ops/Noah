@@ -77,7 +77,7 @@ def test_prepare_release_runs_check():
         [sys.executable, "scripts/prepare_release.py", "--check"],
         capture_output=True, text=True, cwd=str(ROOT), timeout=60)
     assert out.returncode == 0, out.stderr
-    assert "Проверка личных следов" in out.stdout
+    assert "Проверка готовности релиза" in out.stdout
 
 
 def test_installer_assets_disclaimer_and_prefs_integration(tmp_path, monkeypatch):
@@ -124,6 +124,8 @@ def test_installer_assets_disclaimer_and_prefs_integration(tmp_path, monkeypatch
         ):
             assert token in iss_body, f"В ISS не найден {token}"
         assert "UxOptionsPage.Checked" not in iss_body
+        uninstall = iss_body.split("[UninstallDelete]", 1)[1].split("[Run]", 1)[0]
+        assert r'Type: files; Name: "{commonappdata}\Noah\installer_prefs.json"' in uninstall
         # {app} нельзя разворачивать в InitializeWizard() до выбора каталога (Runtime error)
         init_wiz = iss_body.split("procedure InitializeWizard();", 1)[1].split("procedure CurPageChanged(", 1)[0]
         assert "{app}" not in init_wiz, "ExpandConstant('{app}') внутри InitializeWizard вызовет Runtime error"
@@ -167,6 +169,25 @@ def test_installer_assets_disclaimer_and_prefs_integration(tmp_path, monkeypatch
     assert loaded["legal"]["disclaimer_accepted"] is True
     assert loaded["brains"]["setup_profile"] == "lite"
     assert loaded["brains"]["models_dir"] == str(custom_models)
+    assert loaded["ui"]["show_avatar"] is False
+
+    # The bundled template must not swallow the installer choices.
+    (app_dir / "config.default.json").write_text(json.dumps({
+        "brains": {"models_dir": "bundled-path", "setup_profile": "recommended"},
+        "ui": {"show_avatar": True},
+    }), encoding="utf-8")
+    loaded = cfgmod.load()
+    assert loaded["brains"]["models_dir"] == str(custom_models)
+    assert loaded["brains"]["setup_profile"] == "lite"
+    assert loaded["ui"]["show_avatar"] is False
+
+    # An upgrade fills absent preferences, never overwrites saved user values.
+    (data_dir / "config.json").write_text(json.dumps({
+        "brains": {"models_dir": "user-path"}, "remote": {"enabled": False},
+    }), encoding="utf-8")
+    loaded = cfgmod.load()
+    assert loaded["brains"]["models_dir"] == "user-path"
+    assert loaded["remote"]["enabled"] is False
     assert loaded["ui"]["show_avatar"] is False
 
     # Профиль manual отключает автозагрузку

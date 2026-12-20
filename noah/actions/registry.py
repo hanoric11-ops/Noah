@@ -135,11 +135,11 @@ def execute(
     if action.enforce_authorization:
         try:
             from noah.config import load
-            loaded = load()
-            policy_cfg = loaded if isinstance(loaded, dict) else {}
+            policy_cfg = load(strict_policy=True)
+            if not isinstance(policy_cfg, dict):
+                raise ValueError("Invalid action permissions")
         except Exception:
-            # Не удалось прочесть политику — никаких автоматических прав.
-            policy_cfg = {}
+            return "Политика разрешений недоступна; действие не запущено."
         try:
             risk = effective_risk(name, action_args, policy_cfg)
         except Exception:
@@ -148,6 +148,18 @@ def execute(
             return f"Действие «{name}» запрещено настройками разрешений пользователя."
         if risk == "confirm" and confirmed is not True:
             return f"Действие «{name}» не выполнено: требуется отдельное подтверждение пользователя."
+
+        if (policy_cfg.get("supervisor") or {}).get("isolated_worker") is True:
+            try:
+                from noah.paths import app_data_dir
+                from noah.supervisor_worker import SupervisorIpcClient
+
+                client = SupervisorIpcClient.from_data_dir(app_data_dir(), timeout=0.5)
+                responding = client is not None and client.ping().get("ok") is True
+            except Exception:
+                responding = False
+            if not responding:
+                return "Изолированный Надзиратель не отвечает; защищённое действие не запущено."
 
     call_args = dict(action_args)
     if action.enforce_authorization:

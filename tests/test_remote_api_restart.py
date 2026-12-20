@@ -1,0 +1,40 @@
+import http.client
+
+from noah import api_keys
+from noah.remote import RemoteServer, _RemoteState
+
+
+def request(server, path, header, token):
+    conn = http.client.HTTPConnection('127.0.0.1', server.port, timeout=3)
+    try:
+        conn.request('GET', path, headers={header: token})
+        response = conn.getresponse()
+        response.read()
+        return response.status
+    finally:
+        conn.close()
+
+
+def test_listener_state_isolated_and_revocation_survives_restart(tmp_path, monkeypatch):
+    monkeypatch.setattr(api_keys, '_store_path', lambda: tmp_path / 'keys.json')
+    monkeypatch.setattr(_RemoteState, 'start', lambda self: None)
+    monkeypatch.setattr(_RemoteState, 'stop', lambda self: None)
+    first = RemoteServer(port=0, token='admin-first', relay_cfg={'enabled': False})
+    second = RemoteServer(port=0, token='admin-second', relay_cfg={'enabled': False})
+    issued = api_keys.create_key('test', scopes=['models:read'])
+    token = 'Bearer ' + issued['key']
+    try:
+        first.start()
+        second.start()
+        assert request(first, '/api/keys', 'X-Noah-Token', 'admin-first') == 200
+        assert request(first, '/api/keys', 'X-Noah-Token', 'admin-second') == 401
+        assert request(first, '/v1/models', 'Authorization', token) == 200
+        assert api_keys.revoke_key(issued['id'])
+        assert request(first, '/v1/models', 'Authorization', token) == 401
+        first.stop()
+        first.start()
+        assert request(first, '/v1/models', 'Authorization', token) == 401
+        assert request(second, '/api/keys', 'X-Noah-Token', 'admin-second') == 200
+    finally:
+        first.stop()
+        second.stop()

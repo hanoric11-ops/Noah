@@ -25,8 +25,11 @@ SKILL.md — портативный формат навыков (Agent Skills op
 from __future__ import annotations
 
 import json
+import logging
+import os
 import re
 import shutil
+import tempfile
 from pathlib import Path
 
 from noah.config import load as _load_cfg
@@ -1099,30 +1102,32 @@ class SkillRegistry:
 
     # ------------------------------------------------------------- состояние и hot-reload
     def _read_state(self) -> dict:
-        try:
-            if self._state_file.is_file():
-                data = json.loads(self._state_file.read_text(encoding="utf-8"))
-                if isinstance(data, dict):
-                    dis = [str(x).strip().lower() for x in (data.get("disabled") or []) if str(x).strip()]
-                    ena = [str(x).strip().lower() for x in (data.get("enabled") or []) if str(x).strip()]
-                    return {"disabled": sorted(set(dis)), "enabled": sorted(set(ena))}
-        except Exception:
-            pass
+        backup = self._state_file.with_suffix(self._state_file.suffix + ".bak")
+        for path in (self._state_file, backup):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(data, dict) or any(
+                    not isinstance(data.get(key, []), list) for key in ("disabled", "enabled")
+                ):
+                    raise ValueError("invalid skill state")
+                return {key: sorted({str(x).strip().lower() for x in data.get(key, []) if str(x).strip()})
+                        for key in ("disabled", "enabled")}
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError):
+                logging.getLogger(__name__).warning("Не удалось прочитать состояние навыков: %s", path)
         return {"disabled": [], "enabled": []}
 
     def _write_state(self, state: dict) -> None:
-        self._state_file.parent.mkdir(parents=True, exist_ok=True)
-        self._state_file.write_text(
-            json.dumps(
-                {
-                    "disabled": sorted(set(state.get("disabled") or [])),
-                    "enabled": sorted(set(state.get("enabled") or [])),
-                },
-                ensure_ascii=False,
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
+        from noah.atomic_io import atomic_write_json
+
+        payload = {key: sorted(set(state.get(key) or [])) for key in ("disabled", "enabled")}
+        atomic_write_json(self._state_file, payload)
+        backup = self._state_file.with_suffix(self._state_file.suffix + ".bak")
+        try:
+            atomic_write_json(backup, payload)
+        except OSError:
+            logging.getLogger(__name__).warning("Не удалось обновить копию состояния навыков: %s", backup)
 
     def _dir_signature(self) -> tuple:
         """Быстрая сигнатура mtime папок/манифестов для hot-reload без перезапуска."""
@@ -1254,7 +1259,7 @@ class SkillRegistry:
                     # Сам корень плагина может содержать SKILL.md
                     if (sub / "SKILL.md").is_file():
                         s_name = self._register_skill_dir(
-                            sub, found, set() if p_enabled else {pname},
+                            sub, found, disabled if p_enabled else (disabled | {pname}),
                             plugin_name=pname,
                             extra_keywords=p_kws,
                         )
@@ -1334,7 +1339,7 @@ class SkillRegistry:
             dis.add(key)
         self._write_state({"disabled": sorted(dis), "enabled": sorted(ena)})
         self.reload()
-        return True, f"Навык/плагин «{key}» {'включён' if enabled else 'отключён'} без перезапуска."
+        return True, f"Навык/плагин «{key}» {'включён' if enabled else 'отключён'} без перезапуска. Настройка действует по имени, независимо от источника."
 
     def install_plugin(self, src_path: str | Path) -> tuple[bool, str]:
         """Горячая установка плагина или папки навыка из локальной директории."""
@@ -1392,11 +1397,35 @@ class SkillRegistry:
         base_r = self._user_dir.resolve()
         if not str(dst).startswith(str(base_r) + "/") and not str(dst).startswith(str(base_r) + "\\"):
             return False, "Небезопасный путь назначения плагина."
-        if dst.exists():
-            shutil.rmtree(dst)
-        shutil.copytree(src, dst)
-        self.reload()
-        return True, f"Плагин «{slug}» горячо установлен ({len(md_files)} SKILL.md) и активен без перезапуска."
+        if base_r.is_relative_to(src.resolve()):
+            return False, "Источник плагина не должен содержать каталог установки."
+        work = Path(tempfile.mkdtemp(prefix=".skill-install-", dir=base_r))
+        staged, previous = work / "new", work / "previous"
+        keep_work = False
+        try:
+            shutil.copytree(src, staged)
+            if dst.exists():
+                os.replace(dst, previous)
+            try:
+                os.replace(staged, dst)
+            except OSError:
+                if previous.exists():
+                    try:
+                        os.replace(previous, dst)
+                    except OSError:
+                        keep_work = True
+                        return False, f"Не удалось вернуть предыдущую версию. Её файлы сохранены в {previous}."
+                raise
+        except (OSError, shutil.Error) as exc:
+            return False, f"Не удалось установить плагин «{slug}»: {exc}"
+        finally:
+            if not keep_work:
+                shutil.rmtree(work, ignore_errors=True)
+        try:
+            self.reload()
+        except Exception:
+            return True, f"Файлы плагина «{slug}» сохранены, но обновить реестр не удалось."
+        return True, f"Плагин «{slug}» горячо установлен ({len(md_files)} SKILL.md). Реестр обновлён."
 
     def uninstall_plugin(self, name: str) -> tuple[bool, str]:
         """Удалить пользовательский плагин/навык из data/skills (встроенные защищены)."""

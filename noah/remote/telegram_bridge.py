@@ -375,10 +375,11 @@ def handle_owner_command(
             return {"handled": True, "reply": f"Неизвестное действие: {act_name}"}
         try:
             from noah.config import load as load_config
-            loaded_cfg = load_config()
-            policy_cfg = loaded_cfg if isinstance(loaded_cfg, dict) else {}
+            policy_cfg = load_config(strict_policy=True)
+            if not isinstance(policy_cfg, dict):
+                raise ValueError("Invalid action permissions")
         except Exception:
-            policy_cfg = {}
+            return {"handled": True, "reply": "Политика разрешений недоступна; действие не запущено."}
         risk = effective_risk(act_name, args_dict, policy_cfg)
         if risk == "deny":
             return {"handled": True, "reply": f"Действие «{act_name}» запрещено настройками разрешений пользователя."}

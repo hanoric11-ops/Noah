@@ -36,7 +36,7 @@ def apply_runtime_config(
         if _rm_rc != "cloud_first" or _loc_rc.get("preload_on_start") is True:
             from noah import llama_server as _ls
             reconf = _ls.reconfigure_for_config()
-            if not reconf.get("restarted"):
+            if not reconf.get("restart_scheduled"):
                 _ls.ensure_for_config()
     except Exception:
         pass
@@ -48,15 +48,14 @@ def apply_runtime_config(
             core._screenwatcher.cfg = ss
             want_ss = bool(ss.get("enabled", True))
             core._screenwatcher.enabled = want_ss
-            alive = bool(core._screenwatcher._thread and core._screenwatcher._thread.is_alive())
-            if want_ss and not alive:
+            if want_ss:
                 try:
                     from noah.actions.vision import set_watcher
                     set_watcher(core._screenwatcher)
                 except Exception:
                     pass
                 core._screenwatcher.start()
-            elif not want_ss and alive:
+            else:
                 core._screenwatcher.stop()
                 try:
                     from noah.actions.vision import set_watcher

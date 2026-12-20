@@ -1731,6 +1731,7 @@ class Supervisor:
         self._allowed: set[str] = set()
         self._last_resolve = 0.0
         self._last_sample = 0.0
+        self._check_status: dict[str, dict] = {}
         self._samples = 0
         self._violations: list[dict] = []
         self._copies: list[str] = []
@@ -1823,12 +1824,15 @@ class Supervisor:
         summary: dict = {"checked": time.time(), "violations": 0, "copies": 0}
         allowed = self._refresh_allowed()
         own_pid = os.getpid()
+        checks = {"network": "disabled", "copies": "ok"}
         if not self._rules.get("skip_net"):
+            checks["network"] = "ok"
             try:
                 import psutil
                 conns = psutil.net_connections(kind="inet")
             except Exception:
                 conns = []
+                checks["network"] = "error"
             for c in conns:
                 try:
                     if getattr(c, "pid", None) != own_pid or not getattr(c, "raddr", None):
@@ -1844,6 +1848,7 @@ class Supervisor:
                                                 + self._violations)[:30]
                         summary["violations"] += 1
                 except Exception:
+                    checks["network"] = "error"
                     continue
         # копии себя
         try:
@@ -1856,8 +1861,15 @@ class Supervisor:
                 self._copies = copies
             summary["copies"] = len(copies)
         except Exception:
-            pass
-        self._last_sample = summary["checked"]
+            checks["copies"] = "error"
+        completed = time.time()
+        with self._lock:
+            self._check_status = {
+                name: {"state": state, "last_ok_ts": completed if state == "ok" else
+                       self._check_status.get(name, {}).get("last_ok_ts", 0.0)}
+                for name, state in checks.items()
+            }
+        self._last_sample = completed
         self._samples += 1
         return summary
 
@@ -1878,6 +1890,9 @@ class Supervisor:
             "whitelist": wl,
             "recent_blocks": get_recent_whitelist_blocks(10),
             "samples": self._samples,
+            "last_sample_ts": self._last_sample,
+            "checks": dict(self._check_status),
+            "sample_interval_s": self.interval,
             "violations": list(self._violations),
             "copies": list(self._copies),
             "events": ev,

@@ -143,3 +143,27 @@ def test_start_crash_includes_stderr_tail(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="invalid argument: --bad"):
         ls.start(model, port=port, ctx=512)
 
+
+
+def test_reconfigure_reports_scheduled_not_restarted(tmp_path, monkeypatch, caplog):
+    from types import SimpleNamespace
+    from noah import config, modelstore
+
+    model = tmp_path / 'test.gguf'
+    model.touch()
+    monkeypatch.setattr(config, 'load', lambda: {'brains': {'local': {
+        'enabled': True, 'provider': 'llamacpp', 'port': 8765}}})
+    monkeypatch.setattr(modelstore, 'model_path_for_selected', lambda: model)
+    monkeypatch.setattr(ls, '_proc', SimpleNamespace(poll=lambda: None))
+    monkeypatch.setattr(ls, '_running_params', ('old.gguf', 8765, ls.DEFAULT_HOST, 4096, 0))
+    monkeypatch.setattr(ls, 'adaptive_launch_plan', lambda *args, **kwargs: {'ctx': 4096, 'n_gpu_layers': 0})
+    monkeypatch.setattr(ls, 'stop_port', lambda port: None)
+    monkeypatch.setattr(ls, '_start_compat', lambda *args: None)
+    jobs = []
+    monkeypatch.setattr(ls.threading, 'Thread', lambda **kw: SimpleNamespace(start=lambda: jobs.append(kw['target'])))
+
+    result = ls.reconfigure_for_config()
+    assert result == {'restarted': False, 'restart_scheduled': True, 'port': 8765, 'n_gpu_layers': 0}
+    assert len(jobs) == 1 and not caplog.records
+    jobs[0]()
+    assert 'перезапуск не удался' in caplog.text

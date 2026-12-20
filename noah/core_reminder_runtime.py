@@ -107,18 +107,13 @@ def poll_due_reminders(
         reminder_text = str(reminder.get("text", "") or "").strip()
         reminder_profile = str(reminder.get("profile", "") or "")
         try:
-            self._reminders.mark_done(int(reminder_id))
+            if not self._reminders.complete_due(int(reminder_id), reminder_profile):
+                continue
         except Exception:
-            pass
-        try:
-            self._reminders.notify("Напоминание", reminder_text, profile=reminder_profile)
-        except Exception:
-            pass
-        journal_log(
-            "напоминания",
-            "triggered",
-            detail=f"#{reminder_id}: {reminder_text[:80]}",
-        )
+            continue
+        journal_log("напоминания", "triggered", detail=f"#{reminder_id}")
+        if self._reminders.profile != reminder_profile:
+            continue
         bus.send({
             "type": "notify.show",
             "title": "Напоминание",

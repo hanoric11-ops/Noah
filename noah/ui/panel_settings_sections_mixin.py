@@ -1102,12 +1102,19 @@ class _PanelSettingsSectionsMixin:
         for key in entries:
             models = ", ".join(key.get("models") or []) or "все доступные модели"
             expiry = f"до {key['expires_at']}" if key.get("expires_at") else "без срока"
-            labels.append(f"{key.get('name')} — {key.get('prefix')}… — {models} — {expiry}")
+            labels.append(f"{len(labels) + 1}. {key.get('name')} — {key.get('prefix')}… — {models} — {expiry}")
         label, ok = QInputDialog.getItem(self, "Отозвать API-ключ", "Ключ:", labels, 0, False)
         if not ok:
             return
         idx = labels.index(label)
         if QMessageBox.question(self, "Подтверждение", f"Отозвать ключ «{entries[idx].get('name')}»?") != QMessageBox.Yes:
             return
-        api_keys.revoke_key(str(entries[idx].get("id") or ""))
-        QMessageBox.information(self, "API-ключ Noah", "Ключ отозван.")
+        try:
+            revoked = api_keys.revoke_key(str(entries[idx].get("id") or ""))
+        except OSError:
+            QMessageBox.warning(self, "API-ключ Noah", "Не удалось сохранить отзыв ключа. Проверьте доступ к каталогу данных Ноя.")
+            return
+        if not revoked:
+            QMessageBox.warning(self, "API-ключ Noah", "Не удалось подтвердить отзыв: ключ не найден.")
+            return
+        QMessageBox.information(self, "API-ключ Noah", "Ключ отозван для новых запросов. Уже принятые запросы могут завершиться.")

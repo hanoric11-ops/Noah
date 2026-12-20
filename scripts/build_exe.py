@@ -512,6 +512,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [UninstallDelete]
 Type: files; Name: "{app}\installer_prefs.json"
+Type: files; Name: "{commonappdata}\Noah\installer_prefs.json"
 Type: filesandordirs; Name: "{app}\data\boot"
 Type: filesandordirs; Name: "{app}\logs"
 

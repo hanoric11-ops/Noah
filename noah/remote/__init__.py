@@ -414,6 +414,7 @@ def configure_relay(
     secret: str = "",
     node_id: str = "default",
     trusted_devices: list[str] | None = None,
+    require_trusted_device: bool = False,
     client_key: str = "",
     local_port: int | None = None,
     local_token: str = "",
@@ -452,6 +453,7 @@ def configure_relay(
         local_port=port,
         local_token=tok,
         trusted_devices=list(trusted_devices or []),
+        require_trusted_device=require_trusted_device,
         client_key=client_key,
     )
     client.start()
@@ -673,10 +675,12 @@ class _RemoteState:
         try:
             from noah.actions import effective_risk, execute
             from noah.config import load as load_config
-            cfg = load_config()
-            risk = effective_risk(str(name), safe_args, cfg if isinstance(cfg, dict) else {})
+            cfg = load_config(strict_policy=True)
+            if not isinstance(cfg, dict):
+                raise ValueError("Invalid action permissions")
+            risk = effective_risk(str(name), safe_args, cfg)
         except Exception:
-            risk = "confirm"
+            return "Политика разрешений недоступна; действие не запущено."
         if risk == "deny":
             return f"Действие «{name}» запрещено настройками разрешений пользователя."
         if risk == "confirm" and confirmed is not True:
@@ -2743,6 +2747,9 @@ class _Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/keys":
             # Management uses the existing full device token; generated keys
             # cannot create or revoke credentials.
+            if not self._token_ok(parsed):
+                self._json(401, {"ok": False, "error": "unauthorized"})
+                return
             from noah.api_keys import list_keys
             self._json(200, {"ok": True, "keys": list_keys()})
             return
@@ -2858,6 +2865,8 @@ class _Handler(BaseHTTPRequestHandler):
                     self._json(400, {"ok": False, "error": "action must be create or revoke"})
             except (TypeError, ValueError) as exc:
                 self._json(400, {"ok": False, "error": str(exc)})
+            except OSError:
+                self._json(503, {"ok": False, "error": "API key store unavailable"})
             return
         if parsed.path in ("/api/media", "/api/home", "/api/workflows/run", "/api/coach", "/api/companion_life"):
             from noah.remote.pwa import execute_remote_deck_action
@@ -2875,6 +2884,8 @@ class _Handler(BaseHTTPRequestHandler):
                 secret=str(body.get("secret") or rc.get("secret") or ""),
                 node_id=str(body.get("node_id") or rc.get("node_id") or "default"),
                 trusted_devices=td,
+                require_trusted_device=_strict_bool(body.get("require_trusted_device"),
+                                                   default=rc.get("require_trusted_device") is True),
                 client_key=str(body.get("client_key") or rc.get("client_key") or ""),
             )
             self._json(200, {"ok": True, "relay": st})
@@ -3424,7 +3435,6 @@ class RemoteServer:
         self._thread: threading.Thread | None = None
         self._relay_cfg = dict(relay_cfg) if isinstance(relay_cfg, dict) else None
         self.state = _RemoteState(bus_url, token)
-        _Handler.state = self.state
 
     def start(self) -> str:
         global _ACTIVE_SERVER
@@ -3432,7 +3442,8 @@ class RemoteServer:
             return f"Пульт уже запущен на порту {self.port}"
         self.state.start()
         try:
-            self._http = ThreadingHTTPServer(("0.0.0.0", self.port), _Handler)
+            handler = type("RemoteRequestHandler", (_Handler,), {"state": self.state})
+            self._http = ThreadingHTTPServer(("0.0.0.0", self.port), handler)
             self.port = int(self._http.server_address[1])
         except OSError as exc:
             self.state.stop()
@@ -3459,6 +3470,7 @@ class RemoteServer:
                 secret=str(rc.get("secret") or ""),
                 node_id=str(rc.get("node_id") or "default"),
                 trusted_devices=list(rc.get("trusted_devices") or []),
+                require_trusted_device=rc.get("require_trusted_device") is True,
                 client_key=str(rc.get("client_key") or ""),
                 local_port=self.port,
                 local_token=self.state._token,
@@ -3473,10 +3485,11 @@ class RemoteServer:
     def stop(self) -> None:
         global _ACTIVE_SERVER, _ACTIVE_RELAY
         with _STATE_LOCK:
+            rel = None
             if _ACTIVE_SERVER is self:
                 _ACTIVE_SERVER = None
-            rel = _ACTIVE_RELAY
-            _ACTIVE_RELAY = None
+                rel = _ACTIVE_RELAY
+                _ACTIVE_RELAY = None
         if rel is not None:
             try:
                 rel.stop()

@@ -103,7 +103,7 @@ class _PanelToolsPagesMixin:
             ("▶ Запустить цепочку", "wf_run"),
             ("↻ Список", "wf_list"),
             ("📜 История", "wf_history"),
-            ("📤 Экспорт в n8n", "wf_export_n8n"),
+            ("📤 Шаблон n8n (с заглушками)", "wf_export_n8n"),
             ("🗑 Удалить сценарий", "wf_delete"),
         ):
             wb = QPushButton(lbl)

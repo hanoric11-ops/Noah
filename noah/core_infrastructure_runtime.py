@@ -92,40 +92,55 @@ def initialize_infrastructure(
                 km.set_handle("supervisor_proc", self._supervisor_proc)
 
                 def _supervisor_stop():
-                    proc = getattr(self, "_supervisor_proc", None)
+                    proc = self._supervisor_proc
+                    if proc is None and self._supervisor_ipc is not None:
+                        return {"ok": False, "error": "unmanaged_supervisor"}
                     if proc is not None:
                         try:
                             if proc.poll() is None:
                                 proc.terminate()
+                                proc.wait(timeout=2.0)
+                            if proc.poll() is None:
+                                return {"ok": False, "error": "stop_unconfirmed"}
                         except Exception:
-                            pass
+                            return {"ok": False, "error": "stop_unconfirmed"}
                     self._supervisor_proc = None
-                    # keep ipc client reference stale-safe; will be replaced on start
                     self._supervisor_ipc = None
-                    try:
-                        km.set_handle("supervisor_proc", None)
-                        km.set_handle("supervisor", None)
-                    except Exception:
-                        pass
+                    km.set_handle("supervisor_proc", None)
+                    km.set_handle("supervisor", None)
                     return {"ok": True}
 
                 def _supervisor_start():
-                    # If already alive, don't spawn duplicate.
-                    proc = getattr(self, "_supervisor_proc", None)
-                    if proc is not None:
+                    from noah.supervisor_worker import SupervisorIpcClient
+
+                    proc = self._supervisor_proc
+                    try:
+                        alive = proc is not None and proc.poll() is None
+                    except Exception:
+                        return {"ok": False, "error": "process_status_unavailable"}
+                    if alive:
+                        # Retry locating metadata if the worker wasn't ready at startup.
                         try:
-                            if proc.poll() is None:
-                                return {"ok": True, "already_running": True}
+                            client = self._supervisor_ipc or SupervisorIpcClient.from_data_dir(data_dir)
+                            responding = client is not None and client.ping().get("ok") is True
                         except Exception:
-                            pass
+                            responding = False
+                        if responding:
+                            self._supervisor_ipc = client
+                            km.set_handle("supervisor", client)
+                        return {"ok": responding, "already_running": True,
+                                "ipc_responding": responding,
+                                **({} if responding else {"error": "ipc_unavailable"})}
                     client = self._connect_isolated_supervisor(data_dir)
                     self._supervisor_ipc = client
+                    km.set_handle("supervisor", client)
+                    km.set_handle("supervisor_proc", self._supervisor_proc)
                     try:
-                        km.set_handle("supervisor", self._supervisor_ipc)
-                        km.set_handle("supervisor_proc", self._supervisor_proc)
+                        responding = client is not None and client.ping().get("ok") is True
                     except Exception:
-                        pass
-                    return {"ok": client is not None}
+                        responding = False
+                    return {"ok": responding, "ipc_responding": responding,
+                            **({} if responding else {"error": "ipc_unavailable"})}
 
                 try:
                     adapter = km._ensure_adapter("supervisor")  # internal but within our runtime

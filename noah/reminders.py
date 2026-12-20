@@ -239,10 +239,7 @@ def parse_reminder_input(text: str) -> tuple[str, str | None]:
 class ReminderStore:
     """Таблица напоминаний (SQLite). Потокобезопасна.
 
-    Фаза 5 «Профили»: напоминания принадлежат профилю — у супруги свои,
-    у хозяина свои. НО: срабатывают напоминания ЛЮБОГО профиля (кто бы ни
-    был за компьютером), а уведомления падают в ОБЩИЙ архив — их видят все
-    профили (просьба хозяина: «уведомления общим доступом»).
+    Напоминания и архив уведомлений принадлежат активному профилю.
     """
 
     def __init__(self, db_path: str | Path, profile: str = "default"):
@@ -268,7 +265,7 @@ class ReminderStore:
             self._conn.execute(
                 "ALTER TABLE reminders ADD COLUMN profile TEXT NOT NULL DEFAULT 'default'")
             self._conn.commit()
-        # v0.8.0: общий архив сработавших уведомлений (виден всем профилям)
+        # Архив сработавших уведомлений.
         self._conn.execute("""
             CREATE TABLE IF NOT EXISTS notifications (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -300,66 +297,83 @@ class ReminderStore:
         return [{"id": r[0], "text": r[1], "due_ts": r[2]} for r in rows]
 
     def due(self) -> list[dict]:
-        """Напоминания ЛЮБОГО профиля, время которых наступило.
-
-        Уведомления — общий доступ: если жена поставила напоминание, оно
-        сработает и показается, даже если за ПК сейчас сидит хозяин.
-        """
+        """Просроченные напоминания активного профиля."""
         now = datetime.now().timestamp()
         with self._lock:
             rows = self._conn.execute(
                 "SELECT id, text, due_ts, profile FROM reminders "
-                "WHERE done = 0 AND due_ts <= ? ORDER BY due_ts ASC LIMIT 20",
-                (now,),
+                "WHERE done = 0 AND profile = ? AND due_ts <= ? ORDER BY due_ts ASC LIMIT 20",
+                (self.profile, now),
             ).fetchall()
         return [{"id": r[0], "text": r[1], "due_ts": r[2], "profile": r[3]}
                 for r in rows]
 
+    def complete_due(self, reminder_id: int, profile: str) -> bool:
+        """Archive and complete a due reminder in the same transaction."""
+        with self._lock, self._conn:
+            if profile != self.profile:
+                return False
+            now = datetime.now().timestamp()
+            args = (int(reminder_id), profile, now)
+            cur = self._conn.execute(
+                "UPDATE reminders SET done = 1 WHERE id = ? AND profile = ? AND due_ts <= ? AND done = 0",
+                args,
+            )
+            if not cur.rowcount:
+                return False
+            self._conn.execute(
+                "INSERT INTO notifications (ts, title, text, profile) "
+                "SELECT ?, ?, text, profile FROM reminders WHERE id = ? AND profile = ?",
+                (now, "Напоминание", int(reminder_id), profile),
+            )
+            return True
+
     def mark_done(self, reminder_id: int) -> None:
-        with self._lock:
-            self._conn.execute("UPDATE reminders SET done = 1 WHERE id = ?", (int(reminder_id),))
-            self._conn.commit()
+        with self._lock, self._conn:
+            self._conn.execute("UPDATE reminders SET done = 1 WHERE id = ? AND profile = ?",
+                               (int(reminder_id), self.profile))
 
     def delete(self, reminder_id: int) -> bool:
         with self._lock:
-            cur = self._conn.execute("DELETE FROM reminders WHERE id = ?", (int(reminder_id),))
+            cur = self._conn.execute("DELETE FROM reminders WHERE id = ? AND profile = ?", (int(reminder_id), self.profile))
             self._conn.commit()
             return (cur.rowcount or 0) > 0
 
     def get(self, reminder_id: int) -> dict | None:
         with self._lock:
             row = self._conn.execute(
-                "SELECT id, text, due_ts, done FROM reminders WHERE id = ?", (int(reminder_id),)
+                "SELECT id, text, due_ts, done FROM reminders WHERE id = ? AND profile = ?",
+                (int(reminder_id), self.profile)
             ).fetchone()
         if not row:
             return None
         return {"id": row[0], "text": row[1], "due_ts": row[2], "done": row[3]}
 
-    # ------------------------------------------------ архив уведомлений (общий)
+    # ------------------------------------------------ архив уведомлений
     def notify(self, title: str, text: str, profile: str = "") -> int:
-        """Сработавшее напоминание/событие — в общий архив (виден всем)."""
+        """Save a notification for the given or active profile."""
         with self._lock:
             cur = self._conn.execute(
                 "INSERT INTO notifications (ts, title, text, profile) VALUES (?, ?, ?, ?)",
-                (datetime.now().timestamp(), str(title), str(text), str(profile or "")),
+                (datetime.now().timestamp(), str(title), str(text), str(profile or self.profile)),
             )
             self._conn.commit()
             return int(cur.lastrowid or 0)
 
     def notifications(self, limit: int = 60) -> list[dict]:
-        """Архив уведомлений — ОБЩИЙ для всех профилей (без фильтра)."""
+        """Archive for the active profile; unassigned legacy rows stay hidden."""
         with self._lock:
             rows = self._conn.execute(
                 "SELECT id, ts, title, text, profile FROM notifications "
-                "ORDER BY id DESC LIMIT ?",
-                (int(limit),),
+                "WHERE profile = ? ORDER BY id DESC LIMIT ?",
+                (self.profile, int(limit)),
             ).fetchall()
         return [{"id": r[0], "ts": r[1], "title": r[2], "text": r[3], "profile": r[4]}
                 for r in rows]
 
     def clear_notifications(self) -> int:
         with self._lock:
-            cur = self._conn.execute("DELETE FROM notifications")
+            cur = self._conn.execute("DELETE FROM notifications WHERE profile = ?", (self.profile,))
             self._conn.commit()
         return cur.rowcount or 0
 
