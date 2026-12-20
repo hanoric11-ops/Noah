@@ -168,6 +168,7 @@ class RecommendationRow:
 class RecommendationReport:
     status: str
     rows: tuple[RecommendationRow, ...] = ()
+    endpoint: str | None = None
 
 
 def recommendation_report(engine: str, estimates: Iterable[Recommendation] | None,
@@ -216,7 +217,8 @@ def inspect_local_models(executable: str, engine: str, base_url: str,
             endpoint, inventory = discover_local_endpoint(engine, base_url, current_model)
         except (OSError, ValueError):
             pass
-    report = recommendation_report(engine, estimates, inventory)
+    report = replace(recommendation_report(engine, estimates, inventory),
+                     endpoint=endpoint if inventory is not None else None)
     # Check only the first unambiguous installed result. Avoid a burst of
     # provider requests and never send a prompt or change the server settings.
     for index, row in enumerate(report.rows):
@@ -229,6 +231,17 @@ def inspect_local_models(executable: str, engine: str, base_url: str,
         checked = replace(row, model_context_limit=limit, running_context=running)
         return replace(report, rows=report.rows[:index] + (checked,) + report.rows[index + 1:])
     return report
+
+
+def manual_probe_target(engine: str, report: RecommendationReport) -> tuple[str, str] | None:
+    from noah.brains.local_model_probe import loopback_completion_url
+
+    if engine != 'llamacpp' or not report.endpoint or not loopback_completion_url(report.endpoint):
+        return None
+    for row in report.rows:
+        if row.status == 'matched' and row.installed_model_id:
+            return report.endpoint, row.installed_model_id
+    return None
 
 
 def report_text(report: RecommendationReport) -> str:

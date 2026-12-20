@@ -240,3 +240,15 @@ def test_context_check_uses_detected_endpoint_and_only_first_exact_match(monkeyp
     assert 'Предел установленной модели: 4096' in text
     assert 'Текущий контекст сервера: 2048' in text
     assert 'выше подтверждённого предела' in text
+
+
+def test_manual_probe_target_requires_local_llamacpp_exact_match():
+    from dataclasses import replace
+
+    estimates = llmfit._parse(payload())
+    report = llmfit.recommendation_report('llamacpp', estimates, ['Example/Model'])
+    local = replace(report, endpoint='http://127.0.0.1:9875/v1')
+    assert llmfit.manual_probe_target('llamacpp', local) == (local.endpoint, 'Example/Model')
+    assert llmfit.manual_probe_target('ollama', local) is None
+    assert llmfit.manual_probe_target('llamacpp', replace(local, endpoint='http://10.0.0.1')) is None
+    assert llmfit.manual_probe_target('llamacpp', replace(local, rows=())) is None

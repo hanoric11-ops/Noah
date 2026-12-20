@@ -10,6 +10,21 @@ from .local_catalog import local_catalog_url
 _MAX_RESPONSE = 64 * 1024
 
 
+def loopback_completion_url(base_url: str) -> str | None:
+    try:
+        catalog = local_catalog_url('llamacpp', base_url)
+        parsed = urlsplit(catalog)
+        host = parsed.hostname
+        if host == 'localhost':
+            port = f':{parsed.port}' if parsed.port is not None else ''
+            catalog = parsed._replace(netloc=f'127.0.0.1{port}').geturl()
+        elif not ipaddress.ip_address(host or '').is_loopback:
+            return None
+        return catalog.removesuffix('/models') + '/chat/completions'
+    except ValueError:
+        return None
+
+
 def probe_llamacpp(base_url: str, model_id: str) -> bool:
     """Test one explicitly selected loopback model with a fixed prompt.
 
@@ -23,17 +38,9 @@ def probe_llamacpp(base_url: str, model_id: str) -> bool:
     if model_id != model_id.strip():
         return False
     try:
-        catalog = local_catalog_url('llamacpp', base_url)
-        parsed = urlsplit(catalog)
-        host = parsed.hostname
-        # Resolve the conventional localhost name ourselves; all other hosts
-        # must already be literal loopback addresses.
-        if host == 'localhost':
-            port = f':{parsed.port}' if parsed.port is not None else ''
-            catalog = parsed._replace(netloc=f'127.0.0.1{port}').geturl()
-        elif not ipaddress.ip_address(host or '').is_loopback:
+        url = loopback_completion_url(base_url)
+        if url is None:
             return False
-        url = catalog.removesuffix('/models') + '/chat/completions'
         with requests.Session() as session:
             session.trust_env = False
             with session.post(url, json={
