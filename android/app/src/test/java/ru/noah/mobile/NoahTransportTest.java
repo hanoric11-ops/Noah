@@ -117,6 +117,7 @@ public class NoahTransportTest {
                         int code = 200;
                         String reason = "OK";
                         String body = "{\"ok\":true}";
+                        String extraHeader = "";
                         if (!"good-tok".equals(gotTok.get())) {
                             code = 401;
                             reason = "Unauthorized";
@@ -125,6 +126,12 @@ public class NoahTransportTest {
                             code = 403;
                             reason = "Forbidden";
                             body = "{\"ok\":false,\"error\":\"untrusted device\"}";
+                        } else if ("redirect-pc".equals(gotNode.get())) {
+                            code = 302;
+                            reason = "Found";
+                            extraHeader = "Location: /api/status\r\n";
+                        } else if ("html-pc".equals(gotNode.get())) {
+                            body = "<html>Login</html>";
                         } else if ("offline-pc".equals(gotNode.get())) {
                             code = 503;
                             reason = "Service Unavailable";
@@ -134,6 +141,7 @@ public class NoahTransportTest {
                         String head = "HTTP/1.1 " + code + " " + reason + "\r\n"
                                 + "Content-Type: application/json\r\n"
                                 + "Content-Length: " + payload.length + "\r\n"
+                                + extraHeader
                                 + "Connection: close\r\n\r\n";
                         OutputStream os = sock.getOutputStream();
                         os.write(head.getBytes(StandardCharsets.US_ASCII));
@@ -173,6 +181,17 @@ public class NoahTransportTest {
                     base, "good-tok", "rk-1", "offline-pc", "pixel-8", 2000);
             assertFalse(offline.ok);
             assertEquals(503, offline.statusCode);
+
+            NoahTransport.ProbeResult redirect = NoahTransport.probeStatusDetailed(
+                    base, "good-tok", "rk-1", "redirect-pc", "pixel-8", 2000);
+            assertFalse(redirect.ok);
+            assertEquals(302, redirect.statusCode);
+            assertEquals("redirect-pc", gotNode.get());
+
+            NoahTransport.ProbeResult html = NoahTransport.probeStatusDetailed(
+                    base, "good-tok", "rk-1", "html-pc", "pixel-8", 2000);
+            assertFalse(html.ok);
+            assertEquals(200, html.statusCode);
         } finally {
             running.set(false);
             try {

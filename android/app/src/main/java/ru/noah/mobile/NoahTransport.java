@@ -170,6 +170,8 @@ final class NoahTransport {
             }
             conn = (HttpURLConnection) new URL(target).openConnection();
             conn.setRequestMethod("GET");
+            // A status probe must authenticate to the configured endpoint only.
+            conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(timeoutMs);
             conn.setReadTimeout(timeoutMs);
             if (token != null && !token.isEmpty()) {
