@@ -5,6 +5,7 @@ import json
 import math
 import os
 import subprocess
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Thread
@@ -23,6 +24,7 @@ class Recommendation:
     memory_gb: float
     fit: str
     score: float
+    ollama_name: str | None = None
 
 
 def _run(executable: Path, *args: str) -> bytes:
@@ -80,9 +82,12 @@ def _parse(output: bytes) -> tuple[Recommendation, ...]:
                 or type(context) is not int or context <= 0
                 or row.get('runtime') != 'llamacpp' or fit not in ('good', 'perfect')):
             raise ValueError('invalid llmfit recommendation')
+        ollama = row.get('ollama_name')
+        if ollama is not None and (not isinstance(ollama, str) or not 0 < len(ollama.strip()) <= 256):
+            raise ValueError('invalid llmfit Ollama tag')
         recommendations.append(Recommendation(name, quant, context,
                                                _number(row.get('memory_required_gb'), 0.001, 1_000_000),
-                                               fit, _number(row.get('score'), 0, 100)))
+                                               fit, _number(row.get('score'), 0, 100), ollama))
     return tuple(recommendations)
 
 
@@ -105,3 +110,32 @@ def recommend(executable: str | Path | None) -> tuple[Recommendation, ...] | Non
                            '-n', str(_LIMIT), '--runtime', 'llamacpp', '--min-fit', 'good'))
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
         return None
+
+
+@dataclass(frozen=True)
+class InstalledRecommendation:
+    model_id: str
+    estimate: Recommendation
+
+
+def match_installed(engine: str, recommendations: Iterable[Recommendation],
+                    installed_ids: Iterable[str]) -> tuple[InstalledRecommendation, ...]:
+    """Match exact engine IDs only, omitting conflicting estimates for one ID.
+
+    This is presentation data. An ID match does not verify quantization or
+    successful inference with the installed model and cannot authorize a switch.
+    """
+    if engine not in ('ollama', 'llamacpp'):
+        return ()
+    installed = {model_id for model_id in installed_ids if model_id not in ('', 'auto', 'noah-local')}
+    matches: dict[str, Recommendation] = {}
+    conflicts: set[str] = set()
+    for estimate in recommendations:
+        model_id = estimate.ollama_name if engine == 'ollama' else estimate.catalog_name
+        if model_id is None or model_id not in installed:
+            continue
+        if model_id in matches and matches[model_id] != estimate:
+            conflicts.add(model_id)
+        matches.setdefault(model_id, estimate)
+    return tuple(InstalledRecommendation(model_id, estimate) for model_id, estimate in matches.items()
+                 if model_id not in conflicts)

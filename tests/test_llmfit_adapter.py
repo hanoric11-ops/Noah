@@ -63,3 +63,53 @@ def test_child_timeout(monkeypatch):
     monkeypatch.setattr(llmfit, '_TIMEOUT', 0.1)
     with pytest.raises(ValueError, match='timeout'):
         llmfit._run(Path(sys.executable), '-c', 'import time; time.sleep(30)')
+
+
+@pytest.mark.parametrize('engine,tag', [('ollama', 'example:8b'), ('llamacpp', 'Example/Model')])
+def test_match_only_exact_ids_from_engine(engine, tag):
+    estimate, = llmfit._parse(payload(ollama_name='example:8b'))
+    candidates = [tag.lower() + '-backup', tag + ':latest', tag]
+    assert llmfit.match_installed(engine, [estimate], candidates) == (
+        llmfit.InstalledRecommendation(tag, estimate),
+    )
+    assert not llmfit.match_installed(engine, [estimate], candidates[:-1])
+    assert not llmfit.match_installed(engine, [estimate], [])
+
+
+def test_ambiguous_estimates_are_not_matched():
+    first, = llmfit._parse(payload(ollama_name='example:8b'))
+    second, = llmfit._parse(payload(name='Other/Model', ollama_name='example:8b'))
+    assert not llmfit.match_installed('ollama', [first, second], ['example:8b'])
+    assert len(llmfit.match_installed('ollama', [first, first], ['example:8b'])) == 1
+    assert not llmfit.match_installed('cloud', [first], ['example:8b'])
+
+
+@pytest.mark.parametrize('engine,route,inventory,tag', [
+    ('ollama', '/api/tags', {'models': [{'name': 'example:8b'}, {'name': 'example:latest'}]}, 'example:8b'),
+    ('llamacpp', '/v1/models', {'data': [{'id': 'Example/Model'}, {'id': 'Example/Model-v2'}]}, 'Example/Model'),
+])
+def test_match_against_real_local_http_inventory(engine, route, inventory, tag):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    from noah.brains.local_catalog import discover_local_models
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != route:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(inventory).encode())
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            models = discover_local_models(engine, f'http://127.0.0.1:{server.server_port}')
+            estimates = llmfit._parse(payload(ollama_name='example:8b'))
+            assert [item.model_id for item in llmfit.match_installed(engine, estimates, models)] == [tag]
+        finally:
+            server.shutdown()
+            thread.join()
