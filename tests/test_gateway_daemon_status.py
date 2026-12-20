@@ -62,6 +62,12 @@ def test_only_actual_channel_success_updates_last_success(monkeypatch):
     status = daemon.status()
     assert status['ready'] and status['last_ok_ts'] > 0
     assert set(status['channel_last_ok']) == {'telegram', 'discord', 'email', 'gmail'}
+    # Simulate a hung poll without sleeping or depending on the wall clock.
+    with monkeypatch.context() as clock:
+        clock.setattr('noah.gateway.time.monotonic', lambda: daemon._healthy_poll_monotonic + 3 * daemon.interval_s)
+        stale = daemon.status()
+        assert stale['running'] and stale['poll_stale'] and not stale['ready']
+        assert stale['last_ok_ts'] == status['last_ok_ts']
     result.update(ok=False)
     daemon.poll_once()
     assert not daemon.status()['ready']

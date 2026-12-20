@@ -216,7 +216,7 @@ final class NoahTransport {
                 String err = obj != null ? obj.optString("error", "") : "";
                 return new ProbeResult(false, code, err.isEmpty() ? ("HTTP " + code) : err);
             }
-            boolean ok = obj != null && obj.optBoolean("ok", false);
+            boolean ok = obj != null && Boolean.TRUE.equals(obj.opt("ok"));
             return new ProbeResult(ok, code, ok ? "OK" : "Некорректный ответ /api/status");
         } catch (Exception e) {
             return new ProbeResult(false, 0, e.getClass().getSimpleName() + ": " + e.getMessage());

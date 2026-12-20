@@ -175,6 +175,8 @@ public class NoahTransportTest {
                             extraHeader = "Location: /api/status\r\n";
                         } else if ("html-pc".equals(gotNode.get())) {
                             body = "<html>Login</html>";
+                        } else if ("string-ok-pc".equals(gotNode.get())) {
+                            body = "{\"ok\":\"true\"}";
                         } else if ("offline-pc".equals(gotNode.get())) {
                             code = 503;
                             reason = "Service Unavailable";
@@ -235,6 +237,11 @@ public class NoahTransportTest {
                     base, "good-tok", "rk-1", "html-pc", "pixel-8", 2000);
             assertFalse(html.ok);
             assertEquals(200, html.statusCode);
+
+            NoahTransport.ProbeResult stringOk = NoahTransport.probeStatusDetailed(
+                    base, "good-tok", "rk-1", "string-ok-pc", "pixel-8", 2000);
+            assertFalse(stringOk.ok);
+            assertEquals(200, stringOk.statusCode);
         } finally {
             running.set(false);
             try {
