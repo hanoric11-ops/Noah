@@ -3437,6 +3437,18 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
 
+class _RemoteHTTPServer(ThreadingHTTPServer):
+    def server_bind(self):
+        exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+        if exclusive is not None:
+            # On Windows SO_REUSEADDR can let a second listener take over an
+            # occupied port. Reserve it exclusively before binding instead.
+            self.allow_reuse_address = False
+            self.allow_reuse_port = False
+            self.socket.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+        super().server_bind()
+
+
 class RemoteServer:
     """Пульт с телефона: локальный HTTP-сервер + шина + опциональный VPS-туннель."""
 
@@ -3463,7 +3475,7 @@ class RemoteServer:
             return f"Пульт уже запущен на порту {self.port}"
         try:
             handler = type("RemoteRequestHandler", (_Handler,), {"state": self.state})
-            self._http = ThreadingHTTPServer(("0.0.0.0", self.port), handler)
+            self._http = _RemoteHTTPServer(("0.0.0.0", self.port), handler)
             self.port = int(self._http.server_address[1])
         except OSError as exc:
             return f"Пульт: не удалось запустить порт {self.port} — {exc}"
