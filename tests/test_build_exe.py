@@ -190,6 +190,16 @@ def test_installer_assets_disclaimer_and_prefs_integration(tmp_path, monkeypatch
     assert loaded["remote"]["enabled"] is False
     assert loaded["ui"]["show_avatar"] is False
 
+    # Explicitly isolated profiles must not inherit machine installer options.
+    override = tmp_path / "isolated-config.json"
+    override.write_text('{"brains": {"models_dir": "isolated"}}', encoding="utf-8")
+    monkeypatch.setenv("NOAH_CONFIG_PATH", str(override))
+    loaded = cfgmod.load()
+    assert loaded["brains"]["models_dir"] == "isolated"
+    assert loaded["ui"]["show_avatar"] == cfgmod.DEFAULTS["ui"]["show_avatar"]
+    assert not loaded["legal"]["disclaimer_accepted"]
+    monkeypatch.delenv("NOAH_CONFIG_PATH")
+
     # Профиль manual отключает автозагрузку
     monkeypatch.setattr(cfgmod, "load", lambda: {"brains": {"setup_profile": "manual"}})
     assert fr.needs_auto_provision() is False
