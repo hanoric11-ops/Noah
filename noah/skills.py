@@ -1133,11 +1133,14 @@ class SkillRegistry:
         """Быстрая сигнатура mtime папок/манифестов для hot-reload без перезапуска."""
         count = 0
         max_mt = 0
-        try:
-            if self._state_file.is_file():
-                max_mt = max(max_mt, self._state_file.stat().st_mtime_ns)
-        except Exception:
-            pass
+        state_signature = []
+        backup = self._state_file.with_suffix(self._state_file.suffix + ".bak")
+        for path in (self._state_file, backup):
+            try:
+                st = path.stat()
+                state_signature.append((st.st_mtime_ns, st.st_size))
+            except OSError:
+                state_signature.append(None)
         for d in self.dirs:
             dp = Path(d)
             if not dp.is_dir():
@@ -1173,7 +1176,7 @@ class SkillRegistry:
                             pass
             except Exception:
                 continue
-        return (count, max_mt)
+        return (count, max_mt, tuple(state_signature))
 
     def _register_skill_dir(
         self,

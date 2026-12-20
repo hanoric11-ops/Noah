@@ -38,6 +38,17 @@ public class NoahTransportTest {
     }
 
     @Test
+    public void rejectsAmbiguousEndpointsBeforeConnecting() {
+        for (String invalid : new String[] {"https://", "ftp://example.org", "https://user@relay.example",
+                "https://relay.example?node=other", "https://relay.example#fragment",
+                "http://127.0.0.1:99999", "http://127.0.0.1:0"}) {
+            assertEquals(invalid, "", NoahTransport.normalizeBaseUrl(invalid, "https", 0));
+        }
+        assertEquals("https://relay.example/prefix",
+                NoahTransport.normalizeBaseUrl("https://relay.example/prefix/", "https", 0));
+    }
+
+    @Test
     public void buildWebUrlIncludesAllAuthAndRoutingParams() throws Exception {
         String url = NoahTransport.buildWebUrl(
                 "https://vps.example", "tok 1+2", "rk-7", "home-pc", "pixel-8");

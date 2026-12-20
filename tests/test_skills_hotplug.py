@@ -151,6 +151,9 @@ def test_root_skill_toggle_and_recovery_from_damaged_state(tmp_path):
     assert [s['name'] for s in reg.list_skills()] == ['child-skill']
     (tmp_path / '.plugins_state.json').write_text('{', encoding='utf-8')
     assert [s['name'] for s in SkillRegistry(tmp_path).list_skills()] == ['child-skill']
+    assert [s['name'] for s in reg.list_skills()] == ['child-skill']
+    (tmp_path / '.plugins_state.json.bak').write_text('{"disabled": []}', encoding='utf-8')
+    assert {s['name'] for s in reg.list_skills()} == {'root-skill', 'child-skill'}
 
 
 def test_forge_reports_save_without_claiming_reload(tmp_path, monkeypatch):

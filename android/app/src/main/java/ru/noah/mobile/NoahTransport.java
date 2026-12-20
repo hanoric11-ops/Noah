@@ -9,6 +9,7 @@ import java.io.DataOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
+import java.net.URI;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
@@ -114,9 +115,6 @@ final class NoahTransport {
         if (s.isEmpty()) {
             return "";
         }
-        while (s.endsWith("/")) {
-            s = s.substring(0, s.length() - 1);
-        }
         String low = s.toLowerCase(Locale.US);
         boolean hadExplicitHttps = low.startsWith("https://") || low.startsWith("wss://");
         if (!low.startsWith("http://") && !low.startsWith("https://")) {
@@ -125,9 +123,15 @@ final class NoahTransport {
             } else if (low.startsWith("ws://")) {
                 s = "http://" + s.substring(5);
             } else {
+                if (s.contains("://")) {
+                    return "";
+                }
                 s = defaultScheme + "://" + s;
                 hadExplicitHttps = "https".equalsIgnoreCase(defaultScheme);
             }
+        }
+        while (s.endsWith("/")) {
+            s = s.substring(0, s.length() - 1);
         }
         if (s.endsWith("/ws/pc")) {
             s = s.substring(0, s.length() - 6);
@@ -149,7 +153,19 @@ final class NoahTransport {
                 s = (schemeIdx >= 0 ? s.substring(0, schemeIdx + 3) : "") + hostPort + ":" + defaultPort + tail;
             }
         }
-        return s;
+        try {
+            URI endpoint = new URI(s);
+            String scheme = endpoint.getScheme();
+            if ((!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))
+                    || endpoint.getHost() == null || endpoint.getRawUserInfo() != null
+                    || endpoint.getRawQuery() != null || endpoint.getRawFragment() != null
+                    || endpoint.getPort() == 0 || endpoint.getPort() > 65535) {
+                return "";
+            }
+            return s;
+        } catch (java.net.URISyntaxException e) {
+            return "";
+        }
     }
 
     static boolean probeStatus(String baseUrl, String token, String relayKey, String nodeId, int timeoutMs) {
