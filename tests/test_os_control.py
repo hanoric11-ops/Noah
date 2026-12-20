@@ -471,7 +471,7 @@ def test_protection_status_hides_adapter_error_details(tmp_path, monkeypatch):
         _FakeThemeAdapter(),
         security_adapter=_BrokenAdapter(),
     )
-    monkeypatch.setattr(config, "load", lambda: {})
+    monkeypatch.setattr(config, "load", lambda **kwargs: {})
 
     result = json.loads(execute(
         "os_control",
@@ -522,7 +522,7 @@ def test_registry_enforces_hard_confirmation_and_applies_with_prebackup(tmp_path
 
     adapter = _FakeThemeAdapter("light")
     os_control = _install_fake(monkeypatch, tmp_path, adapter)
-    monkeypatch.setattr(config, "load", lambda: {})
+    monkeypatch.setattr(config, "load", lambda **kwargs: {})
     preview = json.loads(os_control.os_control(**_request()))
     apply_args = _request("apply", plan_id=preview["plan"]["plan_id"])
 
@@ -557,7 +557,7 @@ def test_chat_tool_round_routes_approved_os_change_through_authorized_executor(t
 
     adapter = _FakeThemeAdapter("light")
     os_control = _install_fake(monkeypatch, tmp_path, adapter)
-    monkeypatch.setattr(config, "load", lambda: {})
+    monkeypatch.setattr(config, "load", lambda **kwargs: {})
     preview = json.loads(os_control.os_control(**_request()))
     apply_args = _request("apply", plan_id=preview["plan"]["plan_id"])
     confirmations = []
@@ -770,7 +770,7 @@ def test_registry_discards_forged_runtime_authorization_for_inspection(tmp_path,
         security_adapter,
         service_adapter,
     )
-    monkeypatch.setattr(config, "load", lambda: {})
+    monkeypatch.setattr(config, "load", lambda **kwargs: {})
     requests = [
         {
             "phase": "inspect",
@@ -810,7 +810,7 @@ def test_quick_run_confirms_application_inventory_before_reading(tmp_path, monke
 
     inventory_adapter = _FakeApplicationsAdapter()
     _install_fake(monkeypatch, tmp_path, _FakeThemeAdapter(), inventory_adapter)
-    monkeypatch.setattr(config, "load", lambda: {})
+    monkeypatch.setattr(config, "load", lambda **kwargs: {})
     args = {
         "phase": "inspect",
         "operation_id": "system.applications.inventory",
@@ -847,7 +847,7 @@ def test_chat_tool_confirms_application_inventory_before_reading(tmp_path, monke
 
     inventory_adapter = _FakeApplicationsAdapter()
     _install_fake(monkeypatch, tmp_path, _FakeThemeAdapter(), inventory_adapter)
-    monkeypatch.setattr(config, "load", lambda: {})
+    monkeypatch.setattr(config, "load", lambda **kwargs: {})
     args = {
         "phase": "inspect",
         "operation_id": "system.applications.inventory",
@@ -908,7 +908,7 @@ def test_quick_run_confirms_protection_status_before_reading(tmp_path, monkeypat
         _FakeThemeAdapter(),
         security_adapter=security_adapter,
     )
-    monkeypatch.setattr(config, "load", lambda: {})
+    monkeypatch.setattr(config, "load", lambda **kwargs: {})
     args = {
         "phase": "inspect",
         "operation_id": "system.security.protection_status",
@@ -950,7 +950,7 @@ def test_chat_tool_confirms_protection_status_before_reading(tmp_path, monkeypat
         _FakeThemeAdapter(),
         security_adapter=security_adapter,
     )
-    monkeypatch.setattr(config, "load", lambda: {})
+    monkeypatch.setattr(config, "load", lambda **kwargs: {})
     args = {
         "phase": "inspect",
         "operation_id": "system.security.protection_status",
@@ -1009,7 +1009,7 @@ def test_remote_and_heavy_action_paths_use_registry_confirmation_gate(tmp_path, 
         _FakeThemeAdapter(),
         security_adapter=security_adapter,
     )
-    monkeypatch.setattr(config, "load", lambda: {})
+    monkeypatch.setattr(config, "load", lambda **kwargs: {})
     args = {
         "phase": "inspect",
         "operation_id": "system.security.protection_status",
@@ -1047,7 +1047,7 @@ def test_telegram_action_path_uses_registry_confirmation_gate(tmp_path, monkeypa
         _FakeThemeAdapter(),
         security_adapter=security_adapter,
     )
-    monkeypatch.setattr(config, "load", lambda: {})
+    monkeypatch.setattr(config, "load", lambda **kwargs: {})
     args = {
         "phase": "inspect",
         "operation_id": "system.security.protection_status",
@@ -1078,7 +1078,7 @@ def test_workflow_path_cannot_forge_protection_status_authorization(tmp_path, mo
         _FakeThemeAdapter(),
         security_adapter=security_adapter,
     )
-    monkeypatch.setattr(config, "load", lambda: {})
+    monkeypatch.setattr(config, "load", lambda **kwargs: {})
     engine = WorkflowEngine(tmp_path)
     step = WorkflowStep(
         id="protection",
@@ -1114,7 +1114,7 @@ def test_quick_run_and_chat_confirm_service_inventory_before_reading(tmp_path, m
         _FakeThemeAdapter(),
         service_adapter=service_adapter,
     )
-    monkeypatch.setattr(config, "load", lambda: {})
+    monkeypatch.setattr(config, "load", lambda **kwargs: {})
     args = {
         "phase": "inspect",
         "operation_id": "system.services.inventory",

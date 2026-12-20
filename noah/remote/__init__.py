@@ -675,10 +675,12 @@ class _RemoteState:
         try:
             from noah.actions import effective_risk, execute
             from noah.config import load as load_config
-            cfg = load_config()
-            risk = effective_risk(str(name), safe_args, cfg if isinstance(cfg, dict) else {})
+            cfg = load_config(strict_policy=True)
+            if not isinstance(cfg, dict):
+                raise ValueError("Invalid action permissions")
+            risk = effective_risk(str(name), safe_args, cfg)
         except Exception:
-            risk = "confirm"
+            return "Политика разрешений недоступна; действие не запущено."
         if risk == "deny":
             return f"Действие «{name}» запрещено настройками разрешений пользователя."
         if risk == "confirm" and confirmed is not True:

@@ -579,7 +579,7 @@ def _migrate_profiles(cfg: dict) -> None:
     cfg["profiles"] = p
 
 
-def load() -> dict:
+def load(*, strict_policy: bool = False) -> dict:
     with _LOCK:
         raw = {}
         rpath = _resolve_read_path()
@@ -587,7 +587,15 @@ def load() -> dict:
             try:
                 raw = json.loads(rpath.read_text(encoding="utf-8"))
             except Exception:
+                if strict_policy:
+                    raise
                 raw = {}
+        if strict_policy:
+            if not isinstance(raw, dict):
+                raise ValueError("Invalid configuration object")
+            actions = raw.get("actions", {})
+            if not isinstance(actions, dict) or not isinstance(actions.get("overrides", {}), dict):
+                raise ValueError("Invalid action permissions")
         cfg = deep_merge(DEFAULTS, raw)
         if not raw:
             _apply_installer_prefs(cfg)

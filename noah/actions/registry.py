@@ -135,11 +135,11 @@ def execute(
     if action.enforce_authorization:
         try:
             from noah.config import load
-            loaded = load()
-            policy_cfg = loaded if isinstance(loaded, dict) else {}
+            policy_cfg = load(strict_policy=True)
+            if not isinstance(policy_cfg, dict):
+                raise ValueError("Invalid action permissions")
         except Exception:
-            # Не удалось прочесть политику — никаких автоматических прав.
-            policy_cfg = {}
+            return "Политика разрешений недоступна; действие не запущено."
         try:
             risk = effective_risk(name, action_args, policy_cfg)
         except Exception:
