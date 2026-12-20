@@ -326,7 +326,15 @@ def build_mobile_connect_uri(
 
     use_port = int(port or rem.get("port") or DEFAULT_PORT)
     ip = str(lan_host or "").strip() or lan_ip_candidates()[0]
-    lan_addr = ip if ":" in ip else f"{ip}:{use_port}"
+    from ipaddress import IPv6Address
+
+    try:
+        IPv6Address(ip[1:-1] if ip.startswith("[") and ip.endswith("]") else ip)
+    except ValueError:
+        # Explicit host:port (including [IPv6]:port) takes precedence.
+        lan_addr = ip if ":" in ip else f"{ip}:{use_port}"
+    else:
+        lan_addr = f"[{ip.strip('[]')}]:{use_port}"
 
     tok = str(token or "").strip()
     if not tok:

@@ -1,3 +1,5 @@
+import pytest
+
 import http.client
 
 from noah import api_keys
@@ -38,3 +40,18 @@ def test_listener_state_isolated_and_revocation_survives_restart(tmp_path, monke
     finally:
         first.stop()
         second.stop()
+
+
+@pytest.mark.parametrize('host, expected', [
+    ('2001:db8::10', '[2001:db8::10]:9876'),
+    ('[2001:db8::10]', '[2001:db8::10]:9876'),
+    ('[2001:db8::10]:9999', '[2001:db8::10]:9999'),
+    ('192.0.2.5', '192.0.2.5:9876'),
+    ('desktop.local:9999', 'desktop.local:9999'),
+])
+def test_pairing_link_preserves_lan_port(host, expected):
+    from urllib.parse import parse_qs, urlsplit
+    from noah.remote import build_mobile_connect_uri
+
+    uri = build_mobile_connect_uri(lan_host=host, port=9876, token='test-token')
+    assert parse_qs(urlsplit(uri).query)['lan'] == [expected]

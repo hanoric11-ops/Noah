@@ -102,6 +102,15 @@ public class NoahTransportTest {
     }
 
     @Test
+    public void pairingLinkPreservesExplicitIpv6Port() {
+        var cfg = NoahTransport.parseConnectConfig(
+                "noah://connect?lan=%5B2001%3Adb8%3A%3A10%5D%3A9876&token=test");
+        assertNotNull(cfg);
+        assertEquals("http://[2001:db8::10]:9876",
+                NoahTransport.normalizeBaseUrl(cfg.host, "http", 8800));
+    }
+
+    @Test
     public void probeStatusDetailedValidatesHeadersAndHttpErrorCodes() throws Exception {
         final AtomicReference<String> gotTok = new AtomicReference<>("");
         final AtomicReference<String> gotKey = new AtomicReference<>("");
