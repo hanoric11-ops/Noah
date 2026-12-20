@@ -146,7 +146,8 @@ def test_start_crash_includes_stderr_tail(tmp_path, monkeypatch):
 
 
 
-def test_reconfigure_reports_scheduled_not_restarted(tmp_path, monkeypatch, caplog):
+@pytest.mark.parametrize("busy", [False, True])
+def test_reconfigure_reports_scheduled_not_restarted(tmp_path, monkeypatch, caplog, busy):
     from types import SimpleNamespace
     from noah import config, modelstore
 
@@ -156,9 +157,11 @@ def test_reconfigure_reports_scheduled_not_restarted(tmp_path, monkeypatch, capl
         'enabled': True, 'provider': 'llamacpp', 'port': 8765}}})
     monkeypatch.setattr(modelstore, 'model_path_for_selected', lambda: model)
     monkeypatch.setattr(ls, '_proc', SimpleNamespace(poll=lambda: None))
-    monkeypatch.setattr(ls, '_running_params', ('old.gguf', 8765, ls.DEFAULT_HOST, 4096, 0))
+    monkeypatch.setattr(ls, '_running_params', ('old.gguf', 8764, ls.DEFAULT_HOST, 4096, 0))
     monkeypatch.setattr(ls, 'adaptive_launch_plan', lambda *args, **kwargs: {'ctx': 4096, 'n_gpu_layers': 0})
-    monkeypatch.setattr(ls, 'stop_port', lambda port: None)
+    stopped = []
+    monkeypatch.setattr(ls, '_is_port_bound', lambda port: busy and port == 8765)
+    monkeypatch.setattr(ls, 'stop_port', stopped.append)
     monkeypatch.setattr(ls, '_start_compat', lambda *args: None)
     jobs = []
     monkeypatch.setattr(ls.threading, 'Thread', lambda **kw: SimpleNamespace(start=lambda: jobs.append(kw['target'])))
@@ -167,4 +170,5 @@ def test_reconfigure_reports_scheduled_not_restarted(tmp_path, monkeypatch, capl
     assert result == {'restarted': False, 'restart_scheduled': True, 'port': 8765, 'n_gpu_layers': 0}
     assert len(jobs) == 1 and not caplog.records
     jobs[0]()
-    assert 'перезапуск не удался' in caplog.text
+    assert stopped == ([] if busy else [8764])
+    assert ('порт 8765 занят' if busy else 'перезапуск не удался') in caplog.text

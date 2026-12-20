@@ -1084,7 +1084,8 @@ def reconfigure_for_config() -> dict:
     """Если управляемый нами llama-server уже работает и изменились
     модель/контекст/num_gpu — перезапустить его с новыми параметрами в фоне."""
     with _proc_lock:
-        managed_alive = _proc is not None and _proc.poll() is None
+        managed_proc = _proc
+        managed_alive = managed_proc is not None and managed_proc.poll() is None
         cur_params = _running_params
     if not managed_alive or cur_params is None:
         return {"restarted": False, "reason": "управляемый сервер не активен"}
@@ -1124,7 +1125,15 @@ def reconfigure_for_config() -> dict:
     def _restart():
         with _reconf_lock:
             try:
-                stop_port(port)
+                old_port = cur_params[1]
+                with _proc_lock:
+                    if _proc is not managed_proc or _running_params != cur_params:
+                        log.info("llama-server: прежний процесс уже сменился; перезапуск пропущен")
+                        return
+                    if port != old_port and _is_port_bound(port):
+                        log.warning("llama-server: порт %s занят; оставлен прежний порт %s", port, old_port)
+                        return
+                    stop_port(old_port)
                 proc = _start_compat(model_file, port, plan["ctx"], want_ngl, plan)
                 if proc is None:
                     log.error("llama-server перезапуск не удался: процесс не запущен (порт %s)", port)
