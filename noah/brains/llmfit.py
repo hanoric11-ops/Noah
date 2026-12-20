@@ -182,3 +182,46 @@ def recommendation_report(engine: str, estimates: Iterable[Recommendation] | Non
             status = 'matched'
         rows.append(RecommendationRow(estimate, status, candidate if status == 'matched' else None))
     return RecommendationReport('ready', tuple(rows))
+
+
+def inspect_local_models(executable: str, engine: str, base_url: str,
+                         current_model: str) -> RecommendationReport:
+    """Read estimates and inventory without editing any runtime or saved selection."""
+    from noah.brains.local_catalog import discover_local_endpoint
+
+    if engine not in ('ollama', 'llamacpp'):
+        return recommendation_report(engine, None, None)
+    estimates = recommend(executable)
+    inventory = None
+    if estimates:
+        try:
+            _, inventory = discover_local_endpoint(engine, base_url, current_model)
+        except (OSError, ValueError):
+            pass
+    return recommendation_report(engine, estimates, inventory)
+
+
+def report_text(report: RecommendationReport) -> str:
+    messages = {
+        'unsupported_engine': 'Для этого движка рекомендации недоступны.',
+        'llmfit_unavailable': f'llmfit недоступен. Проверьте выбранный файл и версию {SUPPORTED_VERSION}.',
+        'no_recommendations': 'llmfit не нашёл подходящих вариантов.',
+    }
+    if report.status != 'ready':
+        return messages[report.status]
+    labels = {
+        'matched': 'Совпала с установленной',
+        'not_installed': 'Не найдена в каталоге сервера',
+        'inventory_unavailable': 'Каталог сервера недоступен',
+        'ambiguous': 'Неоднозначное совпадение',
+        'no_engine_id': 'Нет ID для этого движка',
+    }
+    sections = ['Оценки llmfit, не результаты замера. Текущая модель не изменена.']
+    for row in report.rows:
+        estimate = row.estimate
+        identity = f' ({row.installed_model_id})' if row.installed_model_id else ''
+        context = f'{estimate.context:,}'.replace(',', ' ')
+        sections.append(f'{estimate.catalog_name}\n{labels[row.status]}{identity}\n'
+                        f'{estimate.quantization} · {context} токенов · '
+                        f'≈ {estimate.memory_gb:g} ГБ памяти')
+    return '\n\n'.join(sections)

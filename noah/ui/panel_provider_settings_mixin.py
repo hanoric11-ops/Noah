@@ -62,6 +62,57 @@ class _PanelProviderSettingsMixin:
         threading.Thread(target=fetch, daemon=True).start()
         QTimer.singleShot(100, self, finish)
 
+    def _show_local_recommendations(self) -> None:
+        from concurrent.futures import Future
+        from PySide6.QtCore import Qt, QTimer
+        from PySide6.QtWidgets import QFileDialog
+        from noah.brains.llmfit import inspect_local_models, report_text
+
+        executable, _ = QFileDialog.getOpenFileName(
+            self, "Выберите доверенный исполняемый файл llmfit 1.1.26")
+        if not executable:
+            return
+        if QMessageBox.question(
+            self, "Запуск llmfit",
+            "Запустить выбранный файл? llmfit проверяет железо и может обращаться "
+            "к настроенным серверам моделей. Ной не меняет модель и ничего не скачивает.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+
+        def selection():
+            return (self.cmb_local_provider.currentText(), self.ed_base_url.text().strip(),
+                    self.cb_model.currentText().strip())
+
+        selected = selection()
+        button = self.btn_local_recommendations
+        button.setEnabled(False)
+        result = Future()
+
+        def fetch():
+            try:
+                result.set_result(report_text(inspect_local_models(executable, *selected)))
+            except Exception as exc:
+                result.set_exception(exc)
+
+        def finish():
+            if not result.done():
+                QTimer.singleShot(100, self, finish)
+                return
+            button.setEnabled(True)
+            if selection() != selected:
+                return
+            dialog = QMessageBox(self)
+            dialog.setWindowTitle("Рекомендации для этого ПК")
+            dialog.setTextFormat(Qt.TextFormat.PlainText)
+            dialog.setText(result.result() if result.exception() is None else
+                           "Не удалось получить рекомендации. Текущая модель не изменена.")
+            dialog.exec()
+
+        threading.Thread(target=fetch, daemon=True).start()
+        QTimer.singleShot(100, self, finish)
+
     def _choose_local_context(self) -> None:
         from PySide6.QtCore import QTimer
         from PySide6.QtWidgets import QInputDialog

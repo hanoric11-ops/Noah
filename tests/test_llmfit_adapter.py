@@ -138,3 +138,28 @@ def test_recommendation_report_does_not_present_guess_or_ambiguous_id():
     assert llmfit.recommendation_report('ollama', None, []).status == 'llmfit_unavailable'
     assert llmfit.recommendation_report('ollama', [], []).status == 'no_recommendations'
     assert llmfit.recommendation_report('cloud', [first], []).status == 'unsupported_engine'
+
+
+def test_read_only_screen_report_keeps_estimates_when_inventory_fails(monkeypatch):
+    from noah.brains import local_catalog
+
+    monkeypatch.setattr(llmfit, 'recommend', lambda _: llmfit._parse(payload(ollama_name='example:8b')))
+
+    def offline(*selection):
+        assert selection == ('ollama', 'http://127.0.0.1:11434', 'manual-model')
+        raise OSError('offline')
+
+    monkeypatch.setattr(local_catalog, 'discover_local_endpoint', offline)
+    text = llmfit.report_text(llmfit.inspect_local_models('/trusted/llmfit', 'ollama',
+                                                        'http://127.0.0.1:11434', 'manual-model'))
+    assert 'Каталог сервера недоступен' in text
+    assert '8 192 токенов' in text and '≈ 6.5 ГБ' in text
+    assert 'Текущая модель не изменена' in text
+
+
+def test_read_only_screen_report_does_not_probe_server_without_estimates(monkeypatch):
+    from noah.brains import local_catalog
+
+    monkeypatch.setattr(llmfit, 'recommend', lambda _: None)
+    monkeypatch.setattr(local_catalog, 'discover_local_endpoint', lambda *_: pytest.fail('unexpected probe'))
+    assert 'llmfit недоступен' in llmfit.report_text(llmfit.inspect_local_models('', 'ollama', '', 'auto'))
