@@ -45,3 +45,38 @@ def test_loopback_completion_keeps_exact_id_and_rejects_bad_responses(code, mode
 def test_no_requests_for_invalid_target(monkeypatch, url, model):
     monkeypatch.setattr('requests.Session', lambda: pytest.fail('must not open a session'))
     assert not probe_llamacpp(url, model)
+
+
+@pytest.mark.parametrize('metadata,expected', [
+    ({'details': {'format': 'gguf'}, 'model_info': {'general.architecture': 'qwen'}}, True),
+    ({'details': {'format': 'gguf'}, 'model_info': {'general.architecture': 'qwen'},
+      'remote_host': 'cloud.example'}, False),
+    ({'details': {'format': 'gguf'}}, False),
+])
+def test_ollama_probe_requires_local_metadata_before_generation(metadata, expected):
+    from noah.brains.local_model_probe import probe_ollama
+
+    requests_seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            requests_seen.append((self.path, request))
+            self.send_response(200)
+            self.end_headers()
+            body = (metadata if self.path == '/api/show' else
+                    {'model': 'example:8b', 'done': True, 'message': {'content': 'OK'}})
+            self.wfile.write(json.dumps(body).encode())
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            base = f'http://127.0.0.1:{server.server_port}'
+            assert probe_ollama(base, 'example-cloud') is False
+            assert probe_ollama(base, 'example:8b') is expected
+        finally:
+            server.shutdown()
+            worker.join()
+    assert [path for path, _ in requests_seen] == (['/api/show', '/api/chat'] if expected else ['/api/show'])
+    assert all(body['model'] == 'example:8b' for _, body in requests_seen)

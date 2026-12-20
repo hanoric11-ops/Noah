@@ -126,7 +126,7 @@ class _PanelProviderSettingsMixin:
     def _run_recommended_model_probe(self, endpoint, model_id, selection, selected) -> None:
         from concurrent.futures import Future
         from PySide6.QtCore import Qt, QTimer
-        from noah.brains.local_model_probe import probe_llamacpp
+        from noah.brains.local_model_probe import probe_llamacpp, probe_ollama
 
         confirm = QMessageBox(self)
         confirm.setWindowTitle("Проверить запуск модели")
@@ -143,7 +143,8 @@ class _PanelProviderSettingsMixin:
 
         def fetch():
             try:
-                result.set_result(probe_llamacpp(endpoint, model_id))
+                probe = probe_ollama if selected[0] == "ollama" else probe_llamacpp
+                result.set_result(probe(endpoint, model_id))
             except Exception as exc:
                 result.set_exception(exc)
 

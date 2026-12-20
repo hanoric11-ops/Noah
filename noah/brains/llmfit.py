@@ -236,11 +236,14 @@ def inspect_local_models(executable: str, engine: str, base_url: str,
 def manual_probe_target(engine: str, report: RecommendationReport) -> tuple[str, str] | None:
     from noah.brains.local_model_probe import loopback_completion_url
 
-    if engine != 'llamacpp' or not report.endpoint or not loopback_completion_url(report.endpoint):
+    if not report.endpoint or not loopback_completion_url(report.endpoint, engine):
         return None
     for row in report.rows:
-        if row.status == 'matched' and row.installed_model_id:
-            return report.endpoint, row.installed_model_id
+        if row.status != 'matched' or not row.installed_model_id:
+            continue
+        if engine == 'ollama' and row.installed_model_id.lower().endswith(('-cloud', ':cloud')):
+            continue
+        return report.endpoint, row.installed_model_id
     return None
 
 

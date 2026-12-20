@@ -249,7 +249,8 @@ def test_manual_probe_target_requires_local_llamacpp_exact_match():
     report = llmfit.recommendation_report('llamacpp', estimates, ['Example/Model'])
     local = replace(report, endpoint='http://127.0.0.1:9875/v1')
     assert llmfit.manual_probe_target('llamacpp', local) == (local.endpoint, 'Example/Model')
-    assert llmfit.manual_probe_target('ollama', local) is None
+    assert llmfit.manual_probe_target('cloud', local) is None
+    assert llmfit.manual_probe_target('ollama', local) == (local.endpoint, 'Example/Model')
     assert llmfit.manual_probe_target('llamacpp', replace(local, endpoint='http://10.0.0.1')) is None
     assert llmfit.manual_probe_target('llamacpp', replace(local, rows=())) is None
 
