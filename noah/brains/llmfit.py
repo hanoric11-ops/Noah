@@ -139,3 +139,46 @@ def match_installed(engine: str, recommendations: Iterable[Recommendation],
         matches.setdefault(model_id, estimate)
     return tuple(InstalledRecommendation(model_id, estimate) for model_id, estimate in matches.items()
                  if model_id not in conflicts)
+
+
+@dataclass(frozen=True)
+class RecommendationRow:
+    estimate: Recommendation
+    status: str
+    installed_model_id: str | None = None
+
+
+@dataclass(frozen=True)
+class RecommendationReport:
+    status: str
+    rows: tuple[RecommendationRow, ...] = ()
+
+
+def recommendation_report(engine: str, estimates: Iterable[Recommendation] | None,
+                          installed_ids: Iterable[str] | None) -> RecommendationReport:
+    """Build a read-only view; None inventory means it was not verified."""
+    if engine not in ('ollama', 'llamacpp'):
+        return RecommendationReport('unsupported_engine')
+    if estimates is None:
+        return RecommendationReport('llmfit_unavailable')
+    estimates = tuple(dict.fromkeys(estimates))
+    if not estimates:
+        return RecommendationReport('no_recommendations')
+    installed = None if installed_ids is None else set(installed_ids) - {'', 'auto', 'noah-local'}
+    matched = ({item.model_id for item in match_installed(engine, estimates, installed)}
+               if installed is not None else set())
+    rows = []
+    for estimate in estimates:
+        candidate = estimate.ollama_name if engine == 'ollama' else estimate.catalog_name
+        if not candidate:
+            status = 'no_engine_id'
+        elif installed is None:
+            status = 'inventory_unavailable'
+        elif candidate not in installed:
+            status = 'not_installed'
+        elif candidate not in matched:
+            status = 'ambiguous'
+        else:
+            status = 'matched'
+        rows.append(RecommendationRow(estimate, status, candidate if status == 'matched' else None))
+    return RecommendationReport('ready', tuple(rows))

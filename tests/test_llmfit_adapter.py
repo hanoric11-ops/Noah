@@ -113,3 +113,28 @@ def test_match_against_real_local_http_inventory(engine, route, inventory, tag):
         finally:
             server.shutdown()
             thread.join()
+
+
+@pytest.mark.parametrize('inventory,status', [(None, 'inventory_unavailable'),
+                                               ([], 'not_installed'),
+                                               (['example:8b'], 'matched')])
+def test_recommendation_report_distinguishes_inventory_states(inventory, status):
+    estimates = llmfit._parse(payload(ollama_name='example:8b'))
+    report = llmfit.recommendation_report('ollama', estimates, inventory)
+    assert report.status == 'ready'
+    row, = report.rows
+    assert row.status == status
+    assert row.installed_model_id == ('example:8b' if status == 'matched' else None)
+    assert row.estimate == estimates[0]
+
+
+def test_recommendation_report_does_not_present_guess_or_ambiguous_id():
+    first, = llmfit._parse(payload(ollama_name='example:8b'))
+    second, = llmfit._parse(payload(name='Another/Model', ollama_name='example:8b'))
+    unmapped, = llmfit._parse(payload())
+    report = llmfit.recommendation_report('ollama', [first, first, second, unmapped], ['example:8b'])
+    assert [row.status for row in report.rows] == ['ambiguous', 'ambiguous', 'no_engine_id']
+    assert all(row.installed_model_id is None for row in report.rows)
+    assert llmfit.recommendation_report('ollama', None, []).status == 'llmfit_unavailable'
+    assert llmfit.recommendation_report('ollama', [], []).status == 'no_recommendations'
+    assert llmfit.recommendation_report('cloud', [first], []).status == 'unsupported_engine'
