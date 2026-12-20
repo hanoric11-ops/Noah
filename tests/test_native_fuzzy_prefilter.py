@@ -106,7 +106,7 @@ def test_fileindex_native_batches_match_python_fallback(tmp_path, monkeypatch):
     if not native_core.native_status().get("index_fuzzy_prefilter_loaded"):
         pytest.skip("native fuzzy prefilter is not built")
 
-    index = fileindex.FileIndex(tmp_path / "fuzzy.db", cfg={"index_enabled": False})
+    index = fileindex.FileIndex(tmp_path / "fuzzy.db", cfg={"index_enabled": False, "index_roots": ["/synthetic"]})
     rows = []
     names = (
         "documento_000001.txt",

@@ -10,7 +10,7 @@ def test_fuzzy_scan_uses_quick_ratio_upper_bound_before_full_match(tmp_path, mon
 
     from noah import fileindex
 
-    index = fileindex.FileIndex(tmp_path / "files.db", cfg={"index_enabled": False})
+    index = fileindex.FileIndex(tmp_path / "files.db", cfg={"index_enabled": False, "index_roots": ["/synthetic"]})
     good_path = "/synthetic/qzvornotfounded.txt"
     far_path = "/synthetic/documento_000001.txt"
     rows = []
@@ -56,7 +56,7 @@ def test_fuzzy_scan_native_path_returns_same_match(tmp_path, monkeypatch):
 
     from noah import fileindex
 
-    index = fileindex.FileIndex(tmp_path / "files.db", cfg={"index_enabled": False})
+    index = fileindex.FileIndex(tmp_path / "files.db", cfg={"index_enabled": False, "index_roots": ["/synthetic"]})
     good_path = "/synthetic/qzvornotfounded.txt"
     far_path = "/synthetic/documento_000001.txt"
     rows = []
