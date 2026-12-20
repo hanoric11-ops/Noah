@@ -57,7 +57,7 @@ def _apply_installer_prefs(cfg: dict) -> None:
         return
     try:
         from noah.paths import data_root
-        cands = [Path(app_data_dir()) / "installer_prefs.json", BASE_DIR / "installer_prefs.json", data_root() / "installer_prefs.json"]
+        cands = [BASE_DIR / "installer_prefs.json", Path(app_data_dir()) / "installer_prefs.json", data_root() / "installer_prefs.json"]
     except Exception:
         cands = [BASE_DIR / "installer_prefs.json"]
     for p in cands:
@@ -77,7 +77,7 @@ def _apply_installer_prefs(cfg: dict) -> None:
             continue
         if not isinstance(prefs, dict):
             continue
-        if prefs.get("models_dir") and not (cfg.get("brains") or {}).get("models_dir"):
+        if isinstance(prefs.get("models_dir"), str) and prefs["models_dir"].strip():
             cfg.setdefault("brains", {})["models_dir"] = str(prefs["models_dir"]).strip()
         sp = str(prefs.get("setup_profile") or "").strip().lower()
         if sp in ("recommended", "lite", "performance", "manual"):
@@ -599,9 +599,13 @@ def load(*, strict_policy: bool = False) -> dict:
             supervisor = raw.get("supervisor", {})
             if not isinstance(supervisor, dict) or type(supervisor.get("isolated_worker", True)) is not bool:
                 raise ValueError("Invalid supervisor configuration")
-        cfg = deep_merge(DEFAULTS, raw)
-        if not raw:
-            _apply_installer_prefs(cfg)
+        # The bundled template is not a user configuration. Installer choices
+        # override it, but existing explicit user values always win on upgrades.
+        bundled = rpath == RESOURCE_DIR / "config.default.json"
+        cfg = deep_merge(DEFAULTS, raw if bundled else {})
+        _apply_installer_prefs(cfg)
+        if not bundled:
+            cfg = deep_merge(cfg, raw)
     try:
         _migrate_profiles(cfg)
     except Exception:
