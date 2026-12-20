@@ -304,6 +304,7 @@ def process_bus_message(
                     secret=str(rel.get("secret") or ""),
                     node_id=str(rel.get("node_id") or "default"),
                     trusted_devices=list(rel.get("trusted_devices") or []),
+                    require_trusted_device=rel.get("require_trusted_device") is True,
                     client_key=str(rel.get("client_key") or ""),
                 )
             bus.send({

@@ -376,6 +376,7 @@ DEFAULTS: dict = {
             "secret": "",            # общий HMAC-секрет с relay/noah_relay.py
             "client_key": "",        # опциональный заголовок X-Relay-Key
             "node_id": "default",
+            "require_trusted_device": False,  # True: пустой список закрывает доступ к пульту
             "trusted_devices": [],   # необязательный список ID доверенных устройств
         },
     },

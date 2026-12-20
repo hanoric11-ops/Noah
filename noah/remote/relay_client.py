@@ -163,6 +163,7 @@ def verify_tunnel_client_auth(
     local_token: str,
     trusted_devices: list[str] | tuple[str, ...] | None = None,
     method: str = "",
+    require_trusted_device: bool = False,
 ) -> tuple[bool, int, str]:
     """Сквозная проверка токена устройства и опционального trusted_devices на ПК."""
     if not local_token:
@@ -235,6 +236,8 @@ def verify_tunnel_client_auth(
         return True, 200, ""
 
     allowed_devs = [str(d).strip() for d in (trusted_devices or ()) if str(d).strip()]
+    if require_trusted_device and not allowed_devs:
+        return False, 403, "Список доверенных устройств пуст; доступ пульта закрыт"
     if allowed_devs:
         dev_id = norm_hdrs.get("x-noah-device-id", "").strip()
         if not dev_id and query:
@@ -269,6 +272,7 @@ class RelayTunnelClient:
         local_port: int = 8800,
         local_token: str = "",
         trusted_devices: list[str] | None = None,
+        require_trusted_device: bool = False,
         client_key: str = "",
         reconnect_min_s: float = 2.0,
         reconnect_max_s: float = 30.0,
@@ -280,6 +284,7 @@ class RelayTunnelClient:
         self.local_port = int(local_port or 8800)
         self.local_token = str(local_token or "").strip()
         self.trusted_devices = list(trusted_devices or [])
+        self.require_trusted_device = require_trusted_device is True
         self.client_key = str(client_key or "").strip()
         self.reconnect_min_s = max(0.5, float(reconnect_min_s))
         self.reconnect_max_s = max(self.reconnect_min_s, float(reconnect_max_s))
@@ -307,6 +312,7 @@ class RelayTunnelClient:
         local_port: int = 8800,
         local_token: str = "",
         trusted_devices: list[str] | None = None,
+        require_trusted_device: bool | None = None,
         client_key: str = "",
     ) -> None:
         self.raw_url = str(url or "").strip()
@@ -318,6 +324,8 @@ class RelayTunnelClient:
             self.local_token = str(local_token).strip()
         if trusted_devices is not None:
             self.trusted_devices = list(trusted_devices)
+        if require_trusted_device is not None:
+            self.require_trusted_device = require_trusted_device is True
         self.client_key = str(client_key or "").strip()
 
     def start(self) -> bool:
@@ -361,6 +369,7 @@ class RelayTunnelClient:
         return {
             "configured": self.is_configured(),
             "connected": bool(self.connected),
+            "require_trusted_device": self.require_trusted_device,
             "ws_url": self.ws_url,
             "public_url": relay_http_base_url(self.raw_url),
             "node_id": self.node_id,
@@ -407,6 +416,7 @@ class RelayTunnelClient:
             headers=headers,
             local_token=self.local_token,
             trusted_devices=self.trusted_devices,
+            require_trusted_device=self.require_trusted_device,
             method=method,
         )
         if not ok_auth:

@@ -414,6 +414,7 @@ def configure_relay(
     secret: str = "",
     node_id: str = "default",
     trusted_devices: list[str] | None = None,
+    require_trusted_device: bool = False,
     client_key: str = "",
     local_port: int | None = None,
     local_token: str = "",
@@ -452,6 +453,7 @@ def configure_relay(
         local_port=port,
         local_token=tok,
         trusted_devices=list(trusted_devices or []),
+        require_trusted_device=require_trusted_device,
         client_key=client_key,
     )
     client.start()
@@ -2880,6 +2882,8 @@ class _Handler(BaseHTTPRequestHandler):
                 secret=str(body.get("secret") or rc.get("secret") or ""),
                 node_id=str(body.get("node_id") or rc.get("node_id") or "default"),
                 trusted_devices=td,
+                require_trusted_device=_strict_bool(body.get("require_trusted_device"),
+                                                   default=rc.get("require_trusted_device") is True),
                 client_key=str(body.get("client_key") or rc.get("client_key") or ""),
             )
             self._json(200, {"ok": True, "relay": st})
@@ -3464,6 +3468,7 @@ class RemoteServer:
                 secret=str(rc.get("secret") or ""),
                 node_id=str(rc.get("node_id") or "default"),
                 trusted_devices=list(rc.get("trusted_devices") or []),
+                require_trusted_device=rc.get("require_trusted_device") is True,
                 client_key=str(rc.get("client_key") or ""),
                 local_port=self.port,
                 local_token=self.state._token,
