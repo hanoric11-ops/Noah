@@ -22,6 +22,11 @@ on:
         required: false
         type: boolean
         default: false
+      upgrade_smoke:
+        description: 'Проверить обновление с предыдущего установщика, подготовленного на Windows-раннере'
+        required: false
+        type: boolean
+        default: false
       include_apk:
         description: 'Параллельно собрать и проверить NoahMobile.apk в эмуляторе'
         required: false
@@ -180,6 +185,9 @@ jobs:
         shell: powershell
         env:
           QT_QPA_PLATFORM: offscreen
+          UPGRADE_SMOKE: ${{ inputs.upgrade_smoke && 'true' || 'false' }}
+          PREVIOUS_INSTALLER: ${{ vars.NOAH_PREVIOUS_INSTALLER }}
+          PREVIOUS_INSTALLER_SHA256: ${{ vars.NOAH_PREVIOUS_INSTALLER_SHA256 }}
         run: |
           $ErrorActionPreference = 'Stop'
           $appId = '{8A9D5F24-6E41-4A1E-9C35-48E72A93D038}_is1'
@@ -203,15 +211,53 @@ jobs:
             $p = Start-Process -FilePath $file -ArgumentList $arguments -Wait -PassThru
             if ($p.ExitCode -ne 0) { throw "$file returned exit code $($p.ExitCode)" }
           }
+          $upgrade = $env:UPGRADE_SMOKE -eq 'true'
+          if ($upgrade) {
+            if ([string]::IsNullOrWhiteSpace($env:PREVIOUS_INSTALLER) -or
+                -not (Test-Path -LiteralPath $env:PREVIOUS_INSTALLER -PathType Leaf) -or
+                $env:PREVIOUS_INSTALLER_SHA256 -notmatch '^[a-fA-F0-9]{64}$') {
+              throw 'Set NOAH_PREVIOUS_INSTALLER and NOAH_PREVIOUS_INSTALLER_SHA256 before running upgrade smoke.'
+            }
+            $previous = Join-Path $env:RUNNER_TEMP "noah_previous_$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.exe"
+            Copy-Item -LiteralPath $env:PREVIOUS_INSTALLER -Destination $previous
+            if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne $env:PREVIOUS_INSTALLER_SHA256) {
+              Remove-Item -LiteralPath $previous -Force
+              throw 'Previous installer hash mismatch'
+            }
+          }
           try {
+            if ($upgrade) {
+              Invoke-Checked $previous "$flags /DIR=`"$target`" /LOG=`"$log.previous`""
+              if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Previous Noah.exe is missing' }
+              $oldVersion = [version](Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
+              $newVersion = [version](Get-Content -Raw VERSION.txt).Trim()
+              if ($oldVersion -ge $newVersion) { throw "Expected previous version < $newVersion, got $oldVersion" }
+              New-Item -ItemType Directory -Force -Path $env:NOAH_DATA_DIR | Out-Null
+              $env:NOAH_CONFIG_PATH = Join-Path $env:NOAH_DATA_DIR 'config.json'
+              Set-Content -LiteralPath $env:NOAH_CONFIG_PATH -Encoding ASCII -Value '{"ui":{"show_avatar":false}}'
+              $marker = Join-Path $env:NOAH_DATA_DIR 'upgrade-marker.txt'
+              Set-Content -LiteralPath $marker -Encoding ASCII -Value 'preserve-me'
+              $configHash = (Get-FileHash -LiteralPath $env:NOAH_CONFIG_PATH).Hash
+              $markerHash = (Get-FileHash -LiteralPath $marker).Hash
+            }
             foreach ($phase in @('install', 'reinstall')) {
               Invoke-Checked $setup[0].FullName "$flags /DIR=`"$target`" /LOG=`"$log.$phase`""
               foreach ($file in @('Noah.exe', 'unins000.exe', 'installer_prefs.json', 'THIRD_PARTY_NOTICES.md', 'LICENSES')) {
                 if (-not (Test-Path (Join-Path $target $file))) { throw "Missing installed resource: $file" }
               }
               Invoke-Checked $exe '--smoke-check'
+              if ($upgrade) {
+                if ([version](Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -ne $newVersion) {
+                  throw 'Installed Noah.exe did not upgrade to the target version'
+                }
+                if ((Get-FileHash -LiteralPath $env:NOAH_CONFIG_PATH).Hash -ne $configHash -or
+                    (Get-FileHash -LiteralPath $marker).Hash -ne $markerHash) {
+                  throw 'Upgrade modified the existing config or user-data marker'
+                }
+              }
             }
           } finally {
+            if ($upgrade -and (Test-Path -LiteralPath $previous)) { Remove-Item -LiteralPath $previous -Force }
             if (Test-Path $uninstaller) {
               Invoke-Checked $uninstaller '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
               if (Test-Path $exe) { throw 'Noah.exe remains after uninstall' }
