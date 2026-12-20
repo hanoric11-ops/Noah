@@ -111,3 +111,50 @@ def test_restart_on_new_port_keeps_existing_listener_on_bind_failure(monkeypatch
     finally:
         original.stop()
         replacement.stop()
+
+
+def test_fresh_process_uses_saved_remote_port_for_listener_and_pairing(tmp_path, monkeypatch):
+    import os
+    import socket
+    import subprocess
+    import sys
+    from pathlib import Path
+    from noah import config
+
+    config_path = tmp_path / 'settings.json'
+    monkeypatch.setenv('NOAH_CONFIG_PATH', str(config_path))
+    with socket.socket() as reservation:
+        reservation.bind(('127.0.0.1', 0))
+        port = reservation.getsockname()[1]
+        cfg = config.load()
+        cfg.setdefault('remote', {})['port'] = port
+        config.save(cfg)
+
+    subprocess.run([sys.executable, '-c', '''
+import http.client
+import sys
+from urllib.parse import parse_qs, urlsplit
+from noah import config, remote
+
+expected = int(sys.argv[1])
+cfg = config.load()
+assert cfg['remote']['port'] == expected
+remote._RemoteState.start = lambda self: None
+remote._RemoteState.stop = lambda self: None
+server = remote.RemoteServer(port=cfg['remote']['port'], token='test-token',
+                             relay_cfg={'enabled': False})
+try:
+    server.start()
+    assert server.listening and server.port == expected
+    uri = remote.build_mobile_connect_uri(lan_host='127.0.0.1', token='test-token')
+    host = parse_qs(urlsplit(uri).query)['lan'][0]
+    assert host == f'127.0.0.1:{expected}'
+    conn = http.client.HTTPConnection(host, timeout=3)
+    try:
+        conn.request('GET', '/api/status', headers={'X-Noah-Token': 'test-token'})
+        assert conn.getresponse().status == 200
+    finally:
+        conn.close()
+finally:
+    server.stop()
+''', str(port)], cwd=Path(__file__).resolve().parents[1], env=os.environ.copy(), check=True, timeout=20)
