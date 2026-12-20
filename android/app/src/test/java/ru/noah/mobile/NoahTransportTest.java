@@ -80,6 +80,17 @@ public class NoahTransportTest {
     }
 
     @Test
+    public void pairingRequiresExactRouteAndIgnoresUriFragment() {
+        assertNull(NoahTransport.parseConnectConfig("noah://connection?lan=10.0.2.2:8800"));
+        assertNull(NoahTransport.parseConnectConfig("noah://connect/other?lan=10.0.2.2:8800"));
+        NoahTransport.ConnectConfig cfg = NoahTransport.parseConnectConfig(
+                "noah://connect?lan=10.0.2.2:8800&token=a%23b#&device=ignored");
+        assertNotNull(cfg);
+        assertEquals("a#b", cfg.token);
+        assertEquals("", cfg.deviceId);
+    }
+
+    @Test
     public void probeStatusDetailedValidatesHeadersAndHttpErrorCodes() throws Exception {
         final AtomicReference<String> gotTok = new AtomicReference<>("");
         final AtomicReference<String> gotKey = new AtomicReference<>("");

@@ -69,10 +69,8 @@ def apply_runtime_config(
     if getattr(core, "_fileindex", None) is not None:
         try:
             fcfg = cfg.get("files", {}) or {}
-            if bool(fcfg.get("index_enabled", True)):
-                core._fileindex.reconfigure(fcfg)
-            else:
-                core._fileindex.cfg = fcfg
+            core._fileindex.reconfigure(fcfg)
+            if not bool(fcfg.get("index_enabled", True)):
                 core._fileindex.stop()
         except Exception as exc:
             journal_log("ядро", "fileindex_reload_error",

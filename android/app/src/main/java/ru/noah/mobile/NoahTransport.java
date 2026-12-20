@@ -253,12 +253,13 @@ final class NoahTransport {
                 ConnectConfig cfg = new ConnectConfig(mode, host, relay, tok, rkey, node, dev, tgTok, tgChat);
                 return cfg.hasAnyEndpoint() ? cfg : null;
             }
-            if (s.toLowerCase(Locale.US).startsWith("noah://connect")) {
+            if (s.toLowerCase(Locale.US).startsWith("noah://connect?")) {
                 int qIdx = s.indexOf('?');
                 if (qIdx < 0) {
                     return null;
                 }
-                String query = s.substring(qIdx + 1);
+                int fragment = s.indexOf('#', qIdx + 1);
+                String query = s.substring(qIdx + 1, fragment < 0 ? s.length() : fragment);
                 String mode = "", host = "", relay = "", tok = "", rkey = "",
                         node = "", dev = "", tgTok = "", tgChat = "";
                 for (String pair : query.split("&")) {

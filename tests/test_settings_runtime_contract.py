@@ -48,6 +48,8 @@ def test_persisted_configuration_reaches_live_services(tmp_path, monkeypatch):
     assert screen.enabled is False and screen.interval == 30
     screen.stop.assert_called_once_with()
     index.stop.assert_called_once_with()
+    index.reconfigure.assert_called_once_with(persisted["files"])
+    index.reconfigure.reset_mock()
     voice.on_config_updated.assert_called_once_with(persisted)
     engine.reconfigure.assert_called_once_with(persisted)
 
