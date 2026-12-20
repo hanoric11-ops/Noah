@@ -457,8 +457,12 @@ def serve_forever(
                 token=_HUB_TOKEN,
             )
             _r_msg = remote_srv.start()
-            core._remote_srv = remote_srv
-            journal_log("ядро", "remote_started", detail=_r_msg)
+            if remote_srv.listening:
+                core._remote_srv = remote_srv
+                journal_log("ядро", "remote_started", detail=_r_msg)
+            else:
+                journal_log("ядро", "remote_start_error", detail=_r_msg, level="w")
+                remote_srv = None
         except Exception as _re:
             journal_log("ядро", "remote_start_error",
                         detail=f"{type(_re).__name__}: {_re}", level="w")

@@ -77,3 +77,37 @@ def test_pending_remote_port_does_not_redirect_pairing_from_live_listener(monkey
     finally:
         server.stop()
     assert effective_remote_port(cfg) == cfg['remote']['port']
+
+
+def test_restart_on_new_port_keeps_existing_listener_on_bind_failure(monkeypatch):
+    from unittest.mock import Mock
+    from noah import remote
+
+    relay = Mock(return_value={})
+    monkeypatch.setattr(remote, 'configure_relay', relay)
+    monkeypatch.setattr(_RemoteState, 'start', lambda self: None)
+    monkeypatch.setattr(_RemoteState, 'stop', lambda self: None)
+    original = RemoteServer(port=0, token='original', relay_cfg={'enabled': False})
+    replacement = RemoteServer(port=0, token='original', relay_cfg={
+        'enabled': True, 'url': 'https://relay.example', 'secret': 'test',
+    })
+    try:
+        original.start()
+        collision = RemoteServer(port=original.port, token='different', relay_cfg={'enabled': False})
+        assert 'не удалось запустить' in collision.start()
+        assert not collision.listening and original.listening
+        assert remote.effective_remote_port({}) == original.port
+        assert request(original, '/api/status', 'X-Noah-Token', 'original') == 200
+        relay.assert_not_called()
+
+        # Start on another port, then shut down the original listener. Even an
+        # overlap must not unset the new server or its relay target.
+        replacement.start()
+        assert replacement.listening and replacement.port != original.port
+        original.stop()
+        assert remote.effective_remote_port({}) == replacement.port
+        assert relay.call_args.kwargs['local_port'] == replacement.port
+        assert request(replacement, '/api/status', 'X-Noah-Token', 'original') == 200
+    finally:
+        original.stop()
+        replacement.stop()

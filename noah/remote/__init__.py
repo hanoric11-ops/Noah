@@ -3453,18 +3453,27 @@ class RemoteServer:
         self._relay_cfg = dict(relay_cfg) if isinstance(relay_cfg, dict) else None
         self.state = _RemoteState(bus_url, token)
 
+    @property
+    def listening(self) -> bool:
+        return self._http is not None and self._thread is not None and self._thread.is_alive()
+
     def start(self) -> str:
         global _ACTIVE_SERVER
         if self._http is not None:
             return f"Пульт уже запущен на порту {self.port}"
-        self.state.start()
         try:
             handler = type("RemoteRequestHandler", (_Handler,), {"state": self.state})
             self._http = ThreadingHTTPServer(("0.0.0.0", self.port), handler)
             self.port = int(self._http.server_address[1])
         except OSError as exc:
-            self.state.stop()
             return f"Пульт: не удалось запустить порт {self.port} — {exc}"
+        try:
+            self.state.start()
+        except Exception:
+            self._http.server_close()
+            self._http = None
+            self.state.stop()
+            raise
         self._thread = threading.Thread(
             target=self._http.serve_forever, daemon=True, name="noah-remote",
         )
