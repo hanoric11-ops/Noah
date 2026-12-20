@@ -37,6 +37,10 @@ class _PanelBusActionNotificationHandlersMixin:
                 pass
 
     def _handle_bus_notify_show(self, msg: dict, mtype: str) -> None:
+        profile = msg.get("profile")
+        active = getattr(self, "_profile_v", None) or (self.cfg.get("profiles") or {}).get("active") or "default"
+        if profile and profile != active:
+            return
         text = str(msg.get("text", ""))
         title = str(msg.get("title", "Ной"))
         self._show_banner(title, text)          # плашка в окне — точно видна
