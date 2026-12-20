@@ -23,7 +23,7 @@ on:
         type: boolean
         default: false
       include_apk:
-        description: 'Также собрать и приложить NoahMobile.apk к релизу'
+        description: 'Параллельно собрать и проверить NoahMobile.apk в эмуляторе'
         required: false
         type: boolean
         default: true
@@ -272,72 +272,10 @@ jobs:
 
   build_apk:
     if: startsWith(github.ref, 'refs/tags/') || inputs.include_apk
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout
-        shell: bash
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE" 2>/dev/null || true
-          if [ ! -d .git ]; then git init -q .; fi
-          URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          if git remote get-url origin >/dev/null 2>&1; then git remote set-url origin "$URL"; else git remote add origin "$URL"; fi
-          git fetch --depth 1 origin "$GITHUB_SHA" || git fetch --depth 1 origin "$GITHUB_REF"
-          git checkout --force FETCH_HEAD
-
-      - name: Setup Java 17 (Temurin)
-        run: |
-          JH="${JAVA_HOME_17_X64:-}"
-          if [ -z "$JH" ] || [ ! -d "$JH" ]; then
-            JH="$(ls -d /usr/lib/jvm/*17* 2>/dev/null | head -n 1 || true)"
-          fi
-          if [ -z "$JH" ] || [ ! -d "$JH" ]; then
-            echo "::error::JDK 17 not found on runner"
-            exit 1
-          fi
-          echo "JAVA_HOME=$JH" >> "$GITHUB_ENV"
-          echo "$JH/bin" >> "$GITHUB_PATH"
-          "$JH/bin/java" -version
-
-      - name: Настройка Android SDK 34 и лицензий
-        run: |
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "sdk.dir=$SDK_ROOT" > android/local.properties
-          SDKMGR="$(find "$SDK_ROOT" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
-          if [ -n "$SDKMGR" ]; then
-            yes | "$SDKMGR" --licenses >/dev/null 2>&1 || true
-            "$SDKMGR" "platforms;android-34" "build-tools;34.0.0" || true
-          fi
-
-      - name: Setup Gradle 8.7
-        run: |
-          GRADLE_VERSION=8.7
-          if command -v gradle >/dev/null 2>&1 && gradle --version 2>/dev/null | grep -q "Gradle $GRADLE_VERSION"; then
-            echo "Gradle $GRADLE_VERSION already on PATH"
-          else
-            curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o "$RUNNER_TEMP/gradle.zip"
-            unzip -q -o "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
-            echo "$RUNNER_TEMP/gradle-${GRADLE_VERSION}/bin" >> "$GITHUB_PATH"
-            "$RUNNER_TEMP/gradle-${GRADLE_VERSION}/bin/gradle" --version | head -n 5
-          fi
-
-      - name: Сборка и тесты NoahMobile.apk (Gradle, android/)
-        run: |
-          gradle -p android testDebugUnitTest --no-daemon --stacktrace
-          gradle -p android assembleDebug --no-daemon --stacktrace
-          cp android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/debug/NoahMobile.apk
-
-      - name: Артефакт NoahMobile.apk
-        if: startsWith(github.ref, 'refs/tags/') || inputs.publish_release || inputs.upload_artifacts
-        uses: ./.github/actions/upload-artifact
-        with:
-          name: NoahMobile-apk
-          path: android/app/build/outputs/apk/debug/NoahMobile.apk
-          if-no-files-found: error
+    uses: ./.github/workflows/build_apk.yml
+    with:
+      run_emulator_test: true
+      upload_artifacts: ${{ startsWith(github.ref, 'refs/tags/') || inputs.publish_release || inputs.upload_artifacts }}
 
   publish_release:
     needs: [build, build_apk]
