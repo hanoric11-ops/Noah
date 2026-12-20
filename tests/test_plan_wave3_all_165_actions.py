@@ -166,6 +166,7 @@ def test_wave3_all_165_actions_safe_confirm_and_dynamic(tmp_path, monkeypatch):
     cfg_state = {
         "brains": {"route_mode": "local_first", "local": {"enabled": True, "provider": "llamacpp"}},
         "actions": {"overrides": {}},
+        "supervisor": {"isolated_worker": False},
         "studio": {"comfy": "http://127.0.0.1:18188", "moneyprinter": "http://127.0.0.1:18080"},
         "n8n": {"url": "http://127.0.0.1:15678", "api_key": ""},
         "telegram": {"token": "", "chat_id": ""},
@@ -173,7 +174,7 @@ def test_wave3_all_165_actions_safe_confirm_and_dynamic(tmp_path, monkeypatch):
         "gmail": {"client_id": "", "client_secret": ""},
         "email": {"accounts": []},
     }
-    monkeypatch.setattr(cfgmod, "load", lambda: json.loads(json.dumps(cfg_state)))
+    monkeypatch.setattr(cfgmod, "load", lambda *, strict_policy=False: json.loads(json.dumps(cfg_state)))
     monkeypatch.setattr(cfgmod, "save", lambda c: cfg_state.clear() or cfg_state.update(json.loads(json.dumps(c))))
 
     # Защитные заглушки ТОЛЬКО для реальных внешних выходов в ОС / сеть

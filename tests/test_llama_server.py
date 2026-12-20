@@ -114,6 +114,7 @@ def test_ensure_for_config_no_model(monkeypatch):
                              "model": "", "port": 8080, "num_ctx": 4096}},
     })
     monkeypatch.setattr("noah.modelstore.model_path_for_selected", lambda: None)
+    monkeypatch.setattr("noah.brains.local_catalog.find_running_llama_endpoint", lambda *_: None)
     out = ls.ensure_for_config()
     assert out["started"] is False
     assert "не установлена" in out["reason"]

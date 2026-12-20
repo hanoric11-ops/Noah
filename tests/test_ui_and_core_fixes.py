@@ -1230,6 +1230,7 @@ def test_hardware_device_selectors_and_live_reconfigure(monkeypatch, tmp_path):
         "brains": {"local": {"enabled": True, "provider": "llamacpp", "port": 8089, "num_ctx": 4096, "num_gpu": 16}}
     })
     monkeypatch.setattr("noah.modelstore.model_path_for_selected", lambda: model_file)
+    monkeypatch.setattr("noah.brains.local_catalog.find_running_llama_endpoint", lambda *_: None)
     monkeypatch.setattr(ls, "is_up", lambda port=8080, host="127.0.0.1", timeout=1.5: False)
     monkeypatch.setattr(ls, "start", lambda p, port=8080, host="127.0.0.1", ctx=4096, n_gpu_layers=None: seen_start.update({"ngl": n_gpu_layers}))
     res = ls.ensure_for_config()
