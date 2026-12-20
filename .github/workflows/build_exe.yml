@@ -17,6 +17,11 @@ on:
         required: false
         type: string
         default: 'v1.0'
+      upload_artifacts:
+        description: 'Загрузить бинарники в Actions без публикации релиза'
+        required: false
+        type: boolean
+        default: false
       include_apk:
         description: 'Также собрать и приложить NoahMobile.apk к релизу'
         required: false
@@ -228,6 +233,7 @@ jobs:
             });
 
       - name: Артефакты установщика, сборки Windows и Portable ZIP
+        if: startsWith(github.ref, 'refs/tags/') || inputs.publish_release || inputs.upload_artifacts
         uses: ./.github/actions/upload-artifact
         with:
           name: Noah-release-bundle
@@ -236,7 +242,6 @@ jobs:
             dist/Noah-win64.zip
             build/Noah_Setup.iss
             data/release/Noah-v*-portable.zip
-            data/release/SHA256SUMS.txt
           if-no-files-found: error
 
   build_apk:
@@ -301,6 +306,7 @@ jobs:
           cp android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/debug/NoahMobile.apk
 
       - name: Артефакт NoahMobile.apk
+        if: startsWith(github.ref, 'refs/tags/') || inputs.publish_release || inputs.upload_artifacts
         uses: ./.github/actions/upload-artifact
         with:
           name: NoahMobile-apk
@@ -380,12 +386,25 @@ jobs:
 
       - name: Подготовить плоский каталог файлов релиза
         shell: bash
+        env:
+          APK_RESULT: ${{ needs.build_apk.result }}
         run: |
           mkdir -p flat_assets
-          find release_assets -type f -exec cp {} flat_assets/ \;
+          bundle=release_assets/Noah-release-bundle
+          cp "$bundle"/dist/Noah-Setup-v*.exe "$bundle"/dist/Noah-win64.zip \
+             "$bundle"/build/Noah_Setup.iss "$bundle"/data/release/Noah-v*-portable.zip flat_assets/
+          if [ "$APK_RESULT" = success ]; then
+            cp release_assets/NoahMobile-apk/NoahMobile.apk flat_assets/
+          fi
+          (
+            cd flat_assets
+            sha256sum -- * > ../SHA256SUMS.txt
+            mv ../SHA256SUMS.txt .
+            sha256sum --check SHA256SUMS.txt
+          )
           ls -lh flat_assets/
 
-      - name: Опубликовать GitHub Release (атомарно)
+      - name: Опубликовать GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
