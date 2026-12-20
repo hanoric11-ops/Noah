@@ -23,3 +23,35 @@ def test_invalid_policy_blocks_dispatch_even_with_confirmation(tmp_path, monkeyp
     ok, message = builder._run_step(WorkflowStep(id='x', title='test', action_name=name), {}, False)
     assert not ok and 'недоступна' in message
     assert not calls
+
+
+@pytest.mark.parametrize('ping_ok', [None, False, True])
+def test_protected_execution_requires_configured_supervisor(tmp_path, monkeypatch, ping_ok):
+    from types import SimpleNamespace
+    from noah.supervisor_worker import SupervisorIpcClient
+
+    config_path = tmp_path / 'config.json'
+    config_path.write_text('{}', encoding='utf-8')
+    monkeypatch.setattr(config, '_resolve_read_path', lambda: config_path)
+    probe = []
+
+    def from_data_dir(path, timeout):
+        probe.append(timeout)
+        return None if ping_ok is None else SimpleNamespace(ping=lambda: {'ok': ping_ok})
+
+    monkeypatch.setattr(SupervisorIpcClient, 'from_data_dir', from_data_dir)
+    calls = []
+    monkeypatch.setitem(REGISTRY, 'protected_test', Action(
+        name='protected_test', description='test', parameters={}, risk='confirm',
+        func=lambda: calls.append(True) or 'done', enforce_authorization=True,
+    ))
+    assert 'подтверждение' in execute('protected_test', {}) and not probe
+    result = execute('protected_test', {}, confirmed=True)
+    assert probe == [0.5]
+    if ping_ok:
+        assert result == 'done' and calls == [True]
+    else:
+        assert 'не отвечает' in result and not calls
+    config_path.write_text('{"supervisor":{"isolated_worker":false}}', encoding='utf-8')
+    assert execute('protected_test', {}, confirmed=True) == 'done'
+    assert probe == [0.5]

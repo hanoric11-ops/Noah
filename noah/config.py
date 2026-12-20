@@ -596,6 +596,9 @@ def load(*, strict_policy: bool = False) -> dict:
             actions = raw.get("actions", {})
             if not isinstance(actions, dict) or not isinstance(actions.get("overrides", {}), dict):
                 raise ValueError("Invalid action permissions")
+            supervisor = raw.get("supervisor", {})
+            if not isinstance(supervisor, dict) or type(supervisor.get("isolated_worker", True)) is not bool:
+                raise ValueError("Invalid supervisor configuration")
         cfg = deep_merge(DEFAULTS, raw)
         if not raw:
             _apply_installer_prefs(cfg)

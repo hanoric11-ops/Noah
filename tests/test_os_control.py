@@ -104,8 +104,12 @@ def _install_fake(
     security_adapter=None,
     service_adapter=None,
 ):
+    from types import SimpleNamespace
     from noah.actions import os_control
+    from noah.supervisor_worker import SupervisorIpcClient
 
+    monkeypatch.setattr(SupervisorIpcClient, "from_data_dir", lambda *args, **kwargs:
+                        SimpleNamespace(ping=lambda: {"ok": True}))
     monkeypatch.setattr(os_control, "get_theme_adapter", lambda: adapter)
     monkeypatch.setattr(
         os_control, "get_application_inventory_adapter", lambda: inventory_adapter,

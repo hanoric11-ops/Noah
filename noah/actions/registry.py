@@ -149,6 +149,18 @@ def execute(
         if risk == "confirm" and confirmed is not True:
             return f"Действие «{name}» не выполнено: требуется отдельное подтверждение пользователя."
 
+        if (policy_cfg.get("supervisor") or {}).get("isolated_worker") is True:
+            try:
+                from noah.paths import app_data_dir
+                from noah.supervisor_worker import SupervisorIpcClient
+
+                client = SupervisorIpcClient.from_data_dir(app_data_dir(), timeout=0.5)
+                responding = client is not None and client.ping().get("ok") is True
+            except Exception:
+                responding = False
+            if not responding:
+                return "Изолированный Надзиратель не отвечает; защищённое действие не запущено."
+
     call_args = dict(action_args)
     if action.enforce_authorization:
         # Не доверяем одноимённому ключу от tool caller; разрешение существует
