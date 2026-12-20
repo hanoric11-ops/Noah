@@ -53,7 +53,8 @@ def _resolve_write_path() -> Path:
 
 def _apply_installer_prefs(cfg: dict) -> None:
     """Применить стартовые предпочтения от установщика Noah-Setup (если они ещё не применены)."""
-    if CONFIG_PATH != _DEFAULT_CONFIG_PATH or os.environ.get("PYTEST_CURRENT_TEST"):
+    if (CONFIG_PATH != _DEFAULT_CONFIG_PATH or os.environ.get("PYTEST_CURRENT_TEST")
+            or str(os.environ.get("NOAH_CONFIG_PATH") or "").strip()):
         return
     try:
         from noah.paths import data_root

@@ -213,11 +213,24 @@ def main() -> int:
                     if sa is not None:
                         sa.ensureWidgetVisible(win.plugins_list)
                         _pump(app, 40)
-                    row_idx = next(
-                        i for i in range(win.plugins_list.count())
-                        if str(win.plugins_list.item(i).data(Qt.UserRole) or "") == "ui-click-plugin"
+                    installed = [p for p in win._plugins_cache
+                                 if p.get("name") == "ui-click-plugin" and not p.get("builtin")]
+                    assert len(installed) == 1 and installed[0].get("path"), (
+                        f"Ожидался один установленный источник: {installed!r}"
                     )
-                    _click_list_row(QTest, Qt, win.plugins_list, row_idx)
+                    plugin_path = installed[0]["path"]
+
+                    def _click_installed_plugin():
+                        rows = [i for i in range(win.plugins_list.count())
+                                if win.plugins_list.item(i).data(Qt.UserRole) == plugin_path]
+                        assert len(rows) == 1, f"Источник {plugin_path!r}: найденные строки {rows!r}"
+                        _click_list_row(QTest, Qt, win.plugins_list, rows[0])
+                        selected = win._plugin_current()
+                        assert selected and selected.get("path") == plugin_path, (
+                            f"После клика выбран другой источник: {selected!r}"
+                        )
+
+                    _click_installed_plugin()
                     _pump(app, 60)
                     assert "ui-click-plugin" in win.plugins_detail.text()
                     assert "ui-click-skill" in win.plugins_detail.text()
@@ -229,7 +242,7 @@ def main() -> int:
                     ok_off = _wait_until(
                         app,
                         lambda: any(
-                            p.get("name") == "ui-click-plugin" and p.get("enabled") is False
+                            p.get("path") == plugin_path and p.get("enabled") is False
                             for p in getattr(win, "_plugins_cache", [])
                         ),
                         5.0,
@@ -239,12 +252,12 @@ def main() -> int:
                     assert reg.get_skill("ui-click-skill") is None, "навык выключенного плагина остался активным"
 
                     # Переключение плагина ВКЛ обратно
-                    _click_list_row(QTest, Qt, win.plugins_list, row_idx)
+                    _click_installed_plugin()
                     QTest.mouseClick(win.btn_plugin_toggle, Qt.LeftButton)
                     ok_on = _wait_until(
                         app,
                         lambda: any(
-                            p.get("name") == "ui-click-plugin" and p.get("enabled") is True
+                            p.get("path") == plugin_path and p.get("enabled") is True
                             for p in getattr(win, "_plugins_cache", [])
                         ),
                         5.0,
@@ -274,11 +287,11 @@ def main() -> int:
                     if sa is not None:
                         sa.ensureWidgetVisible(win.btn_plugin_uninstall)
                         _pump(app, 40)
-                    _click_list_row(QTest, Qt, win.plugins_list, row_idx)
+                    _click_installed_plugin()
                     QTest.mouseClick(win.btn_plugin_uninstall, Qt.LeftButton)
                     ok_del = _wait_until(
                         app,
-                        lambda: not any(p.get("name") == "ui-click-plugin" for p in getattr(win, "_plugins_cache", [])),
+                        lambda: not any(p.get("path") == plugin_path for p in getattr(win, "_plugins_cache", [])),
                         5.0,
                     )
                     assert ok_del, "плагин не удалился по кнопке «Удалить плагин»"

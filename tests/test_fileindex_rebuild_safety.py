@@ -245,3 +245,35 @@ def test_reconfigured_roots_filter_persisted_rows_before_search_limits(tmp_path,
         assert [r['path'] for r in idx.search('quarterly', limit=20)] == [str(target)]
     finally:
         idx.close()
+
+
+def test_reset_to_default_hides_removed_roots_and_allows_current_folder(tmp_path, monkeypatch):
+    from noah import fileindex
+
+    default = tmp_path / 'default'
+    custom = tmp_path / 'custom'
+    elsewhere = tmp_path / 'elsewhere'
+    for folder in (default, custom, elsewhere):
+        folder.mkdir()
+        (folder / f'{folder.name}needle.txt').write_text('contentneedle', encoding='utf-8')
+    monkeypatch.setattr(fileindex, 'default_roots', lambda: [default])
+    db = tmp_path / 'index.db'
+    cfg = {'index_enabled': False}
+    index = fileindex.FileIndex(db, cfg={**cfg, 'index_roots': [str(default), str(custom)]})
+    try:
+        assert index.scan_folder(default) == 1
+        assert index.scan_folder(custom) == 1
+        assert len(index.search('needle')) == 2
+        index.reconfigure(cfg)
+        assert [r['name'] for r in index.search('needle')] == ['defaultneedle.txt']
+        assert index.scan_folder(custom) == 1
+        assert len(index.search('needle')) == 2
+        assert index.scan_folder(elsewhere) == 1
+        assert {r['name'] for r in index.search('needle')} == {'defaultneedle.txt', 'elsewhereneedle.txt'}
+    finally:
+        index.close()
+    index = fileindex.FileIndex(db, cfg=cfg)
+    try:
+        assert [r['name'] for r in index.search('needle')] == ['defaultneedle.txt']
+    finally:
+        index.close()

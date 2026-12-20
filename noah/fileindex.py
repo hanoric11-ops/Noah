@@ -395,7 +395,7 @@ class FileIndex:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.cfg = cfg or {}
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False, timeout=5.0)
-        self._search_roots = self._configured_search_roots()
+        self._search_scope = self._configured_search_scope()
         self._conn.create_function("in_search_roots", 1, self._in_search_roots)
         try:
             self._conn.execute("PRAGMA busy_timeout=5000")
@@ -540,8 +540,16 @@ class FileIndex:
     def scan_folder(self, folder: str | Path, max_depth: int = 5, limit_files: int = 5000) -> int:
         """Быстро доиндексировать одну открытую в проводнике папку."""
         p = Path(str(folder or "")).expanduser()
-        if not self._in_search_roots(str(p)) or not p.is_dir():
+        if not str(folder or "").strip() or not p.is_dir():
             return 0
+        with self._lock:
+            explicit, roots, _ = self._search_scope
+            if explicit and not self._in_search_roots(str(p)):
+                return 0
+            if not explicit:
+                # In default mode, permit the current folder on demand, but
+                # don't silently expose every directory ever scanned.
+                self._search_scope = (explicit, roots, self._normalize_search_path(p))
         added = 0
         saved_depth = self._depth
         try:
@@ -585,21 +593,25 @@ class FileIndex:
             return uniq
         return default_roots()
 
-    def _configured_search_roots(self) -> tuple[str, ...]:
-        return tuple(os.path.normcase(os.path.abspath(os.path.expanduser(str(p))))
-                     for p in self.cfg.get("index_roots") or [])
+    @staticmethod
+    def _normalize_search_path(path: str | Path) -> str:
+        return os.path.normcase(os.path.abspath(os.path.expanduser(str(path))))
+
+    def _configured_search_scope(self) -> tuple[bool, tuple[str, ...], str | None]:
+        return (bool(self.cfg.get("index_roots")),
+                tuple(self._normalize_search_path(p) for p in self.roots()), None)
 
     def _in_search_roots(self, path: str) -> bool:
-        roots = self._search_roots
-        if not roots:
-            return True  # Default mode also supports indexing the current folder on demand.
-        path = os.path.normcase(os.path.abspath(path))
-        return any(path == root or path.startswith(os.path.join(root, "")) for root in roots)
+        _, roots, current = self._search_scope
+        path = self._normalize_search_path(path)
+        return any(path == root or path.startswith(os.path.join(root, ""))
+                   for root in (roots + (current,) if current else roots))
 
     def reconfigure(self, cfg: dict) -> None:
         """После config.updated — новые корни/исключения; индекс перезапускаем."""
         self.cfg = cfg or {}
-        self._search_roots = self._configured_search_roots()
+        with self._lock:
+            self._search_scope = self._configured_search_scope()
         self._exclude = {str(e).strip().lower() for e in (self.cfg.get("index_exclude") or []) if str(e).strip()}
         cfg_max = int(self.cfg.get("index_max_files") or 0)
         self._max_files = 0 if cfg_max in (0, 40000, 80000) else max(0, cfg_max)

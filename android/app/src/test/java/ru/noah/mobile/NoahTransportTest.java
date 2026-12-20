@@ -38,6 +38,17 @@ public class NoahTransportTest {
     }
 
     @Test
+    public void rejectsAmbiguousEndpointsBeforeConnecting() {
+        for (String invalid : new String[] {"https://", "ftp://example.org", "https://user@relay.example",
+                "https://relay.example?node=other", "https://relay.example#fragment",
+                "http://127.0.0.1:99999", "http://127.0.0.1:0"}) {
+            assertEquals(invalid, "", NoahTransport.normalizeBaseUrl(invalid, "https", 0));
+        }
+        assertEquals("https://relay.example/prefix",
+                NoahTransport.normalizeBaseUrl("https://relay.example/prefix/", "https", 0));
+    }
+
+    @Test
     public void buildWebUrlIncludesAllAuthAndRoutingParams() throws Exception {
         String url = NoahTransport.buildWebUrl(
                 "https://vps.example", "tok 1+2", "rk-7", "home-pc", "pixel-8");
@@ -80,6 +91,38 @@ public class NoahTransportTest {
     }
 
     @Test
+    public void pairingRequiresExactRouteAndIgnoresUriFragment() {
+        assertNull(NoahTransport.parseConnectConfig("noah://connection?lan=10.0.2.2:8800"));
+        assertNull(NoahTransport.parseConnectConfig("noah://connect/other?lan=10.0.2.2:8800"));
+        NoahTransport.ConnectConfig cfg = NoahTransport.parseConnectConfig(
+                "noah://connect?lan=10.0.2.2:8800&token=a%23b#&device=ignored");
+        assertNotNull(cfg);
+        assertEquals("a#b", cfg.token);
+        assertEquals("", cfg.deviceId);
+    }
+
+    @Test
+    public void pairingLinkRejectsRepeatedFieldsAndAliases() {
+        assertNull(NoahTransport.parseConnectConfig(
+                "noah://connect?lan=10.0.2.2:8800&token=first&%74oken=second"));
+        assertNull(NoahTransport.parseConnectConfig(
+                "noah://connect?lan=10.0.2.2:8800&host=other.local"));
+        assertNull(NoahTransport.parseConnectConfig(
+                "noah://connect?lan=10.0.2.2:8800&node=first&node_id=second"));
+        assertNotNull(NoahTransport.parseConnectConfig(
+                "noah://connect?host=10.0.2.2:8800&node_id=pc"));
+    }
+
+    @Test
+    public void pairingLinkPreservesExplicitIpv6Port() {
+        var cfg = NoahTransport.parseConnectConfig(
+                "noah://connect?lan=%5B2001%3Adb8%3A%3A10%5D%3A9876&token=test");
+        assertNotNull(cfg);
+        assertEquals("http://[2001:db8::10]:9876",
+                NoahTransport.normalizeBaseUrl(cfg.host, "http", 8800));
+    }
+
+    @Test
     public void probeStatusDetailedValidatesHeadersAndHttpErrorCodes() throws Exception {
         final AtomicReference<String> gotTok = new AtomicReference<>("");
         final AtomicReference<String> gotKey = new AtomicReference<>("");
@@ -117,6 +160,7 @@ public class NoahTransportTest {
                         int code = 200;
                         String reason = "OK";
                         String body = "{\"ok\":true}";
+                        String extraHeader = "";
                         if (!"good-tok".equals(gotTok.get())) {
                             code = 401;
                             reason = "Unauthorized";
@@ -125,6 +169,14 @@ public class NoahTransportTest {
                             code = 403;
                             reason = "Forbidden";
                             body = "{\"ok\":false,\"error\":\"untrusted device\"}";
+                        } else if ("redirect-pc".equals(gotNode.get())) {
+                            code = 302;
+                            reason = "Found";
+                            extraHeader = "Location: /api/status\r\n";
+                        } else if ("html-pc".equals(gotNode.get())) {
+                            body = "<html>Login</html>";
+                        } else if ("string-ok-pc".equals(gotNode.get())) {
+                            body = "{\"ok\":\"true\"}";
                         } else if ("offline-pc".equals(gotNode.get())) {
                             code = 503;
                             reason = "Service Unavailable";
@@ -134,6 +186,7 @@ public class NoahTransportTest {
                         String head = "HTTP/1.1 " + code + " " + reason + "\r\n"
                                 + "Content-Type: application/json\r\n"
                                 + "Content-Length: " + payload.length + "\r\n"
+                                + extraHeader
                                 + "Connection: close\r\n\r\n";
                         OutputStream os = sock.getOutputStream();
                         os.write(head.getBytes(StandardCharsets.US_ASCII));
@@ -173,6 +226,22 @@ public class NoahTransportTest {
                     base, "good-tok", "rk-1", "offline-pc", "pixel-8", 2000);
             assertFalse(offline.ok);
             assertEquals(503, offline.statusCode);
+
+            NoahTransport.ProbeResult redirect = NoahTransport.probeStatusDetailed(
+                    base, "good-tok", "rk-1", "redirect-pc", "pixel-8", 2000);
+            assertFalse(redirect.ok);
+            assertEquals(302, redirect.statusCode);
+            assertEquals("redirect-pc", gotNode.get());
+
+            NoahTransport.ProbeResult html = NoahTransport.probeStatusDetailed(
+                    base, "good-tok", "rk-1", "html-pc", "pixel-8", 2000);
+            assertFalse(html.ok);
+            assertEquals(200, html.statusCode);
+
+            NoahTransport.ProbeResult stringOk = NoahTransport.probeStatusDetailed(
+                    base, "good-tok", "rk-1", "string-ok-pc", "pixel-8", 2000);
+            assertFalse(stringOk.ok);
+            assertEquals(200, stringOk.statusCode);
         } finally {
             running.set(false);
             try {

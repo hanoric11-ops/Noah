@@ -9,11 +9,14 @@ import java.io.DataOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
+import java.net.URI;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.List;
 import java.util.Locale;
 
@@ -114,9 +117,6 @@ final class NoahTransport {
         if (s.isEmpty()) {
             return "";
         }
-        while (s.endsWith("/")) {
-            s = s.substring(0, s.length() - 1);
-        }
         String low = s.toLowerCase(Locale.US);
         boolean hadExplicitHttps = low.startsWith("https://") || low.startsWith("wss://");
         if (!low.startsWith("http://") && !low.startsWith("https://")) {
@@ -125,9 +125,15 @@ final class NoahTransport {
             } else if (low.startsWith("ws://")) {
                 s = "http://" + s.substring(5);
             } else {
+                if (s.contains("://")) {
+                    return "";
+                }
                 s = defaultScheme + "://" + s;
                 hadExplicitHttps = "https".equalsIgnoreCase(defaultScheme);
             }
+        }
+        while (s.endsWith("/")) {
+            s = s.substring(0, s.length() - 1);
         }
         if (s.endsWith("/ws/pc")) {
             s = s.substring(0, s.length() - 6);
@@ -149,7 +155,19 @@ final class NoahTransport {
                 s = (schemeIdx >= 0 ? s.substring(0, schemeIdx + 3) : "") + hostPort + ":" + defaultPort + tail;
             }
         }
-        return s;
+        try {
+            URI endpoint = new URI(s);
+            String scheme = endpoint.getScheme();
+            if ((!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))
+                    || endpoint.getHost() == null || endpoint.getRawUserInfo() != null
+                    || endpoint.getRawQuery() != null || endpoint.getRawFragment() != null
+                    || endpoint.getPort() == 0 || endpoint.getPort() > 65535) {
+                return "";
+            }
+            return s;
+        } catch (java.net.URISyntaxException e) {
+            return "";
+        }
     }
 
     static boolean probeStatus(String baseUrl, String token, String relayKey, String nodeId, int timeoutMs) {
@@ -170,6 +188,8 @@ final class NoahTransport {
             }
             conn = (HttpURLConnection) new URL(target).openConnection();
             conn.setRequestMethod("GET");
+            // A status probe must authenticate to the configured endpoint only.
+            conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(timeoutMs);
             conn.setReadTimeout(timeoutMs);
             if (token != null && !token.isEmpty()) {
@@ -196,7 +216,7 @@ final class NoahTransport {
                 String err = obj != null ? obj.optString("error", "") : "";
                 return new ProbeResult(false, code, err.isEmpty() ? ("HTTP " + code) : err);
             }
-            boolean ok = obj != null && obj.optBoolean("ok", false);
+            boolean ok = obj != null && Boolean.TRUE.equals(obj.opt("ok"));
             return new ProbeResult(ok, code, ok ? "OK" : "Некорректный ответ /api/status");
         } catch (Exception e) {
             return new ProbeResult(false, 0, e.getClass().getSimpleName() + ": " + e.getMessage());
@@ -251,14 +271,16 @@ final class NoahTransport {
                 ConnectConfig cfg = new ConnectConfig(mode, host, relay, tok, rkey, node, dev, tgTok, tgChat);
                 return cfg.hasAnyEndpoint() ? cfg : null;
             }
-            if (s.toLowerCase(Locale.US).startsWith("noah://connect")) {
+            if (s.toLowerCase(Locale.US).startsWith("noah://connect?")) {
                 int qIdx = s.indexOf('?');
                 if (qIdx < 0) {
                     return null;
                 }
-                String query = s.substring(qIdx + 1);
+                int fragment = s.indexOf('#', qIdx + 1);
+                String query = s.substring(qIdx + 1, fragment < 0 ? s.length() : fragment);
                 String mode = "", host = "", relay = "", tok = "", rkey = "",
                         node = "", dev = "", tgTok = "", tgChat = "";
+                Set<String> seen = new HashSet<>();
                 for (String pair : query.split("&")) {
                     if (pair.isEmpty()) {
                         continue;
@@ -266,16 +288,25 @@ final class NoahTransport {
                     int eq = pair.indexOf('=');
                     String k = URLDecoder.decode(eq >= 0 ? pair.substring(0, eq) : pair, "UTF-8");
                     String v = eq >= 0 ? URLDecoder.decode(pair.substring(eq + 1), "UTF-8") : "";
-                    switch (k) {
+                    String field = switch (k) {
+                        case "host" -> "lan";
+                        case "relay_url" -> "relay";
+                        case "node_id" -> "node";
+                        case "device_id" -> "device";
+                        case "tg_chat_id" -> "tg_chat";
+                        default -> k;
+                    };
+                    if (!seen.add(field)) {
+                        return null;
+                    }
+                    switch (field) {
                         case "mode":
                             mode = v;
                             break;
                         case "lan":
-                        case "host":
                             host = v;
                             break;
                         case "relay":
-                        case "relay_url":
                             relay = v;
                             break;
                         case "token":
@@ -285,18 +316,15 @@ final class NoahTransport {
                             rkey = v;
                             break;
                         case "node":
-                        case "node_id":
                             node = v;
                             break;
                         case "device":
-                        case "device_id":
                             dev = v;
                             break;
                         case "tg_token":
                             tgTok = v;
                             break;
                         case "tg_chat":
-                        case "tg_chat_id":
                             tgChat = v;
                             break;
                         default:

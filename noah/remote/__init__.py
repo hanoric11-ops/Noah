@@ -301,6 +301,15 @@ def lan_ip_candidates() -> list[str]:
     return found or ["127.0.0.1"]
 
 
+def effective_remote_port(cfg: dict) -> int:
+    """Prefer the bound listener over pending settings in this process."""
+    with _STATE_LOCK:
+        server = _ACTIVE_SERVER
+        if server is not None and server._http is not None:
+            return server.port
+    return int((cfg.get("remote") or {}).get("port") or DEFAULT_PORT)
+
+
 def build_mobile_connect_uri(
     *,
     lan_host: str = "",
@@ -324,9 +333,17 @@ def build_mobile_connect_uri(
     rc = rem.get("relay") or {}
     tg = cfg.get("telegram") or {}
 
-    use_port = int(port or rem.get("port") or DEFAULT_PORT)
+    use_port = int(port or effective_remote_port(cfg))
     ip = str(lan_host or "").strip() or lan_ip_candidates()[0]
-    lan_addr = ip if ":" in ip else f"{ip}:{use_port}"
+    from ipaddress import IPv6Address
+
+    try:
+        IPv6Address(ip[1:-1] if ip.startswith("[") and ip.endswith("]") else ip)
+    except ValueError:
+        # Explicit host:port (including [IPv6]:port) takes precedence.
+        lan_addr = ip if ":" in ip else f"{ip}:{use_port}"
+    else:
+        lan_addr = f"[{ip.strip('[]')}]:{use_port}"
 
     tok = str(token or "").strip()
     if not tok:
@@ -3420,6 +3437,18 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
 
+class _RemoteHTTPServer(ThreadingHTTPServer):
+    def server_bind(self):
+        exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+        if exclusive is not None:
+            # On Windows SO_REUSEADDR can let a second listener take over an
+            # occupied port. Reserve it exclusively before binding instead.
+            self.allow_reuse_address = False
+            self.allow_reuse_port = False
+            self.socket.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+        super().server_bind()
+
+
 class RemoteServer:
     """Пульт с телефона: локальный HTTP-сервер + шина + опциональный VPS-туннель."""
 
@@ -3436,18 +3465,27 @@ class RemoteServer:
         self._relay_cfg = dict(relay_cfg) if isinstance(relay_cfg, dict) else None
         self.state = _RemoteState(bus_url, token)
 
+    @property
+    def listening(self) -> bool:
+        return self._http is not None and self._thread is not None and self._thread.is_alive()
+
     def start(self) -> str:
         global _ACTIVE_SERVER
         if self._http is not None:
             return f"Пульт уже запущен на порту {self.port}"
-        self.state.start()
         try:
             handler = type("RemoteRequestHandler", (_Handler,), {"state": self.state})
-            self._http = ThreadingHTTPServer(("0.0.0.0", self.port), handler)
+            self._http = _RemoteHTTPServer(("0.0.0.0", self.port), handler)
             self.port = int(self._http.server_address[1])
         except OSError as exc:
-            self.state.stop()
             return f"Пульт: не удалось запустить порт {self.port} — {exc}"
+        try:
+            self.state.start()
+        except Exception:
+            self._http.server_close()
+            self._http = None
+            self.state.stop()
+            raise
         self._thread = threading.Thread(
             target=self._http.serve_forever, daemon=True, name="noah-remote",
         )

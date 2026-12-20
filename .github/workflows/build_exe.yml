@@ -22,8 +22,13 @@ on:
         required: false
         type: boolean
         default: false
+      upgrade_smoke:
+        description: 'Проверить обновление с предыдущего установщика, подготовленного на Windows-раннере'
+        required: false
+        type: boolean
+        default: false
       include_apk:
-        description: 'Также собрать и приложить NoahMobile.apk к релизу'
+        description: 'Параллельно собрать и проверить NoahMobile.apk в эмуляторе'
         required: false
         type: boolean
         default: true
@@ -93,12 +98,31 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: |
-          if (-not (Get-Command uv.exe -CommandType Application -ErrorAction SilentlyContinue)) {
-            throw 'Install uv for the runner account and restart the runner with uv on PATH.'
+          $uv = Get-Command uv.exe -CommandType Application -ErrorAction SilentlyContinue
+          if ($uv) {
+            & $uv.Source --version
           }
           $venv = Join-Path $env:RUNNER_TEMP ('noah-py312-' + [guid]::NewGuid().ToString('N'))
-          uv venv --managed-python --python 3.12.16 --seed $venv
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($uv) {
+            & $uv.Source venv --managed-python --python 3.12.16 --seed $venv
+          }
+          if (-not $uv -or $LASTEXITCODE -ne 0) {
+            Write-Warning 'Runner uv unavailable or unable to provision the pinned Python; trying verified uv 0.14.0.'
+            if ($env:RUNNER_ARCH -ne 'X64') { throw 'The uv fallback requires an x64 Windows runner.' }
+            $dir = Join-Path $env:RUNNER_TEMP ('noah-uv-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $dir | Out-Null
+            $zip = Join-Path $dir 'uv.zip'
+            Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-pc-windows-msvc.zip' -OutFile $zip
+            if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f') {
+              throw 'Pinned uv archive checksum mismatch.'
+            }
+            Expand-Archive -Path $zip -DestinationPath $dir
+            $fallback = Get-ChildItem $dir -Filter uv.exe -Recurse | Select-Object -First 1
+            if (-not $fallback) { throw 'uv.exe not found in verified archive.' }
+            $venv = Join-Path $env:RUNNER_TEMP ('noah-py312-' + [guid]::NewGuid().ToString('N'))
+            & $fallback.FullName venv --managed-python --python 3.12.16 --seed $venv
+            if ($LASTEXITCODE -ne 0) { throw "Pinned uv failed to provision Python: $LASTEXITCODE" }
+          }
           $scripts = Join-Path $venv 'Scripts'
           $python = Join-Path $scripts 'python.exe'
           & $python -I -c 'import ctypes'
@@ -176,25 +200,91 @@ jobs:
           print(f"Created {out_zip} ({out_zip.stat().st_size / (1024 * 1024):.1f} MB)")
           EOF
 
-      - name: Smoke-check графического установщика (Noah-Setup-*.exe)
-        shell: bash
+      - name: Smoke-check установки, повторной установки и удаления
+        shell: powershell
         env:
-          MSYS_NO_PATHCONV: "1"
+          QT_QPA_PLATFORM: offscreen
+          UPGRADE_SMOKE: ${{ inputs.upgrade_smoke && 'true' || 'false' }}
+          PREVIOUS_INSTALLER: ${{ vars.NOAH_PREVIOUS_INSTALLER }}
+          PREVIOUS_INSTALLER_SHA256: ${{ vars.NOAH_PREVIOUS_INSTALLER_SHA256 }}
         run: |
-          SETUP_EXE="$(ls -1 dist/Noah-Setup-v*.exe | head -n 1)"
-          INST_DIR_WIN="$(cygpath -w "$RUNNER_TEMP/noah_setup_smoke")"
-          LOG_WIN="$(cygpath -w "$RUNNER_TEMP/noah_setup_smoke.log")"
-          "$SETUP_EXE" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /NOICONS /TASKS="" "/DIR=$INST_DIR_WIN" "/LOG=$LOG_WIN"
-          if [ ! -f "$RUNNER_TEMP/noah_setup_smoke/Noah.exe" ] || [ ! -f "$RUNNER_TEMP/noah_setup_smoke/installer_prefs.json" ] || [ ! -f "$RUNNER_TEMP/noah_setup_smoke/THIRD_PARTY_NOTICES.md" ] || [ ! -d "$RUNNER_TEMP/noah_setup_smoke/LICENSES" ]; then
-            cat "$RUNNER_TEMP/noah_setup_smoke.log" || true
-            exit 1
-          fi
-          cat "$RUNNER_TEMP/noah_setup_smoke/installer_prefs.json"
-          if [ -f "$RUNNER_TEMP/noah_setup_smoke/unins000.exe" ]; then
-            "$RUNNER_TEMP/noah_setup_smoke/unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART || true
-            sleep 3
-          fi
-          rm -rf "$RUNNER_TEMP/noah_setup_smoke" "$RUNNER_TEMP/noah_setup_smoke.log" || true
+          $ErrorActionPreference = 'Stop'
+          $appId = '{8A9D5F24-6E41-4A1E-9C35-48E72A93D038}_is1'
+          foreach ($root in @('HKCU:\Software', 'HKLM:\Software', 'HKLM:\Software\WOW6432Node')) {
+            if (Test-Path "$root\Microsoft\Windows\CurrentVersion\Uninstall\$appId") {
+              throw 'An existing Noah installation was found. Use a clean runner account for installer smoke tests.'
+            }
+          }
+          $commonPrefs = Join-Path $env:ProgramData 'Noah\installer_prefs.json'
+          if (Test-Path $commonPrefs) { throw 'Existing machine-wide Noah installer preferences; use a clean runner.' }
+          $setup = @(Get-ChildItem dist/Noah-Setup-v*.exe)
+          if ($setup.Count -ne 1) { throw 'Expected exactly one Noah installer' }
+          $target = Join-Path $env:RUNNER_TEMP "noah_setup_smoke_$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $log = Join-Path $env:GITHUB_WORKSPACE 'build/noah_setup_smoke.log'
+          $env:NOAH_DATA_DIR = "$target-data"
+          if (Test-Path $target) { throw "Smoke directory already exists: $target" }
+          $flags = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /NOICONS /TASKS=""'
+          $exe = Join-Path $target 'Noah.exe'
+          $uninstaller = Join-Path $target 'unins000.exe'
+          function Invoke-Checked($file, $arguments) {
+            $p = Start-Process -FilePath $file -ArgumentList $arguments -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "$file returned exit code $($p.ExitCode)" }
+          }
+          $upgrade = $env:UPGRADE_SMOKE -eq 'true'
+          if ($upgrade) {
+            if ([string]::IsNullOrWhiteSpace($env:PREVIOUS_INSTALLER) -or
+                -not (Test-Path -LiteralPath $env:PREVIOUS_INSTALLER -PathType Leaf) -or
+                $env:PREVIOUS_INSTALLER_SHA256 -notmatch '^[a-fA-F0-9]{64}$') {
+              throw 'Set NOAH_PREVIOUS_INSTALLER and NOAH_PREVIOUS_INSTALLER_SHA256 before running upgrade smoke.'
+            }
+            $previous = Join-Path $env:RUNNER_TEMP "noah_previous_$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.exe"
+            Copy-Item -LiteralPath $env:PREVIOUS_INSTALLER -Destination $previous
+            if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne $env:PREVIOUS_INSTALLER_SHA256) {
+              Remove-Item -LiteralPath $previous -Force
+              throw 'Previous installer hash mismatch'
+            }
+          }
+          try {
+            if ($upgrade) {
+              Invoke-Checked $previous "$flags /DIR=`"$target`" /LOG=`"$log.previous`""
+              if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Previous Noah.exe is missing' }
+              $oldVersion = [version](Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
+              $newVersion = [version](Get-Content -Raw VERSION.txt).Trim()
+              if ($oldVersion -ge $newVersion) { throw "Expected previous version < $newVersion, got $oldVersion" }
+              New-Item -ItemType Directory -Force -Path $env:NOAH_DATA_DIR | Out-Null
+              $env:NOAH_CONFIG_PATH = Join-Path $env:NOAH_DATA_DIR 'config.json'
+              Set-Content -LiteralPath $env:NOAH_CONFIG_PATH -Encoding ASCII -Value '{"ui":{"show_avatar":false}}'
+              $marker = Join-Path $env:NOAH_DATA_DIR 'upgrade-marker.txt'
+              Set-Content -LiteralPath $marker -Encoding ASCII -Value 'preserve-me'
+              $configHash = (Get-FileHash -LiteralPath $env:NOAH_CONFIG_PATH).Hash
+              $markerHash = (Get-FileHash -LiteralPath $marker).Hash
+            }
+            foreach ($phase in @('install', 'reinstall')) {
+              Invoke-Checked $setup[0].FullName "$flags /DIR=`"$target`" /LOG=`"$log.$phase`""
+              foreach ($file in @('Noah.exe', 'unins000.exe', 'installer_prefs.json', 'THIRD_PARTY_NOTICES.md', 'LICENSES')) {
+                if (-not (Test-Path (Join-Path $target $file))) { throw "Missing installed resource: $file" }
+              }
+              Invoke-Checked $exe '--smoke-check'
+              if ($upgrade) {
+                if ([version](Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -ne $newVersion) {
+                  throw 'Installed Noah.exe did not upgrade to the target version'
+                }
+                if ((Get-FileHash -LiteralPath $env:NOAH_CONFIG_PATH).Hash -ne $configHash -or
+                    (Get-FileHash -LiteralPath $marker).Hash -ne $markerHash) {
+                  throw 'Upgrade modified the existing config or user-data marker'
+                }
+              }
+            }
+          } finally {
+            if ($upgrade -and (Test-Path -LiteralPath $previous)) { Remove-Item -LiteralPath $previous -Force }
+            if (Test-Path $uninstaller) {
+              Invoke-Checked $uninstaller '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+              if (Test-Path $exe) { throw 'Noah.exe remains after uninstall' }
+              if ((Test-Path (Join-Path $target 'installer_prefs.json')) -or (Test-Path $commonPrefs)) {
+                throw 'Installer preferences remain after uninstall'
+              }
+            }
+          }
 
       - name: Сборка portable-пакета (prepare_release --pack)
         shell: bash
@@ -209,6 +299,7 @@ jobs:
           path: |
             build_exe_out.txt
             build/Noah_Setup.iss
+            build/noah_setup_smoke.log.*
           if-no-files-found: ignore
 
       - name: Публикация деталей ошибки сборки в коммит
@@ -246,72 +337,10 @@ jobs:
 
   build_apk:
     if: startsWith(github.ref, 'refs/tags/') || inputs.include_apk
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout
-        shell: bash
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE" 2>/dev/null || true
-          if [ ! -d .git ]; then git init -q .; fi
-          URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          if git remote get-url origin >/dev/null 2>&1; then git remote set-url origin "$URL"; else git remote add origin "$URL"; fi
-          git fetch --depth 1 origin "$GITHUB_SHA" || git fetch --depth 1 origin "$GITHUB_REF"
-          git checkout --force FETCH_HEAD
-
-      - name: Setup Java 17 (Temurin)
-        run: |
-          JH="${JAVA_HOME_17_X64:-}"
-          if [ -z "$JH" ] || [ ! -d "$JH" ]; then
-            JH="$(ls -d /usr/lib/jvm/*17* 2>/dev/null | head -n 1 || true)"
-          fi
-          if [ -z "$JH" ] || [ ! -d "$JH" ]; then
-            echo "::error::JDK 17 not found on runner"
-            exit 1
-          fi
-          echo "JAVA_HOME=$JH" >> "$GITHUB_ENV"
-          echo "$JH/bin" >> "$GITHUB_PATH"
-          "$JH/bin/java" -version
-
-      - name: Настройка Android SDK 34 и лицензий
-        run: |
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "sdk.dir=$SDK_ROOT" > android/local.properties
-          SDKMGR="$(find "$SDK_ROOT" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
-          if [ -n "$SDKMGR" ]; then
-            yes | "$SDKMGR" --licenses >/dev/null 2>&1 || true
-            "$SDKMGR" "platforms;android-34" "build-tools;34.0.0" || true
-          fi
-
-      - name: Setup Gradle 8.7
-        run: |
-          GRADLE_VERSION=8.7
-          if command -v gradle >/dev/null 2>&1 && gradle --version 2>/dev/null | grep -q "Gradle $GRADLE_VERSION"; then
-            echo "Gradle $GRADLE_VERSION already on PATH"
-          else
-            curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o "$RUNNER_TEMP/gradle.zip"
-            unzip -q -o "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
-            echo "$RUNNER_TEMP/gradle-${GRADLE_VERSION}/bin" >> "$GITHUB_PATH"
-            "$RUNNER_TEMP/gradle-${GRADLE_VERSION}/bin/gradle" --version | head -n 5
-          fi
-
-      - name: Сборка и тесты NoahMobile.apk (Gradle, android/)
-        run: |
-          gradle -p android testDebugUnitTest --no-daemon --stacktrace
-          gradle -p android assembleDebug --no-daemon --stacktrace
-          cp android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/debug/NoahMobile.apk
-
-      - name: Артефакт NoahMobile.apk
-        if: startsWith(github.ref, 'refs/tags/') || inputs.publish_release || inputs.upload_artifacts
-        uses: ./.github/actions/upload-artifact
-        with:
-          name: NoahMobile-apk
-          path: android/app/build/outputs/apk/debug/NoahMobile.apk
-          if-no-files-found: error
+    uses: ./.github/workflows/build_apk.yml
+    with:
+      run_emulator_test: true
+      upload_artifacts: ${{ startsWith(github.ref, 'refs/tags/') || inputs.publish_release || inputs.upload_artifacts }}
 
   publish_release:
     needs: [build, build_apk]

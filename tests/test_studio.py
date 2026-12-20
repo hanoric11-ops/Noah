@@ -378,9 +378,12 @@ def test_moneyprinter_port_separation_and_llama_404_isolation(tmp_path, monkeypa
 
     # _engine_python в frozen режиме не возвращает sys.executable (Noah.exe)
     monkeypatch.setattr(sys, "frozen", True, raising=False)
-    py_exe = studio_mod._engine_python(mp_dir)
-    assert py_exe != sys.executable or py_exe == ""
-    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    # Model a packaged launcher, not the real Python running pytest. A verified
+    # system Python is a valid fallback, even if it is pytest's own interpreter.
+    launcher = tmp_path / "Noah.exe"
+    launcher.touch()
+    monkeypatch.setattr(sys, "executable", str(launcher))
+    assert studio_mod._engine_python(mp_dir) != str(launcher)
 
 
 def test_moneyprinter_health_check_accepts_modern_ping_endpoint(monkeypatch):

@@ -501,8 +501,8 @@ class _PanelSettingsSectionsMixin:
         self.lbl_mobile_lan.setObjectName("pageSub")
         self.lbl_mobile_lan.setWordWrap(True)
         try:
-            from noah.remote import DEFAULT_PORT, lan_ip_candidates
-            _rp = int(((self.cfg.get("remote") or {}).get("port")) or DEFAULT_PORT)
+            from noah.remote import effective_remote_port, lan_ip_candidates
+            _rp = effective_remote_port(self.cfg)
             _lip = lan_ip_candidates()[0]
             self.lbl_mobile_lan.setText(f"Локальный адрес пульта для телефона в одной Wi-Fi сети: http://{_lip}:{_rp}/")
         except Exception:
@@ -548,14 +548,14 @@ class _PanelSettingsSectionsMixin:
         from PySide6.QtCore import QSettings
         from PySide6.QtWidgets import QApplication
         from noah.paths import app_data_dir
-        from noah.remote import DEFAULT_PORT
+        from noah.remote import effective_remote_port
         from noah.remote.managed_api import ManagedApi, PROFILE_NAME
 
         if (getattr(self, "_managed_api", None) or
                 not QSettings("Noah", "ManagedAPI").value("enabled", False, type=bool)):
             return
         try:
-            upstream = int((self.cfg.get("remote") or {}).get("port") or DEFAULT_PORT)
+            upstream = effective_remote_port(self.cfg)
             service = ManagedApi(Path(app_data_dir()) / PROFILE_NAME, upstream)
             service.start()
         except (OSError, TypeError, ValueError):
@@ -665,7 +665,7 @@ class _PanelSettingsSectionsMixin:
         from PySide6.QtWidgets import QApplication
         from pathlib import Path
         from noah.paths import app_data_dir
-        from noah.remote import DEFAULT_PORT
+        from noah.remote import effective_remote_port
         from noah.remote.ssh_public_api import PublicApiTunnel
 
         settings = QSettings("Noah", "PublicAPI")
@@ -673,7 +673,7 @@ class _PanelSettingsSectionsMixin:
         if not settings.value("enabled", False, type=bool) or (current and current.running):
             return
         try:
-            upstream = int((self.cfg.get("remote") or {}).get("port") or DEFAULT_PORT)
+            upstream = effective_remote_port(self.cfg)
         except (ValueError, TypeError):
             return
         tunnel = PublicApiTunnel(Path(app_data_dir()) / "public_api_ssh", upstream,
@@ -768,7 +768,7 @@ class _PanelSettingsSectionsMixin:
         import re
         import threading
         from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
-        from noah.remote import DEFAULT_PORT
+        from noah.remote import effective_remote_port
         from noah.remote.funnel_gateway import DEFAULT_PORT as GATEWAY_PORT, FunnelGateway
 
         command = f"tailscale funnel --bg http://127.0.0.1:{GATEWAY_PORT}"
@@ -805,7 +805,7 @@ class _PanelSettingsSectionsMixin:
         if clicked is start:
             if running is None:
                 try:
-                    upstream = int(((self.cfg.get("remote") or {}).get("port")) or DEFAULT_PORT)
+                    upstream = effective_remote_port(self.cfg)
                     gateway = FunnelGateway(upstream)
                     threading.Thread(target=gateway.serve_forever, name="noah-funnel-gateway", daemon=True).start()
                     self._noah_funnel_gateway = gateway
@@ -1041,8 +1041,8 @@ class _PanelSettingsSectionsMixin:
             QMessageBox.warning(self, "Не удалось создать ключ", str(exc))
             return
         try:
-            from noah.remote import DEFAULT_PORT
-            port = int(((self.cfg.get("remote") or {}).get("port")) or DEFAULT_PORT)
+            from noah.remote import effective_remote_port
+            port = effective_remote_port(self.cfg)
         except Exception:
             port = 8800
         msg = QMessageBox(self)

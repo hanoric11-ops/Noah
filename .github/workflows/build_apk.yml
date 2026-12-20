@@ -6,8 +6,20 @@
 name: Build NoahMobile.apk (Android)
 
 on:
+  workflow_call:
+    inputs:
+      run_emulator_test:
+        type: boolean
+        default: true
+      upload_artifacts:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
+      upload_artifacts:
+        description: 'Загрузить APK в Actions (не требуется для проверки сборки)'
+        type: boolean
+        default: false
       publish_release:
         description: 'Опубликовать APK в GitHub Release'
         required: false
@@ -76,7 +88,7 @@ jobs:
           echo "SDK_ROOT=$SDK_ROOT SDKMGR=$SDKMGR"
           if [ -n "$SDKMGR" ]; then
             yes | "$SDKMGR" --licenses >/dev/null 2>&1 || true
-            "$SDKMGR" "platforms;android-34" "build-tools;34.0.0" "platform-tools" || true
+            "$SDKMGR" "platforms;android-34" "build-tools;34.0.0" "platform-tools"
           fi
 
       - name: Setup Gradle 8.7
@@ -117,8 +129,16 @@ jobs:
           ls -la android/app/build/outputs/apk/debug/
           cp android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/debug/NoahMobile.apk
 
+      - name: Проверить ID и версию собранного APK
+        run: |
+          badging="$("$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging android/app/build/outputs/apk/debug/NoahMobile.apk)"
+          expected="$(tr -d '\r\n' < VERSION.txt)"
+          package="$(grep '^package:' <<< "$badging")"
+          [[ "$package" == "package: name='ru.noah.mobile' "* ]]
+          [[ "$package " == *" versionName='$expected' "* ]]
+
       - name: Живая проверка APK в Android-эмуляторе (Linux + RemoteServer)
-        if: inputs.run_emulator_test != false
+        if: inputs.run_emulator_test
         run: |
           mkdir -p emu_artifacts
           set +e
@@ -160,9 +180,14 @@ jobs:
           from noah.paths import set_data_dir_override
           set_data_dir_override(str(tmp))
           from noah.remote import RemoteServer, _Handler
-          def _verb_log(self, fmt, *args):
-              print("HTTP:", self.address_string(), fmt % args, flush=True)
-          _Handler.log_message = _verb_log
+          from urllib.parse import urlsplit
+          send_response = _Handler.send_response
+          def _log_apk_probe(self, code, message=None):
+              if (code == 200 and urlsplit(self.path).path == "/api/status"
+                      and self.headers.get("X-Noah-Device-Id") == "emu-pixel"):
+                  print("APK_LAN_STATUS_OK", flush=True)
+              return send_response(self, code, message)
+          _Handler.send_response = _log_apk_probe
           srv = RemoteServer(port=8800, bus_url="ws://127.0.0.1:18765", token="emu-tok-038")
           print(srv.start(), flush=True)
           time.sleep(600)
@@ -225,12 +250,12 @@ jobs:
             "$ADB" pull /sdcard/ui_setup.xml emu_artifacts/ui_setup.xml >/dev/null 2>&1 || true
 
             # 2. Deeplink подключение к живому RemoteServer (10.0.2.2:8800)
-            "$ADB" shell 'am start -W -a android.intent.action.VIEW -d "noah://connect?mode=lan&lan=10.0.2.2:8800&token=emu-tok-038&node=emu-pc&device=emu-pixel"'
+            "$ADB" shell 'am start -W -a android.intent.action.VIEW -d "noah://connect?mode=lan&lan=10.0.2.2:8800&token=emu-tok-038&node=emu-pc&device=emu-pixel" -p ru.noah.mobile'
             sleep 8
             for attempt in 1 2 3; do
               if "$ADB" shell 'uiautomator dump /sdcard/ui_web.xml' >/dev/null 2>&1; then
                 "$ADB" pull /sdcard/ui_web.xml emu_artifacts/ui_web.xml >/dev/null 2>&1 || true
-                if grep -q "LAN" emu_artifacts/ui_web.xml 2>/dev/null; then
+                if grep -Fq "LAN [emu-pc]" emu_artifacts/ui_web.xml 2>/dev/null; then
                   break
                 fi
               fi
@@ -246,15 +271,11 @@ jobs:
             if [ -f emu_artifacts/ui_setup.xml ]; then
               grep -q "Подключиться" emu_artifacts/ui_setup.xml || echo "warn: setup UI text not found"
             fi
-            if [ -f emu_artifacts/ui_web.xml ]; then
-              grep -q "LAN" emu_artifacts/ui_web.xml || {
-                echo "::error::APK не перешёл в активное состояние LAN после deeplink!";
-                cat emu_artifacts/ui_web.xml;
-                cat emu_artifacts/remote_server.log;
-                exit 1;
-              }
-            fi
-            grep -q "/api/status" emu_artifacts/remote_server.log || {
+            grep -Fq "LAN [emu-pc]" emu_artifacts/ui_web.xml || {
+              echo "::error::APK не показал активное LAN-подключение после deeplink!"
+              exit 1
+            }
+            grep -Fxq "APK_LAN_STATUS_OK" emu_artifacts/remote_server.log || {
               echo "::error::RemoteServer не зафиксировал запрос /api/status от Android-приложения!";
               cat emu_artifacts/remote_server.log;
               exit 1;
@@ -265,7 +286,7 @@ jobs:
           exit "$rc"
 
       - name: Логи при ошибке Gradle
-        if: failure()
+        if: failure() && (github.workflow == 'Build NoahMobile.apk (Android)' || inputs.upload_artifacts)
         uses: ./.github/actions/upload-artifact
         with:
           name: gradle-failure-log
@@ -273,7 +294,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Отчёт теста APK и JUnit в эмуляторе
-        if: always()
+        if: always() && (github.workflow == 'Build NoahMobile.apk (Android)' || inputs.upload_artifacts)
         uses: ./.github/actions/upload-artifact
         with:
           name: NoahMobile-emulator-check
@@ -333,6 +354,7 @@ jobs:
             });
 
       - name: Артефакт NoahMobile.apk
+        if: inputs.upload_artifacts
         uses: ./.github/actions/upload-artifact
         with:
           name: NoahMobile-apk
@@ -340,7 +362,7 @@ jobs:
           if-no-files-found: error
 
       - name: Приложить к релизу (на теге v* или по флагу publish_release)
-        if: startsWith(github.ref, 'refs/tags/') || inputs.publish_release
+        if: github.workflow == 'Build NoahMobile.apk (Android)' && inputs.publish_release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -358,7 +380,7 @@ jobs:
 
 
   build-windows:
-    if: inputs.run_emulator_test == false && inputs.publish_release == false
+    if: github.workflow == 'Build NoahMobile.apk (Android)' && inputs.run_emulator_test == false && inputs.publish_release == false
     runs-on: self-hosted
     timeout-minutes: 40
     defaults:
@@ -447,7 +469,22 @@ jobs:
           }
           Copy-Item android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/debug/NoahMobile.apk
 
+      - name: Verify APK package and version (Windows)
+        run: |
+          $aapt = Join-Path $env:ANDROID_HOME 'build-tools\34.0.0\aapt.exe'
+          $apk = 'android/app/build/outputs/apk/debug/NoahMobile.apk'
+          $badging = & $aapt dump badging $apk
+          if ($LASTEXITCODE -ne 0) { throw 'aapt dump badging failed.' }
+          $package = $badging | Where-Object { $_ -clike 'package: name=*' } | Select-Object -First 1
+          $expected = (Get-Content -Raw VERSION.txt).Trim()
+          if ($package -cnotlike "package: name='ru.noah.mobile' *" -or
+              $package -cnotlike "* versionName='$expected'*") {
+            throw "Unexpected APK identity: $package; expected ru.noah.mobile $expected"
+          }
+          "Windows APK: Gradle/JUnit and package metadata verified. No emulator or device test." >> $env:GITHUB_STEP_SUMMARY
+
       - name: Upload NoahMobile.apk
+        if: inputs.upload_artifacts
         uses: ./.github/actions/upload-artifact
         with:
           name: NoahMobile-apk

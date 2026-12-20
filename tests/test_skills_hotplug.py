@@ -149,8 +149,14 @@ def test_root_skill_toggle_and_recovery_from_damaged_state(tmp_path):
     success, text = reg.set_enabled('root-skill', False)
     assert success and 'независимо от источника' in text
     assert [s['name'] for s in reg.list_skills()] == ['child-skill']
+    # Valid JSON with an invalid value must also fall back to the backup.
+    (tmp_path / '.plugins_state.json').write_text('{"disabled": [42]}', encoding='utf-8')
+    assert [s['name'] for s in reg.list_skills()] == ['child-skill']
     (tmp_path / '.plugins_state.json').write_text('{', encoding='utf-8')
     assert [s['name'] for s in SkillRegistry(tmp_path).list_skills()] == ['child-skill']
+    assert [s['name'] for s in reg.list_skills()] == ['child-skill']
+    (tmp_path / '.plugins_state.json.bak').write_text('{"disabled": []}', encoding='utf-8')
+    assert {s['name'] for s in reg.list_skills()} == {'root-skill', 'child-skill'}
 
 
 def test_forge_reports_save_without_claiming_reload(tmp_path, monkeypatch):
@@ -166,3 +172,55 @@ def test_forge_reports_save_without_claiming_reload(tmp_path, monkeypatch):
     assert okay and path.is_file() and 'Обновить реестр не удалось' in msg
     okay, path, msg = forge.save_skill('demo-skill', 'Список покупок', ['Записать продукты'], reload_global=False)
     assert okay and path.is_file() and 'реестр' not in msg
+
+
+def test_uninstall_duplicate_preserves_disabled_rule_and_reports_fallback(tmp_path):
+    user = tmp_path / 'user'
+    bundled = tmp_path / 'bundled'
+    reg = SkillRegistry(user)
+    reg.dirs.append(bundled)
+    _write_skill(bundled / 'same-name', 'same-name', 'Bundled', 'Bundled body')
+    _write_skill(user / 'same-name', 'same-name', 'User', 'User body')
+    assert reg.get_skill('same-name')['description'] == 'User'
+    assert reg.set_enabled('same-name', False)[0]
+    assert reg.uninstall_plugin('same-name')[0]
+    assert reg.get_skill('same-name') is None
+
+    assert reg.set_enabled('same-name', True)[0]
+    _write_skill(user / 'same-name', 'same-name', 'User', 'User body')
+    assert reg.get_skill('same-name')['description'] == 'User'
+    ok, message = reg.uninstall_plugin('same-name')
+    assert ok and 'Из другого источника' in message and 'same-name' in message
+    assert reg.get_skill('same-name')['description'] == 'Bundled'
+
+
+def test_duplicate_skill_sources_can_be_toggled_independently(tmp_path, monkeypatch):
+    from noah import skills
+
+    app = tmp_path / 'app'
+    builtin = app / 'docs' / 'skills'
+    user = tmp_path / 'user'
+    monkeypatch.setattr(skills, 'BASE_DIR', app)
+    monkeypatch.setattr(skills, 'RESOURCE_DIR', app)
+    _write_skill(user / 'same-name', 'same-name', 'User', 'User body')
+    _write_skill(builtin / 'same-name', 'same-name', 'Built-in', 'Built-in body')
+
+    def registry():
+        reg = SkillRegistry(user)
+        reg.dirs.append(builtin)
+        return reg
+
+    reg = registry()
+    cards = reg.list_plugins()
+    assert {(card['builtin'], card['description']) for card in cards} == {(False, 'User'), (True, 'Built-in')}
+    assert reg.set_enabled('same-name', False, source=str(user / 'same-name'))[0]
+    assert registry().get_skill('same-name')['description'] == 'Built-in'
+    assert not reg.uninstall_plugin('same-name', source=str(builtin / 'same-name'))[0]
+    assert (user / 'same-name' / 'SKILL.md').is_file()
+    assert reg.set_enabled('same-name', False, source=str(builtin / 'same-name'))[0]
+    assert reg.get_skill('same-name') is None
+    assert reg.set_enabled('same-name', True, source=str(user / 'same-name'))[0]
+    assert registry().get_skill('same-name')['description'] == 'User'
+    assert reg.set_enabled('same-name', False)[0]
+    assert not reg.set_enabled('same-name', True, source=str(user / 'same-name'))[0]
+    assert registry().get_skill('same-name') is None

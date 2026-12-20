@@ -942,6 +942,7 @@ class GatewayDaemon:
         self._lifecycle_lock = threading.Lock()
         self._channel_last_ok: dict[str, float] = {}
         self._poll_healthy = False
+        self._healthy_poll_monotonic: float | None = None
         self._thread: threading.Thread | None = None
         self.running = False
         self.last_poll: dict = {}
@@ -984,6 +985,8 @@ class GatewayDaemon:
             self._last_ok_ts = now
             self._channel_last_ok.update(dict.fromkeys(successful, now))
         self._poll_healthy = bool(successful) and not errors and not cancelled
+        if self._poll_healthy:
+            self._healthy_poll_monotonic = time.monotonic()
         self._poll_count += 1
         self._error_count += errors
         self._last_error = f"channel_errors={errors}" if errors else ""
@@ -1026,11 +1029,15 @@ class GatewayDaemon:
             ts = None
         started = float(getattr(self, "_started_at_ts", 0.0) or 0.0)
         uptime_s = max(0.0, time.time() - started) if (self.running and started > 0) else 0.0
+        healthy_at = self._healthy_poll_monotonic
+        age = max(0.0, time.monotonic() - healthy_at) if healthy_at is not None else None
+        stale = age is not None and age > 2 * self.interval_s
         return {
             "name": "gateway",
             "kind": "gateway",
             "running": bool(getattr(self, "running", False)),
-            "ready": self.running and not self._stop.is_set() and self._poll_healthy,
+            "ready": self.running and not self._stop.is_set() and self._poll_healthy and not stale,
+            "poll_stale": stale,
             "enabled": self.running and not self._stop.is_set(),
             "stopping": self.running and self._stop.is_set(),
             "channel_last_ok": dict(self._channel_last_ok),
