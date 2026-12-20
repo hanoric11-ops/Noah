@@ -252,3 +252,51 @@ def test_manual_probe_target_requires_local_llamacpp_exact_match():
     assert llmfit.manual_probe_target('ollama', local) is None
     assert llmfit.manual_probe_target('llamacpp', replace(local, endpoint='http://10.0.0.1')) is None
     assert llmfit.manual_probe_target('llamacpp', replace(local, rows=())) is None
+
+
+def test_recommendation_to_confirmed_probe_against_one_http_server(monkeypatch):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    from noah.brains.local_model_probe import probe_llamacpp
+
+    model_id = 'Example/Model'
+    seen = []
+    monkeypatch.setattr(llmfit, 'recommend', lambda _: llmfit._parse(payload()))
+
+    class Server(BaseHTTPRequestHandler):
+        def _reply(self, data):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(data).encode())
+
+        def do_GET(self):
+            seen.append(self.path)
+            if self.path == '/v1/models':
+                self._reply({'data': [{'id': model_id, 'meta': {'n_ctx_train': 4096}}]})
+            elif self.path == '/props':
+                self._reply({'default_generation_settings': {'n_ctx': 2048}})
+            else:
+                self.send_error(404)
+
+        def do_POST(self):
+            seen.append(self.path)
+            request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            assert request['model'] == model_id
+            self._reply({'model': model_id, 'choices': [{'message': {'content': 'OK'}}]})
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), Server) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            endpoint = f'http://127.0.0.1:{server.server_port}/v1'
+            report = llmfit.inspect_local_models('/trusted/llmfit', 'llamacpp', endpoint, 'manual')
+            assert 'выше подтверждённого предела' in llmfit.report_text(report)
+            target = llmfit.manual_probe_target('llamacpp', report)
+            assert target == (endpoint, model_id)
+            assert '/v1/chat/completions' not in seen
+            assert probe_llamacpp(*target)
+            assert seen.count('/v1/chat/completions') == 1
+        finally:
+            server.shutdown()
+            thread.join()
