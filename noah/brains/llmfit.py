@@ -27,10 +27,24 @@ class Recommendation:
     ollama_name: str | None = None
 
 
+# Preserve OS paths used for discovery and GPU utilities, not credentials,
+# proxies, remote provider overrides, or dynamic library injection settings.
+_OS_ENV = frozenset({
+    'PATH', 'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE', 'PROGRAMFILES', 'PROGRAMFILES(X86)',
+    'PROGRAMW6432', 'PROGRAMDATA', 'LOCALAPPDATA', 'APPDATA', 'USERPROFILE',
+    'HOME', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL',
+})
+
+
+def _child_environment() -> dict[str, str]:
+    return {key: value for key, value in os.environ.items() if key.upper() in _OS_ENV}
+
+
 def _run(executable: Path, *args: str) -> bytes:
     # Drain a fixed maximum, without a shell or an unbounded stderr buffer.
     with subprocess.Popen([str(executable), *args], stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0) as proc:
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
+                          env=_child_environment(), cwd=executable.parent) as proc:
         output = bytearray()
 
         def read() -> None:

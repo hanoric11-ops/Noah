@@ -75,7 +75,8 @@ class _PanelProviderSettingsMixin:
         if QMessageBox.question(
             self, "Запуск llmfit",
             "Запустить выбранный файл? llmfit проверяет железо и может обращаться "
-            "к настроенным серверам моделей. Ной не меняет модель и ничего не скачивает.",
+            "к серверам моделей. Запускайте только доверенный файл: это не песочница. "
+            "Ной не меняет модель и ничего не скачивает.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         ) != QMessageBox.StandardButton.Yes:

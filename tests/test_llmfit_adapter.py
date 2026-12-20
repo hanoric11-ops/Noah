@@ -163,3 +163,48 @@ def test_read_only_screen_report_does_not_probe_server_without_estimates(monkeyp
     monkeypatch.setattr(llmfit, 'recommend', lambda _: None)
     monkeypatch.setattr(local_catalog, 'discover_local_endpoint', lambda *_: pytest.fail('unexpected probe'))
     assert 'llmfit недоступен' in llmfit.report_text(llmfit.inspect_local_models('', 'ollama', '', 'auto'))
+
+
+def test_real_child_does_not_inherit_credentials_proxies_or_remote_hosts(monkeypatch):
+    isolated = ['OPENAI_API_KEY', 'LMSTUDIO_API_KEY', 'OLLAMA_HOST', 'VLLM_HOST',
+                'HTTPS_PROXY', 'http_proxy', 'LD_PRELOAD']
+    for name in isolated:
+        monkeypatch.setenv(name, 'must-not-reach-child')
+    output = llmfit._run(Path(sys.executable), '-c',
+                         'import os, json; print(json.dumps(sorted(os.environ)))')
+    env_names = json.loads(output)
+    assert not set(isolated).intersection(env_names)
+    assert 'PATH' in env_names
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX executable fixture')
+def test_screen_report_runs_executable_protocol_end_to_end(tmp_path):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    binary = tmp_path / 'llmfit fixture'
+    binary.write_text(f'#!{sys.executable}\nimport sys\n'
+                      'if sys.argv[1:] == ["--version"]:\n'
+                      '    print("llmfit 1.1.26")\n'
+                      'else:\n'
+                      '    assert "recommend" in sys.argv and "--codes" in sys.argv\n'
+                      f'    sys.stdout.buffer.write({payload(ollama_name="example:8b")!r})\n')
+    binary.chmod(0o700)
+
+    class Inventory(BaseHTTPRequestHandler):
+        def do_GET(self):
+            assert self.path == '/api/tags'
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"models":[{"name":"example:8b"}]}')
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), Inventory) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            report = llmfit.inspect_local_models(str(binary), 'ollama',
+                                                f'http://127.0.0.1:{server.server_port}', 'manual')
+            assert 'Совпала с установленной (example:8b)' in llmfit.report_text(report)
+        finally:
+            server.shutdown()
+            thread.join()
