@@ -42,6 +42,7 @@ _PACK_ROOT_FILES = (
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
     "README.md",
+    "README.en.md",
     "requirements.txt",
     "run_noah.py",
     "check_voice.py",
@@ -87,29 +88,25 @@ def _version() -> str:
         return "unknown"
 
 
+def _tracked_paths() -> set[str]:
+    """Only files known to Git may enter a source archive."""
+    out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True,
+                         check=True, timeout=30)
+    return set(out.stdout.decode("utf-8").split("\0")) - {""}
+
+
 def _check_tree() -> list[str]:
     """Проверка: личные следы не коммитятся, версия согласована."""
     problems: list[str] = []
     try:
-        out = subprocess.run(
-            ["git", "ls-files"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            cwd=str(ROOT),
-            timeout=30,
-        )
-        if out.returncode == 0:
-            tracked = set(out.stdout.splitlines())
-            for f in _FORBIDDEN:
-                if f in tracked:
-                    problems.append(f"личный след в git: {f}")
-            for t in tracked:
-                if t.startswith("data/") and t.endswith((".db", ".sqlite", ".log")):
-                    problems.append(f"runtime-файл в git: {t}")
-    except Exception:
-        pass
+        for path in sorted(_tracked_paths()):
+            f = Path(path)
+            if f.name in _FORBIDDEN or f.suffix.lower() in {".pfx", ".p12", ".key"}:
+                problems.append(f"личный или секретный файл в git: {path}")
+            if path.startswith(("data/", "logs/")) and f.suffix.lower() in {".db", ".sqlite", ".sqlite3", ".log"}:
+                problems.append(f"runtime-файл в git: {path}")
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        problems.append("невозможно проверить список файлов Git")
 
     vfile = ROOT / "VERSION.txt"
     if vfile.is_file():
@@ -283,16 +280,9 @@ def pack_portable_release(out_dir: Path | None = None) -> tuple[Path, Path, int]
     zip_path = dest_dir / f"Noah-v{ver}-portable.zip"
     root_prefix = f"Noah-v{ver}"
 
-    raw_cfg = DEFAULTS
-    cfg_file = ROOT / "config.json"
-    if cfg_file.is_file():
-        try:
-            loaded = json.loads(cfg_file.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                raw_cfg = loaded
-        except Exception:
-            raw_cfg = DEFAULTS
-    clean_cfg = sanitize_commercial_config(raw_cfg)
+    # Do not package the builder's local settings, even after partial sanitization.
+    clean_cfg = sanitize_commercial_config(DEFAULTS)
+    tracked = _tracked_paths()
 
     files_count = 0
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -304,7 +294,7 @@ def pack_portable_release(out_dir: Path | None = None) -> tuple[Path, Path, int]
 
         for fname in _PACK_ROOT_FILES:
             fp = ROOT / fname
-            if fp.is_file():
+            if fname in tracked and fp.is_file() and not fp.is_symlink():
                 zf.write(fp, f"{root_prefix}/{fname}")
                 files_count += 1
 
@@ -319,6 +309,8 @@ def pack_portable_release(out_dir: Path | None = None) -> tuple[Path, Path, int]
                     if fn in _FORBIDDEN or fp.suffix.lower() in _SKIP_SUFFIXES:
                         continue
                     rel = fp.relative_to(ROOT).as_posix()
+                    if rel not in tracked or fp.is_symlink() or not fp.is_file():
+                        continue
                     if dname == "scripts" and fn in _SKIP_DEV_SCRIPTS:
                         continue
                     zf.write(fp, f"{root_prefix}/{rel}")

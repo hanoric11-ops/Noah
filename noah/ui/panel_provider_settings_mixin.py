@@ -66,21 +66,30 @@ class _PanelProviderSettingsMixin:
         from concurrent.futures import Future
         from PySide6.QtCore import Qt, QTimer
         from PySide6.QtWidgets import QFileDialog, QInputDialog
-        from noah.brains.llmfit import inspect_local_models, installed_choice_ids, report_text, selectable_model_ids
+        from noah.brains.llmfit import (discover_executable, inspect_local_models, installed_choice_ids,
+                                        report_text, selectable_model_ids)
 
-        executable, _ = QFileDialog.getOpenFileName(
-            self, "Выберите доверенный исполняемый файл llmfit 1.1.26")
-        if not executable:
-            return
-        if QMessageBox.question(
+        executable = discover_executable()
+        if executable is None:
+            reply = QMessageBox.question(
+                self, "llmfit не найден",
+                "Для расчётной скорости нужен llmfit 1.1.26. Ной ищет его рядом с программой, "
+                "в папке tools и в PATH. Можно указать llmfit вручную; это не файл модели GGUF.\n\n"
+                "Выбрать llmfit вручную? «Нет» откроет список моделей сервера без расчёта скорости.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if reply == QMessageBox.StandardButton.Yes:
+                path, _ = QFileDialog.getOpenFileName(self, "Выберите llmfit 1.1.26 (не файл модели)")
+                executable = path or None
+        if executable is not None and QMessageBox.question(
             self, "Запуск llmfit",
-            "Запустить выбранный файл? llmfit проверяет железо и может обращаться "
-            "к серверам моделей. Запускайте только доверенный файл: это не песочница. "
-            "Ной не меняет модель и ничего не скачивает.",
+            f"Запустить llmfit?\n{executable}\n\n"
+            "Запускайте только доверенный файл: это не песочница. llmfit проверяет железо "
+            "и может обращаться к серверам моделей. Ной ничего не скачивает и не меняет модель.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         ) != QMessageBox.StandardButton.Yes:
-            return
+            executable = None
 
         def selection():
             return (self.cmb_local_provider.currentText(), self.ed_base_url.text().strip(),
@@ -93,7 +102,7 @@ class _PanelProviderSettingsMixin:
 
         def fetch():
             try:
-                result.set_result(inspect_local_models(executable, *selected))
+                result.set_result(inspect_local_models(str(executable) if executable else None, *selected))
             except Exception as exc:
                 result.set_exception(exc)
 
@@ -108,7 +117,7 @@ class _PanelProviderSettingsMixin:
             dialog.setWindowTitle("Рекомендации для этого ПК")
             dialog.setTextFormat(Qt.TextFormat.PlainText)
             report = result.result() if result.exception() is None else None
-            dialog.setText(report_text(report) if report is not None else
+            dialog.setText(report_text(report, selected[0]) if report is not None else
                            "Не удалось получить рекомендации. Текущая модель не изменена.")
             dialog.setStandardButtons(QMessageBox.StandardButton.Close)
             candidates = installed_choice_ids(selected[0], report) if report is not None else ()

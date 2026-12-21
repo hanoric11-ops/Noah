@@ -5,6 +5,7 @@ import json
 import math
 import os
 import subprocess
+import sys
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -111,6 +112,22 @@ def _parse(output: bytes) -> tuple[Recommendation, ...]:
     return tuple(recommendations)
 
 
+def discover_executable() -> Path | None:
+    """Locate an existing installation without running or downloading it."""
+    name = 'llmfit.exe' if os.name == 'nt' else 'llmfit'
+    app = Path(sys.executable).parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parents[2]
+    candidates = [app / 'tools' / name, app / name]
+    # Search explicit absolute PATH entries; do not search the working directory implicitly.
+    candidates.extend(Path(entry) / name for entry in os.get_exec_path() if Path(entry).is_absolute())
+    for candidate in candidates:
+        try:
+            if candidate.is_file() and (os.name == 'nt' or os.access(candidate, os.X_OK)):
+                return candidate.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+    return None
+
+
 def recommend(executable: str | Path | None) -> tuple[Recommendation, ...] | None:
     """None means unavailable; an empty tuple means no qualifying recommendations.
 
@@ -208,7 +225,7 @@ def recommendation_report(engine: str, estimates: Iterable[Recommendation] | Non
     return RecommendationReport('ready', tuple(rows))
 
 
-def inspect_local_models(executable: str, engine: str, base_url: str,
+def inspect_local_models(executable: str | None, engine: str, base_url: str,
                          current_model: str) -> RecommendationReport:
     """Read estimates and inventory without editing any runtime or saved selection."""
     from noah.brains.local_catalog import discover_local_endpoint
@@ -219,7 +236,7 @@ def inspect_local_models(executable: str, engine: str, base_url: str,
     estimates = recommend(executable)
     inventory = None
     endpoint = base_url
-    if estimates is not None:
+    if estimates is not None or executable is None:
         try:
             endpoint, inventory = discover_local_endpoint(engine, base_url, current_model)
         except (OSError, ValueError):
@@ -267,7 +284,22 @@ def manual_probe_target(engine: str, report: RecommendationReport) -> tuple[str,
     return (report.endpoint, models[0]) if models else None
 
 
-def report_text(report: RecommendationReport) -> str:
+def _ranked_rows(report: RecommendationReport) -> tuple[RecommendationRow, ...]:
+    """Rank the returned hardware-qualified candidates, not the entire catalog."""
+    return tuple(sorted(report.rows, key=lambda row: (
+        -(row.estimate.estimated_tps or 0), -row.estimate.score, row.estimate.memory_gb)))
+
+
+def _ollama_install_tag(tag: str | None) -> str | None:
+    """Display only explicit local registry tags; never turn catalog names into commands."""
+    import re
+
+    if not tag or not re.fullmatch(r'(?:[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*:[a-z0-9][a-z0-9._-]*', tag):
+        return None
+    return None if tag.endswith(('-cloud', ':cloud')) else tag
+
+
+def report_text(report: RecommendationReport, engine: str = "") -> str:
     messages = {
         'unsupported_engine': 'Для этого движка рекомендации недоступны.',
         'llmfit_unavailable': f'llmfit недоступен. Проверьте выбранный файл и версию {SUPPORTED_VERSION}.',
@@ -287,12 +319,28 @@ def report_text(report: RecommendationReport) -> str:
                     'Остальные модели: Настройки → локальный мозг → Модель → Обновить список.')
     if report.server_model_ids:
         sections.append(f'В каталоге сервера: {len(report.server_model_ids)}. Для моделей без точного совпадения скорость не сопоставлена.')
-    for row in report.rows:
+    ranked = _ranked_rows(report)
+    fastest = next((row for row in ranked if (row.estimate.estimated_tps or 0) > 0), None)
+    if fastest:
+        sections.append(f'Самая быстрая из показанных: {fastest.estimate.catalog_name} — '
+                        f'≈ {fastest.estimate.estimated_tps:.1f} ток/с.')
+    sections.append('Кандидаты для этого ПК, по расчётной скорости. Скорость зависит от квантизации, '
+                    'контекста и текущей нагрузки. Совместимость не означает, что файл уже скачан.')
+    for row in ranked:
         estimate = row.estimate
         identity = f' ({row.installed_model_id})' if row.installed_model_id else ''
         context = f'{estimate.context:,}'.replace(',', ' ')
         lines = [estimate.catalog_name, f'{labels[row.status]}{identity}',
                  f'Оценка: {estimate.quantization} · {context} токенов · ≈ {estimate.memory_gb:g} ГБ памяти']
+        fit = 'отлично' if estimate.fit == 'perfect' else 'хорошо'
+        lines.append(f'Совместимость с железом: {fit}.')
+        if row.status != 'matched' and engine == 'ollama':
+            tag = _ollama_install_tag(estimate.ollama_name)
+            lines.append(f'Вариант установки в Ollama: {tag} (тег из llmfit; доступность не проверена).'
+                         if tag else 'Подтверждённого локального тега Ollama нет.')
+        elif row.status != 'matched' and engine == 'llamacpp':
+            lines.append(f'Для llama.cpp нужен GGUF с квантизацией {estimate.quantization}. '
+                         'Конкретный файл и его доступность не проверены.')
         if estimate.estimated_tps is not None and estimate.estimated_tps > 0:
             lines.append(f'Расчётная скорость: ≈ {estimate.estimated_tps:.1f} ток/с (не замер).')
         else:

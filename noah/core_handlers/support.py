@@ -43,7 +43,7 @@ def handle_support(
                 category=str(message.get("category") or "обращение"),
                 subject=str(message.get("subject") or ""),
                 message=str(message.get("message") or ""),
-                include_diag=bool(message.get("include_diag", True)),
+                include_diag=bool(message.get("include_diag", False)),
                 kind=str(message.get("kind") or "manual_letter"),
                 contact=str(message.get("contact") or ""),
                 open_mailto_if_unconfigured=bool(message.get("open_mailto", True)),
@@ -74,7 +74,7 @@ def handle_support(
         bus.send({
             "type": "support.status",
             "ok": True,
-            "developer_email": _sup.SUPPORT_EMAIL,
+            "developer_email": _sup.support_recipient(),
             "settings": _sup.support_settings(),
             "transport": _sup.detect_transport_status(),
             "history": _sup.list_history(60),

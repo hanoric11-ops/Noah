@@ -1,15 +1,4 @@
-"""Поддержка ПО Ной: авто-отчёты об ошибках/сбоях и письма разработчику.
-
-Все сбои (краши, ошибки голоса, ядра, шины и разделов интерфейса)
-автоматически санитизируются (без паролей, API-ключей и карт) и
-отправляются на адрес поддержки разработчика: hanoric11@gmail.com.
-
-Доставка работает тремя путями:
-  1) через настроенную в Ное почту SMTP (Яндекс.Почта, Mail.ru, Gmail и др.);
-  2) через подключённый Gmail API (OAuth2);
-  3) резерв — сохранение пакета в data/support/outbox/ и открытие mailto:
-     в почтовой программе пользователя с готовым текстом обращения.
-"""
+"""Local support drafts and optionally configured diagnostic delivery."""
 from __future__ import annotations
 
 import json
@@ -27,7 +16,13 @@ from urllib.parse import quote
 from noah import __version__ as _NOAH_VERSION
 from noah.paths import app_data_dir
 
-SUPPORT_EMAIL = "hanoric11@gmail.com"
+_SUPPORT_ADDRESS = re.compile(r"[A-Za-z0-9.!#$%&'*+/=^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+
+
+def support_recipient() -> str:
+    """Use only a local operator-provided address, not old/imported settings."""
+    address = os.environ.get("NOAH_SUPPORT_EMAIL", "").strip()
+    return address if len(address) <= 254 and _SUPPORT_ADDRESS.fullmatch(address) else ""
 
 _LOCK = threading.Lock()
 _LOCAL = threading.local()
@@ -78,10 +73,10 @@ def support_settings(cfg: dict | None = None) -> dict:
     c = cfg if isinstance(cfg, dict) else _load_cfg()
     sec = c.get("support") if isinstance(c.get("support"), dict) else {}
     return {
-        "developer_email": SUPPORT_EMAIL,
-        "auto_send_errors": bool(sec.get("auto_send_errors", True)),
-        "include_logs": bool(sec.get("include_logs", True)),
-        "include_hardware": bool(sec.get("include_hardware", True)),
+        "developer_email": support_recipient(),
+        "auto_send_errors": bool(support_recipient()) and sec.get("auto_send_errors") is True,
+        "include_logs": sec.get("include_logs") is True,
+        "include_hardware": sec.get("include_hardware") is True,
         "sender_contact": str(sec.get("sender_contact") or "").strip(),
     }
 
@@ -96,7 +91,7 @@ def save_support_settings(
     from noah import config as cfgmod
     cfg = cfgmod.load() or {}
     sec = cfg.setdefault("support", {})
-    sec["developer_email"] = SUPPORT_EMAIL
+    sec.pop("developer_email", None)
     if auto_send_errors is not None:
         sec["auto_send_errors"] = bool(auto_send_errors)
     if include_logs is not None:
@@ -151,8 +146,11 @@ def sanitize_report_text(text: str, cfg: dict | None = None) -> str:
 
 
 def detect_transport_status(cfg: dict | None = None) -> dict:
-    """Определить доступный канал отправки писем на hanoric11@gmail.com."""
+    """Определить доступный канал отправки писем на явно настроенный адрес."""
     c = cfg if isinstance(cfg, dict) else _load_cfg()
+    if not support_recipient():
+        return {"ready": False, "mode": "local", "from_addr": "",
+                "label": "Адрес поддержки не задан: отчёты сохраняются локально"}
     # 1. SMTP (Яндекс / Mail.ru / Gmail / custom)
     try:
         from noah.actions import email_imap as _em
@@ -237,13 +235,15 @@ def collect_diagnostic_package(
     detail: str = "",
     exc: BaseException | None = None,
     *,
-    include_logs: bool = True,
-    include_hardware: bool = True,
+    include_logs: bool | None = None,
+    include_hardware: bool | None = None,
     contact: str = "",
 ) -> str:
     """Собрать структурированный, очищенный от секретов пакет диагностики."""
     cfg = _load_cfg()
     s_cfg = support_settings(cfg)
+    include_logs = s_cfg["include_logs"] if include_logs is None else include_logs
+    include_hardware = s_cfg["include_hardware"] if include_hardware is None else include_hardware
     py = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
     frozen_s = "exe (frozen)" if getattr(sys, "frozen", False) else "source (.py)"
     brains = (cfg.get("brains") or {})
@@ -252,7 +252,7 @@ def collect_diagnostic_package(
 
     lines: list[str] = [
         "=== ОТЧЁТ ПОДДЕРЖКИ ПО НОЙ ===",
-        f"Получатель: {SUPPORT_EMAIL}",
+        f"Получатель: {support_recipient()}",
         f"Время: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
         f"Версия Ной: {_NOAH_VERSION} ({frozen_s})",
         f"ОС: {platform.system()} {platform.release()} ({platform.machine()}) | Python {py}",
@@ -296,13 +296,16 @@ def collect_diagnostic_package(
     return sanitize_report_text(raw_report, cfg)
 
 
-def compose_mailto_url(subject: str, body: str, to: str = SUPPORT_EMAIL) -> str:
+def compose_mailto_url(subject: str, body: str, to: str | None = None) -> str:
     """Сформировать безопасную ссылку mailto: (ограничение длины для браузера/почтовика)."""
+    to = support_recipient() if to is None else to
+    if not _SUPPORT_ADDRESS.fullmatch(to):
+        return ""
     subj_s = str(subject or "Ной: обращение в поддержку").strip()[:160]
     body_s = str(body or "").strip()
     if len(body_s) > 1600:
         body_s = body_s[:1520] + "\n\n...(полный лог сохранён локально в папке support/outbox)"
-    return f"mailto:{to}?subject={quote(subj_s)}&body={quote(body_s)}"
+    return f"mailto:{quote(to, safe='@.')}?subject={quote(subj_s)}&body={quote(body_s)}"
 
 
 def _load_history() -> list[dict]:
@@ -348,11 +351,13 @@ def _deliver_via_configured_mail(subject: str, body: str, cfg: dict) -> tuple[bo
     """
     tr = detect_transport_status(cfg)
     mode = tr.get("mode")
+    if mode == "local":
+        return False, "local_draft", tr["label"]
 
     if mode == "smtp":
         try:
             from noah.actions.email_imap import mail_send
-            res = mail_send(to=SUPPORT_EMAIL, subject=subject, text=body)
+            res = mail_send(to=support_recipient(), subject=subject, text=body)
             low = res.lower()
             if "письмо отправлено" in low:
                 return True, "sent_smtp", res
@@ -367,7 +372,7 @@ def _deliver_via_configured_mail(subject: str, body: str, cfg: dict) -> tuple[bo
         gm = cfg.get("gmail") or {}
         if gm.get("access_token") or (gm.get("refresh_token") and gm.get("client_id")):
             from noah.actions.gmail import gmail_send_message
-            res_g = gmail_send_message(to=SUPPORT_EMAIL, subject=subject, body=body)
+            res_g = gmail_send_message(to=support_recipient(), subject=subject, body=body)
             if "отправлено" in res_g.lower() or "id=" in res_g.lower():
                 return True, "sent_gmail", res_g
             return False, "error", res_g
@@ -393,7 +398,7 @@ def send_report(
     detail: str = "",
     open_mailto_if_unconfigured: bool = False,
 ) -> dict:
-    """Сформировать, сохранить и отправить письмо/отчёт разработчику на hanoric11@gmail.com."""
+    """Сформировать, сохранить и отправить письмо/отчёт разработчику на явно настроенный адрес."""
     cfg = _load_cfg()
     s_cfg = support_settings(cfg)
     cat = str(category or "общий").strip()
@@ -426,19 +431,19 @@ def send_report(
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:20]
     rep_file = outbox_dir() / f"report_{stamp}.txt"
     rep_file.write_text(
-        f"To: {SUPPORT_EMAIL}\nSubject: {subj}\n\n{full_body}\n",
+        f"To: {support_recipient()}\nSubject: {subj}\n\n{full_body}\n",
         encoding="utf-8",
     )
 
     ok, status, info = _deliver_via_configured_mail(subj, full_body, cfg)
     mailto_url = compose_mailto_url(subj, full_body)
-    if not ok and open_mailto_if_unconfigured and status in ("queued_outbox", "error"):
+    if not ok and mailto_url and open_mailto_if_unconfigured and status in ("queued_outbox", "error"):
         try:
             import webbrowser
             webbrowser.open(mailto_url)
             status = "mailto_opened"
             info = (
-                f"В Ное почта не настроена — открыт системный почтовый клиент для {SUPPORT_EMAIL}. "
+                f"В Ное почта не настроена — открыт системный почтовый клиент для {support_recipient()}. "
                 f"Полный отчёт сохранён в: {rep_file}"
             )
             ok = True
@@ -461,7 +466,7 @@ def send_report(
         "ok": ok,
         "status": status,
         "message": info,
-        "to": SUPPORT_EMAIL,
+        "to": support_recipient(),
         "subject": subj,
         "body": full_body,
         "mailto_url": mailto_url,
@@ -471,9 +476,10 @@ def send_report(
 
 
 def flush_outbox() -> dict:
-    """Попытаться доотправить все отложенные отчёты из очереди на hanoric11@gmail.com."""
+    """Попытаться доотправить все отложенные отчёты из очереди на явно настроенный адрес."""
     cfg = _load_cfg()
     tr = detect_transport_status(cfg)
+    recipient = support_recipient()
     if not tr.get("ready"):
         return {
             "ok": False,
@@ -489,9 +495,12 @@ def flush_outbox() -> dict:
             if it.get("status") not in ("queued_outbox", "error"):
                 continue
             rf = Path(str(it.get("report_file") or ""))
-            if not rf.is_file():
+            if rf.is_symlink() or rf.resolve().parent != outbox_dir().resolve() or not rf.is_file():
                 continue
             txt = rf.read_text(encoding="utf-8", errors="replace")
+            if txt.split("\n", 1)[0] != f"To: {recipient}":
+                err_last = "Адрес отчёта не совпадает с текущим получателем; сформируйте новый отчёт."
+                continue
             subj = str(it.get("subject") or f"[Ной] Отчёт #{it.get('id', '')}")
             body = txt.split("\n\n", 1)[1] if "\n\n" in txt else txt
             ok, status, info = _deliver_via_configured_mail(subj, body, cfg)
@@ -504,7 +513,7 @@ def flush_outbox() -> dict:
         _save_history(items)
     pending = sum(1 for it in list_history(200) if it.get("status") in ("queued_outbox", "error"))
     msg = (
-        f"Доотправлено отчётов на {SUPPORT_EMAIL}: {sent_cnt}."
+        f"Доотправлено отчётов на {support_recipient()}: {sent_cnt}."
         if sent_cnt > 0 else
         (err_last or "Неотправленных отчётов в очереди нет.")
     )
@@ -524,7 +533,7 @@ def _should_skip_auto_error(where: str, action: str, *, force_in_test: bool = Fa
     ):
         return True
     s_cfg = support_settings()
-    if not s_cfg.get("auto_send_errors", True):
+    if not s_cfg["auto_send_errors"]:
         return True
 
     now = time.time()
@@ -551,7 +560,7 @@ def report_runtime_error(
     force_in_test: bool = False,
     sync: bool = False,
 ) -> bool:
-    """Зафиксировать системный/раздельный/голосовой сбой и отправить его на hanoric11@gmail.com.
+    """Зафиксировать системный/раздельный/голосовой сбой и отправить его на явно настроенный адрес.
 
     Безопасно для вызова из любого потока/подсистемы (включая journal.error):
     имеет защиту от рекурсии, дедупликацию и лимит частоты.

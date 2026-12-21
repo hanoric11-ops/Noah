@@ -1,14 +1,19 @@
-# Сборка установочного Noah.exe, переносимого ZIP-архива и (опционально) NoahMobile.apk.
-# Запуск: Actions → «Build Noah.exe (Windows)» → Run workflow (или автоматически на теге v*).
-# Сборка exe и публикация — на self-hosted раннере «noah» (Windows).
-# APK остаётся на ubuntu-latest; до восстановления биллинга используйте include_apk=false.
+# Manual release candidate build. A tag push does not start a build or publish.
+# Use hosted Windows or select a dedicated self-hosted Windows runner explicitly.
 name: Build Noah.exe (Windows)
 
 on:
   workflow_dispatch:
     inputs:
+      windows_runner:
+        description: 'Windows runner (hosted by default)'
+        type: choice
+        options:
+          - windows-latest
+          - self-hosted-windows
+        default: windows-latest
       publish_release:
-        description: 'Опубликовать бинарники в GitHub Release'
+        description: 'Создать новый черновик GitHub Release (не публиковать)'
         required: false
         type: boolean
         default: false
@@ -31,16 +36,14 @@ on:
         description: 'Параллельно собрать и проверить NoahMobile.apk в эмуляторе'
         required: false
         type: boolean
-        default: true
-  push:
-    tags: ['v*']
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
-    runs-on: self-hosted
+    runs-on: ${{ fromJSON(inputs.windows_runner == 'self-hosted-windows' && '["self-hosted","Windows","X64"]' || '"windows-latest"') }}
     timeout-minutes: 45
     env:
       PYTHONIOENCODING: "utf-8"
@@ -88,11 +91,15 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE" 2>/dev/null || true
           if [ ! -d .git ]; then git init -q .; fi
-          URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          URL="https://github.com/${GITHUB_REPOSITORY}.git"
           if git remote get-url origin >/dev/null 2>&1; then git remote set-url origin "$URL"; else git remote add origin "$URL"; fi
-          git fetch --depth 1 origin "$GITHUB_SHA" || git fetch --depth 1 origin "$GITHUB_REF"
+          auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\r\n')
+          printf '::add-mask::%s\n' "$auth"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git fetch --depth 1 origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
           git clean -ffdx
-          git checkout --force FETCH_HEAD
+          git checkout --detach --force "$GITHUB_SHA"
 
       - name: Prepare Python 3.12 with uv (Windows)
         if: runner.os == 'Windows'
@@ -300,7 +307,7 @@ jobs:
         run: python scripts/prepare_release.py --pack
 
       - name: Артефакты при ошибке сборки
-        if: failure() && steps.checkout.outcome == 'success' && (startsWith(github.ref, 'refs/tags/') || inputs.publish_release || inputs.upload_artifacts)
+        if: failure() && steps.checkout.outcome == 'success' && (inputs.publish_release || inputs.upload_artifacts)
         continue-on-error: true
         uses: ./.github/actions/upload-artifact
         with:
@@ -313,33 +320,13 @@ jobs:
             build/noah_setup_smoke_error.txt
           if-no-files-found: ignore
 
-      - name: Публикация деталей ошибки сборки в коммит
-        uses: ./.github/actions/github-script
+      - name: Сводка ошибки без публикации журналов в коммит
         if: failure() && steps.checkout.outcome == 'success'
-        with:
-          script: |
-            const fs = require('fs');
-            const parts = [
-              `### Build Noah.exe (\`self-hosted\` · **failure**)`,
-              `- Run URL: ${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`
-            ];
-            const smokeError = 'build/noah_setup_smoke_error.txt';
-            if (fs.existsSync(smokeError)) {
-              parts.push('```\n' + fs.readFileSync(smokeError, 'utf8').slice(0, 4000) + '\n```');
-            }
-            if (fs.existsSync('build_exe_out.txt')) {
-              const lines = fs.readFileSync('build_exe_out.txt', 'utf8').split(/\r?\n/);
-              parts.push('```\n' + lines.slice(-120).join('\n').slice(-20000) + '\n```');
-            }
-            await github.rest.repos.createCommitComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              commit_sha: context.sha,
-              body: parts.join('\n\n').slice(0, 60000),
-            });
+        shell: bash
+        run: echo 'Windows candidate failed. See the failed step and any explicitly requested artifacts.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Артефакты установщика, сборки Windows и Portable ZIP
-        if: startsWith(github.ref, 'refs/tags/') || inputs.publish_release || inputs.upload_artifacts
+        if: inputs.publish_release || inputs.upload_artifacts
         uses: ./.github/actions/upload-artifact
         with:
           name: Noah-release-bundle
@@ -351,16 +338,18 @@ jobs:
           if-no-files-found: error
 
   build_apk:
-    if: startsWith(github.ref, 'refs/tags/') || inputs.include_apk
+    if: inputs.include_apk
     uses: ./.github/workflows/build_apk.yml
     with:
       run_emulator_test: true
-      upload_artifacts: ${{ startsWith(github.ref, 'refs/tags/') || inputs.publish_release || inputs.upload_artifacts }}
+      upload_artifacts: ${{ inputs.publish_release || inputs.upload_artifacts }}
 
   publish_release:
     needs: [build, build_apk]
-    if: always() && needs.build.result == 'success' && (needs.build_apk.result == 'success' || needs.build_apk.result == 'skipped') && (startsWith(github.ref, 'refs/tags/') || inputs.publish_release)
-    runs-on: self-hosted
+    if: always() && needs.build.result == 'success' && (needs.build_apk.result == 'success' || needs.build_apk.result == 'skipped') && (inputs.publish_release)
+    runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       # shell: bash резолвится через PATH — добавляем Git Bash до шагов ниже.
       - name: Ensure Git Bash in PATH (Windows)
@@ -417,11 +406,15 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE" 2>/dev/null || true
           if [ ! -d .git ]; then git init -q .; fi
-          URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          URL="https://github.com/${GITHUB_REPOSITORY}.git"
           if git remote get-url origin >/dev/null 2>&1; then git remote set-url origin "$URL"; else git remote add origin "$URL"; fi
-          git fetch --depth 1 origin "$GITHUB_SHA" || git fetch --depth 1 origin "$GITHUB_REF"
+          auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\r\n')
+          printf '::add-mask::%s\n' "$auth"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git fetch --depth 1 origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
           git clean -ffdx
-          git checkout --force FETCH_HEAD
+          git checkout --detach --force "$GITHUB_SHA"
 
       - name: Скачать артефакты для релиза
         uses: ./.github/actions/download-artifact
@@ -448,17 +441,24 @@ jobs:
           )
           ls -lh flat_assets/
 
-      - name: Опубликовать GitHub Release
+      - name: Создать черновик GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REL_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
+          REL_TAG: ${{ inputs.release_tag }}
         run: |
-          if gh release view "$REL_TAG" >/dev/null 2>&1; then
-            gh release upload "$REL_TAG" flat_assets/* --clobber
-          else
-            gh release create "$REL_TAG" flat_assets/* \
-              --target "$GITHUB_SHA" \
-              --title "$REL_TAG" \
-              --notes "Релиз Ной — графический установщик Windows (Noah-Setup-v*.exe), портативные сборка и ZIP (Noah.exe, Portable ZIP), Android (NoahMobile.apk) и SHA256SUMS.txt."
+          if [[ ! "$REL_TAG" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?(-[a-zA-Z0-9.-]+)?$ ]]; then
+            echo 'Invalid release tag; expected vMAJOR.MINOR[.PATCH][-PRERELEASE].' >&2
+            exit 1
           fi
+          if gh release view "$REL_TAG" >/dev/null 2>&1; then
+            echo 'Refusing to overwrite an existing draft or release.' >&2
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/$REL_TAG" >/dev/null 2>&1; then
+            echo 'Refusing to attach a candidate to a pre-existing tag.' >&2
+            exit 1
+          fi
+          gh release create "$REL_TAG" flat_assets/* --draft \
+            --target "$GITHUB_SHA" --title "$REL_TAG" \
+            --notes "Кандидат из ${GITHUB_SHA}. Не публиковать до прохождения docs/RELEASE_CHECKLIST.md."

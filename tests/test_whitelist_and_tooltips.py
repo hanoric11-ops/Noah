@@ -152,7 +152,7 @@ def test_ui_tooltips_coverage_and_panel_markers():
         "Скачать 3D и выбрать",
         "Сгенерировать спрайты 2D",
         "Создать навык",
-        "Отправить на hanoric11@gmail.com",
+        "Отправить обращение",
     ):
         hint = ui_tooltips.describe_widget_tooltip(_FakeWidget(lbl), page_title="Тест")
         assert len(hint) >= 20, f"Слишком короткая подсказка для «{lbl}»: {hint}"

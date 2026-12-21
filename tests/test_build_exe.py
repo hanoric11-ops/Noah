@@ -281,3 +281,28 @@ def test_runtime_smoke_rejects_incomplete_packaged_catalog(tmp_path, monkeypatch
     assert run_noah._run_smoke_check() == 1
     (folder / 'SKILL.md').write_text('---\nname: example\ndescription: test\n---\nBody', encoding='utf-8')
     assert run_noah._run_smoke_check() == 0
+
+
+def test_windows_and_source_release_ignore_build_machine_config(tmp_path, monkeypatch):
+    import json
+    import zipfile
+    from scripts import build_exe, prepare_release
+
+    (tmp_path / 'config.json').write_text(json.dumps({'user_name': 'PRIVATE_FIXTURE',
+        'paths': {'data_dir': '/PRIVATE_FIXTURE'}, 'unrecognized': 'PRIVATE_FIXTURE'}), encoding='utf-8')
+    package = tmp_path / 'noah'
+    package.mkdir()
+    (package / 'known.py').write_text('# source', encoding='utf-8')
+    (package / 'local-notes.txt').write_text('PRIVATE_FIXTURE', encoding='utf-8')
+    monkeypatch.setattr(build_exe, 'ROOT', tmp_path)
+    monkeypatch.setattr(prepare_release, 'ROOT', tmp_path)
+    monkeypatch.setattr(prepare_release, '_tracked_paths', lambda: {'noah/known.py', 'config.json'})
+    config = build_exe._write_sanitized_default_config(tmp_path / 'generated.json')
+    assert 'PRIVATE_FIXTURE' not in config.read_text(encoding='utf-8')
+    archive, _, _ = prepare_release.pack_portable_release(tmp_path / 'out')
+    with zipfile.ZipFile(archive) as zf:
+        names = zf.namelist()
+        assert any(name.endswith('/known.py') for name in names)
+        assert not any(name.endswith('/local-notes.txt') for name in names)
+        configs = [name for name in names if name.endswith('/config.json')]
+        assert len(configs) == 1 and b'PRIVATE_FIXTURE' not in zf.read(configs[0])

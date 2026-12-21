@@ -1,4 +1,4 @@
-"""Регрессионные тесты Поддержки ПО («hanoric11@gmail.com»), frozen-safety и graceful stop ядра."""
+"""Регрессионные тесты Поддержки ПО («support@example.test»), frozen-safety и graceful stop ядра."""
 from __future__ import annotations
 
 import sys
@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 @pytest.fixture()
 def isolated_support(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("NOAH_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("NOAH_SUPPORT_EMAIL", "support@example.test")
     monkeypatch.setattr(pathsmod, "_config_override", None)
     monkeypatch.setattr(pathsmod, "_app_data_cache", None)
     monkeypatch.setattr(pathsmod, "_app_data_done", False)
@@ -33,10 +34,11 @@ def isolated_support(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     yield tmp_path
 
 
-def test_support_defaults_icons_and_i18n():
-    assert supportmod.SUPPORT_EMAIL == "hanoric11@gmail.com"
-    assert cfgmod.DEFAULTS["support"]["developer_email"] == "hanoric11@gmail.com"
-    assert cfgmod.DEFAULTS["support"]["auto_send_errors"] is True
+def test_support_defaults_icons_and_i18n(monkeypatch):
+    monkeypatch.delenv("NOAH_SUPPORT_EMAIL", raising=False)
+    assert supportmod.support_recipient() == ""
+    assert "developer_email" not in cfgmod.DEFAULTS["support"]
+    assert cfgmod.DEFAULTS["support"]["auto_send_errors"] is False
     assert iconsmod.has_icon("lifebuoy")
     for lang in ("ru", "en", "de", "fr", "es", "uk", "kk"):
         assert i18nmod.STRINGS[lang].get("nav.support"), f"missing nav.support in {lang}"
@@ -75,13 +77,13 @@ def test_support_collect_and_mailto(isolated_support: Path):
             exc=exc,
             contact="user@example.com",
         )
-    assert "hanoric11@gmail.com" in pkg
+    assert "support@example.test" in pkg
     assert "Ошибка распознавания речи" in pkg
     assert "ValueError: тестовая ошибка модуля" in pkg
     assert "user@example.com" in pkg
 
     url = supportmod.compose_mailto_url("Тест темы", "Текст обращения")
-    assert url.startswith("mailto:hanoric11@gmail.com?subject=")
+    assert url.startswith("mailto:support@example.test?subject=")
     assert "body=" in url
 
 
@@ -122,7 +124,7 @@ def test_support_send_smtp_and_queue_flush(isolated_support: Path, monkeypatch: 
     assert fl["ok"] is True
     assert fl["sent"] == 1
     assert fl["pending"] == 0
-    assert sent_calls and sent_calls[0][0] == "hanoric11@gmail.com"
+    assert sent_calls and sent_calls[0][0] == "support@example.test"
 
     # 3. Прямая отправка сразу через SMTP
     res_ok = supportmod.send_report(
@@ -154,11 +156,12 @@ def test_support_send_gmail_fallback(isolated_support: Path, monkeypatch: pytest
     res = supportmod.send_report(category="голос", subject="Тест Gmail", message="Проверка")
     assert res["ok"] is True
     assert res["status"] == "sent_gmail"
-    assert calls == [("hanoric11@gmail.com", "Тест Gmail")]
+    assert calls == [("support@example.test", "Тест Gmail")]
 
 
 def test_support_auto_error_dedup_and_journal_hook(isolated_support: Path, monkeypatch: pytest.MonkeyPatch):
     sent: list[dict] = []
+    supportmod.save_support_settings(auto_send_errors=True)
     monkeypatch.setattr(
         supportmod,
         "send_report",
@@ -210,7 +213,7 @@ def test_core_bus_support_handlers_and_graceful_stop(isolated_support: Path):
 
     coremod._process_bus_message(_FakeCore(), _FakeBus(), {"type": "support.status"})
     assert outbox and outbox[-1]["type"] == "support.status"
-    assert outbox[-1]["developer_email"] == "hanoric11@gmail.com"
+    assert outbox[-1]["developer_email"] == "support@example.test"
 
     coremod._process_bus_message(
         _FakeCore(),
@@ -302,3 +305,22 @@ def test_panel_support_contract_and_frozen_guards(monkeypatch: pytest.MonkeyPatc
     appgen_src = (ROOT / "noah" / "actions" / "appgen.py").read_text(encoding="utf-8")
     assert "ThreadingHTTPServer" in appgen_src
     assert 'getattr(sys, "frozen", False)' in appgen_src
+
+
+def test_no_public_recipient_leaves_local_draft_even_with_saved_opt_in(isolated_support, monkeypatch):
+    monkeypatch.delenv('NOAH_SUPPORT_EMAIL')
+    cfg = cfgmod.load()
+    cfg['support'].update(auto_send_errors=True, developer_email='old@example.test')
+    cfgmod.save(cfg)
+    assert not supportmod.report_runtime_error('fixture', 'error', force_in_test=True, sync=True)
+    assert supportmod.compose_mailto_url('test', 'body') == ''
+    res = supportmod.send_report(subject='fixture', message='draft', include_diag=False,
+                                 open_mailto_if_unconfigured=True)
+    assert res['status'] == 'local_draft' and res['to'] == '' and res['mailto_url'] == ''
+    assert 'old@example.test' not in Path(res['report_file']).read_text(encoding='utf-8')
+
+
+def test_support_refuses_mailto_header_injection(monkeypatch):
+    monkeypatch.setenv('NOAH_SUPPORT_EMAIL', 'safe@example.test?bcc=other@example.test')
+    assert supportmod.support_recipient() == ''
+    assert supportmod.compose_mailto_url('fixture', 'body') == ''

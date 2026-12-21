@@ -43,7 +43,7 @@ class _PanelSupportMixin:
             "Поддержка ПО и отчёты разработчику",
             f"Автоматический сбор и отправка журналов сбоев и ошибок (включая голос, "
             f"мозги, 3D-персонажа и все разделы), а также форма прямого обращения "
-            f"на почту разработчика: {supportmod.SUPPORT_EMAIL}.",
+            f"на почту разработчика: {(supportmod.support_recipient() or 'адрес не настроен')}.",
             title_key="support.title",
             sub_key="support.sub",
         )
@@ -52,7 +52,7 @@ class _PanelSupportMixin:
         cv1 = QVBoxLayout(c_cfg)
         cv1.setContentsMargins(16, 14, 16, 14)
         cv1.setSpacing(8)
-        cv1.addWidget(self._card_title(f"Канал доставки ({supportmod.SUPPORT_EMAIL}) и авто-отчёты"))
+        cv1.addWidget(self._card_title(f"Канал доставки ({(supportmod.support_recipient() or 'адрес не настроен')}) и авто-отчёты"))
 
         row_tr = QHBoxLayout()
         row_tr.setSpacing(8)
@@ -70,15 +70,15 @@ class _PanelSupportMixin:
 
         s_cfg = supportmod.support_settings(self.cfg)
         self.sup_auto_cb = QCheckBox(
-            f"Автоматически отправлять отчёт о сбоях на {supportmod.SUPPORT_EMAIL}"
+            f"Автоматически отправлять отчёт о сбоях на {(supportmod.support_recipient() or 'адрес не настроен')}"
         )
-        self.sup_auto_cb.setChecked(bool(s_cfg.get("auto_send_errors", True)))
+        self.sup_auto_cb.setChecked(bool(s_cfg.get("auto_send_errors", False)))
         cv1.addWidget(self.sup_auto_cb)
 
         self.sup_logs_cb = QCheckBox(
             "Прикладывать санитизированный журнал, crash-логи и параметры ПК"
         )
-        self.sup_logs_cb.setChecked(bool(s_cfg.get("include_logs", True)))
+        self.sup_logs_cb.setChecked(bool(s_cfg.get("include_logs", False)))
         cv1.addWidget(self.sup_logs_cb)
         _sup_logs_note = QLabel(
             "Пароли, токены, API-ключи и номера карт автоматически вырезаются перед отправкой."
@@ -106,7 +106,7 @@ class _PanelSupportMixin:
         cv2 = QVBoxLayout(c_mail)
         cv2.setContentsMargins(16, 14, 16, 14)
         cv2.setSpacing(8)
-        cv2.addWidget(self._card_title(f"Написать письмо разработчику ({supportmod.SUPPORT_EMAIL})"))
+        cv2.addWidget(self._card_title(f"Написать письмо разработчику ({(supportmod.support_recipient() or 'адрес не настроен')})"))
 
         row_meta = QHBoxLayout()
         row_meta.setSpacing(8)
@@ -138,11 +138,11 @@ class _PanelSupportMixin:
         self.sup_attach_diag_cb = QCheckBox(
             "Приложить диагностический пакет (ошибки, журнал и параметры ПК)"
         )
-        self.sup_attach_diag_cb.setChecked(True)
+        self.sup_attach_diag_cb.setChecked(False)
         cv2.addWidget(self.sup_attach_diag_cb)
 
         btns = FlowLayout(margin=0, spacing=8)
-        b_send = QPushButton(f"✉ Отправить на {supportmod.SUPPORT_EMAIL}")
+        b_send = QPushButton("✉ Отправить обращение" if supportmod.support_recipient() else "Сохранить локальный черновик")
         b_send.setObjectName("accent")
         b_send.setCursor(Qt.PointingHandCursor)
         b_send.clicked.connect(self._support_send_letter)
@@ -227,11 +227,11 @@ class _PanelSupportMixin:
         s_cfg = payload.get("settings") or {}
         if hasattr(self, "sup_auto_cb") and "auto_send_errors" in s_cfg:
             self.sup_auto_cb.blockSignals(True)
-            self.sup_auto_cb.setChecked(bool(s_cfg.get("auto_send_errors", True)))
+            self.sup_auto_cb.setChecked(bool(s_cfg.get("auto_send_errors", False)))
             self.sup_auto_cb.blockSignals(False)
         if hasattr(self, "sup_logs_cb") and "include_logs" in s_cfg:
             self.sup_logs_cb.blockSignals(True)
-            self.sup_logs_cb.setChecked(bool(s_cfg.get("include_logs", True)))
+            self.sup_logs_cb.setChecked(bool(s_cfg.get("include_logs", False)))
             self.sup_logs_cb.blockSignals(False)
         if hasattr(self, "sup_contact_ed") and "sender_contact" in s_cfg:
             if not self.sup_contact_ed.hasFocus():
@@ -276,7 +276,7 @@ class _PanelSupportMixin:
             return
         cat = self.sup_cat_cb.currentText()
         if hasattr(self, "sup_status_lbl"):
-            self.sup_status_lbl.setText(f"Отправляю обращение на {supportmod.SUPPORT_EMAIL}…")
+            self.sup_status_lbl.setText(f"Отправляю обращение на {(supportmod.support_recipient() or 'адрес не настроен')}…")
         self.bus.send({
             "type": "support.send",
             "category": cat,
@@ -302,8 +302,11 @@ class _PanelSupportMixin:
         else:
             full_text = supportmod.sanitize_report_text(body, self.cfg)
         url = supportmod.compose_mailto_url(subj, full_text)
+        if not url:
+            self._toast(APP_NAME, "Адрес поддержки не настроен. Можно сохранить обращение локально.", 4500)
+            return
         QDesktopServices.openUrl(QUrl(url))
-        self._toast(APP_NAME, f"Открываю почтовый клиент для {supportmod.SUPPORT_EMAIL}.", 4500)
+        self._toast(APP_NAME, f"Открываю почтовый клиент для {(supportmod.support_recipient() or 'адрес не настроен')}.", 4500)
 
     def _support_preview_diag(self) -> None:
         self.bus.send({
@@ -334,7 +337,7 @@ class _PanelSupportMixin:
     def _support_test_error(self) -> None:
         journal.error("проверка_поддержки", "тестовая фиксация сбоя пользователем", "проверка тракта Поддержки ПО")
         QTimer.singleShot(400, self._refresh_support_page)
-        self._toast(APP_NAME, f"Тестовая ошибка зафиксирована (цель: {supportmod.SUPPORT_EMAIL}).", 5000)
+        self._toast(APP_NAME, f"Тестовая ошибка зафиксирована (цель: {(supportmod.support_recipient() or 'адрес не настроен')}).", 5000)
 
     def _support_clear_history(self) -> None:
         self.bus.send({"type": "support.clear"})

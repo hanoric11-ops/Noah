@@ -21,7 +21,7 @@ on:
         type: boolean
         default: false
       publish_release:
-        description: 'Опубликовать APK в GitHub Release'
+        description: 'Создать новый черновик GitHub Release (только Android, не публиковать)'
         required: false
         type: boolean
         default: false
@@ -37,7 +37,7 @@ on:
         default: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -55,10 +55,14 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE" 2>/dev/null || true
           if [ ! -d .git ]; then git init -q .; fi
-          URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          URL="https://github.com/${GITHUB_REPOSITORY}.git"
           if git remote get-url origin >/dev/null 2>&1; then git remote set-url origin "$URL"; else git remote add origin "$URL"; fi
-          git fetch --depth 1 origin "$GITHUB_SHA" || git fetch --depth 1 origin "$GITHUB_REF"
-          git checkout --force FETCH_HEAD
+          auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\r\n')
+          printf '::add-mask::%s\n' "$auth"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git fetch --depth 1 origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git checkout --detach --force "$GITHUB_SHA"
 
       - name: Setup Java 17 (Temurin)
         run: |
@@ -286,7 +290,7 @@ jobs:
           exit "$rc"
 
       - name: Логи при ошибке Gradle
-        if: failure() && (github.workflow == 'Build NoahMobile.apk (Android)' || inputs.upload_artifacts)
+        if: failure() && inputs.upload_artifacts
         uses: ./.github/actions/upload-artifact
         with:
           name: gradle-failure-log
@@ -294,7 +298,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Отчёт теста APK и JUnit в эмуляторе
-        if: always() && (github.workflow == 'Build NoahMobile.apk (Android)' || inputs.upload_artifacts)
+        if: always() && inputs.upload_artifacts
         uses: ./.github/actions/upload-artifact
         with:
           name: NoahMobile-emulator-check
@@ -303,85 +307,63 @@ jobs:
             android/app/build/reports/tests/testDebugUnitTest/
           if-no-files-found: ignore
 
-      - name: Комментарий со сводкой JUnit и эмулятора в коммит
+      - name: Сводка проверки APK без выгрузки журналов в коммит
         if: always()
-        uses: ./.github/actions/github-script
         env:
-          JOB_STATUS: "${{ job.status }}"
-        with:
-          script: |
-            const fs = require('fs');
-            const path = require('path');
-            const parts = [
-              `### Build & Emulator Check \`NoahMobile.apk\` (статус: **${process.env.JOB_STATUS}**)`,
-              `- Run URL: ${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`
-            ];
-            if (fs.existsSync('emu_artifacts/status.txt')) {
-              parts.push('- Эмулятор: ' + fs.readFileSync('emu_artifacts/status.txt', 'utf8').trim());
-            }
-            const xmlDir = 'android/app/build/test-results/testDebugUnitTest';
-            if (fs.existsSync(xmlDir)) {
-              const xmls = fs.readdirSync(xmlDir).filter(f => f.endsWith('.xml'));
-              for (const xf of xmls) {
-                parts.push(`#### JUnit \`${xf}\`\n\`\`\`xml\n` + fs.readFileSync(path.join(xmlDir, xf), 'utf8').slice(0, 6000) + '\n```');
-              }
-            }
-            if (fs.existsSync('emu_artifacts/remote_server.log')) {
-              parts.push('#### RemoteServer log\n```\n' + fs.readFileSync('emu_artifacts/remote_server.log', 'utf8').slice(-4000) + '\n```');
-            }
-            if (fs.existsSync('emu_artifacts/ui_web.xml')) {
-              parts.push('#### UI Automator (ui_web.xml head)\n```\n' + fs.readFileSync('emu_artifacts/ui_web.xml', 'utf8').slice(0, 3000) + '\n```');
-            }
-            if (process.env.JOB_STATUS !== 'success') {
-              if (fs.existsSync('emu_artifacts/step.log')) {
-                parts.push('#### Emulator step log tail\n```\n' + fs.readFileSync('emu_artifacts/step.log', 'utf8').slice(-5000) + '\n```');
-              }
-              if (fs.existsSync('emu_artifacts/emulator.log')) {
-                parts.push('#### Emulator stdout tail\n```\n' + fs.readFileSync('emu_artifacts/emulator.log', 'utf8').slice(-3000) + '\n```');
-              }
-              if (fs.existsSync('gradle_build.log')) {
-                parts.push('#### Gradle log tail\n```\n' + fs.readFileSync('gradle_build.log', 'utf8').slice(-6000) + '\n```');
-              }
-              if (fs.existsSync('emu_artifacts/logcat.txt')) {
-                parts.push('#### Logcat tail\n```\n' + fs.readFileSync('emu_artifacts/logcat.txt', 'utf8').slice(-6000) + '\n```');
-              }
-            }
-            await github.rest.repos.createCommitComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              commit_sha: context.sha,
-              body: parts.join('\n\n').slice(0, 60000),
-            });
+          APK_JOB_STATUS: ${{ job.status }}
+        run: |
+          printf 'Android test status: **%s**\n' "$APK_JOB_STATUS" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Артефакт NoahMobile.apk
-        if: inputs.upload_artifacts
+        if: inputs.upload_artifacts || inputs.publish_release
         uses: ./.github/actions/upload-artifact
         with:
           name: NoahMobile-apk
           path: android/app/build/outputs/apk/debug/NoahMobile.apk
           if-no-files-found: error
 
-      - name: Приложить к релизу (на теге v* или по флагу publish_release)
-        if: github.workflow == 'Build NoahMobile.apk (Android)' && inputs.publish_release
+  draft-release:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && github.workflow == 'Build NoahMobile.apk (Android)' && inputs.publish_release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout verified revision
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git init -q
+          auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\r\n')
+          printf '::add-mask::%s\n' "$auth"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git fetch --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
+      - uses: ./.github/actions/download-artifact
+        with:
+          name: NoahMobile-apk
+          path: release_assets
+      - name: Create a new Android-only draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REL_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
+          GH_REPO: ${{ github.repository }}
+          REL_TAG: ${{ inputs.release_tag }}
         run: |
-          if gh release view "$REL_TAG" >/dev/null 2>&1; then
-            gh release upload "$REL_TAG" android/app/build/outputs/apk/debug/NoahMobile.apk --clobber
-          else
-            gh release create "$REL_TAG" \
-              android/app/build/outputs/apk/debug/NoahMobile.apk \
-              --target "$GITHUB_SHA" \
-              --title "$REL_TAG" \
-              --notes "Сборка Ной $REL_TAG (Windows x64 + Portable + Android APK)."
+          [[ "$REL_TAG" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?(-[a-zA-Z0-9.-]+)?$ ]]
+          if gh release view "$REL_TAG" >/dev/null 2>&1 ||
+             git ls-remote --exit-code --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "refs/tags/$REL_TAG" >/dev/null 2>&1; then
+            echo 'Refusing to overwrite or mix artifacts with an existing release or tag.' >&2
+            exit 1
           fi
-
+          (cd release_assets && sha256sum NoahMobile.apk > SHA256SUMS.txt)
+          gh release create "$REL_TAG" release_assets/NoahMobile.apk release_assets/SHA256SUMS.txt \
+            --draft --target "$GITHUB_SHA" --title "$REL_TAG" \
+            --notes "Android-only debug candidate from $GITHUB_SHA; complete the release checklist before publishing."
 
   build-windows:
     if: github.workflow == 'Build NoahMobile.apk (Android)' && inputs.run_emulator_test == false && inputs.publish_release == false
-    runs-on: self-hosted
+    runs-on: windows-latest
     timeout-minutes: 40
     defaults:
       run:
