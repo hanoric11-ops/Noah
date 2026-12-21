@@ -336,3 +336,5 @@ free for personal non-commercial use, including the right for private individual
 Included and optionally fetched open-source components (`Three.js`, `@pixiv/three-vrm`, `PySide6`/Qt, embedded Python, etc.) are listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and [`noah/ui/web3d/vendor/LICENSES.txt`](noah/ui/web3d/vendor/LICENSES.txt).
 
 > **⚠️ Disclaimer:** Noah can access files, actions, and system tools on your PC. Some actions require confirmation. Network rules and DLP reduce risk but do not guarantee safety. Running large local models on CPU only (without a GPU) may produce slower responses.
+
+> **Development status and liability.** Noah is still under development and is provided “as is.” The developer does not guarantee the preservation of user data, absolute security, or full functionality of all features. To the extent permitted by applicable law, the developer is not liable for loss or corruption of data or for the consequences of failures when using the software. Back up important files before installing or updating Noah or using it to work with those files.
