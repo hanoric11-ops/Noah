@@ -101,12 +101,19 @@ def _check_tree() -> list[str]:
     try:
         for path in sorted(_tracked_paths()):
             f = Path(path)
-            if f.name in _FORBIDDEN or f.suffix.lower() in {".pfx", ".p12", ".key"}:
+            if (f.name in _FORBIDDEN or f.suffix.lower() in {".pfx", ".p12", ".key"}
+                    or (f.name.startswith(".env.") and f.name not in {".env.example", ".env.sample"})):
                 problems.append(f"личный или секретный файл в git: {path}")
             if path.startswith(("data/", "logs/")) and f.suffix.lower() in {".db", ".sqlite", ".sqlite3", ".log"}:
                 problems.append(f"runtime-файл в git: {path}")
     except (OSError, UnicodeError, subprocess.SubprocessError):
         problems.append("невозможно проверить список файлов Git")
+
+    for required in ("LICENSE", "THIRD_PARTY_NOTICES.md", "LICENSES/MIT.txt",
+                     "LICENSES/LGPL-3.0.txt", "noah/ui/web3d/vendor/LICENSES.txt"):
+        resource = ROOT / required
+        if not resource.is_file() or resource.is_symlink():
+            problems.append(f"отсутствует лицензионный документ: {required}")
 
     vfile = ROOT / "VERSION.txt"
     if vfile.is_file():
@@ -300,7 +307,7 @@ def pack_portable_release(out_dir: Path | None = None) -> tuple[Path, Path, int]
 
         for dname in _PACK_DIRS:
             dp = ROOT / dname
-            if not dp.is_dir():
+            if not dp.is_dir() or dp.is_symlink():
                 continue
             for r, dirs, files in os.walk(dp):
                 dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIR_NAMES)

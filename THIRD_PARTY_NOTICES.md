@@ -144,4 +144,17 @@
 - `three.core.js`, `three.module.js` и `three-vrm.module.min.js` побайтно совпали с файлами npm-пакетов [`three@0.187.0`](https://registry.npmjs.org/three/-/three-0.187.0.tgz) и [`@pixiv/three-vrm@3.6.1`](https://registry.npmjs.org/@pixiv/three-vrm/-/three-vrm-3.6.1.tgz). Это проверка происхождения файлов, не аудит всех зависимостей Qt WebEngine.
 - `robot-expressive.glb` совпал с [upstream RobotExpressive](https://github.com/mrdoob/three.js/tree/dc6e1634f733545c368362193f0be0725b603b1d/examples/models/gltf/RobotExpressive); README модели подтверждает CC0 и называет автора и модификации. `aria-vrm1.vrm` совпал с [примером pixiv](https://github.com/pixiv/three-vrm/blob/52e006029a3180f004a3fcbcdbfe2cb8ee193d89/packages/three-vrm/examples/models/VRM1_Constraint_Twist_Sample.vrm).
 - Встроенные поля `aria-vrm1.vrm` и `seed-san.vrm` указывают VRM Public License 1.0 и разрешение на распространение. **Seed-san требует атрибуции**: VirtualCast, Inc. указан в галерее и в уведомлении. Для Seed-san ещё нужен точный upstream-файл для побайтной сверки.
-- Для `avatar-cat.glb`, `avatar-dragon.glb` и соответствующих превью в репозитории есть общая атрибуция Quaternius/Poly.pizza, но нет проверенной ссылки на конкретные исходные экземпляры. GLB содержит имя конвертера, а не лицензию. Перед бинарной публикацией подтвердите точное происхождение или исключите эти ресурсы из кандидата. Для `assets/sound_samples/tone_440hz.wav` также зафиксируйте источник или воспроизводимую генерацию тестового тона.
+- Для `avatar-cat.glb`, `avatar-dragon.glb` и соответствующих превью в репозитории есть общая атрибуция Quaternius/Poly.pizza, но нет проверенной ссылки на конкретные исходные экземпляры. GLB содержит имя конвертера, а не лицензию. Перед бинарной публикацией подтвердите точное происхождение или исключите эти ресурсы из кандидата. `assets/sound_samples/tone_440hz.wav` теперь создаётся из `scripts/generate_audio_sample.py`: однотонный синус 440 Гц, без сторонних записей. Тест сверяет файл с результатом генератора побайтно.
+
+### Точные исходные ревизии vendored GitHub Actions
+
+На текущем дереве `action.yml` и все шесть используемых `dist/**/index.js` совпали по Git blob ID с этими upstream-ревизиями:
+
+| Компонент | Исходная ревизия |
+| --- | --- |
+| `actions/download-artifact` | [`d3f86a106a0bac45b974a628896c90dbdf5c8093`](https://github.com/actions/download-artifact/tree/d3f86a106a0bac45b974a628896c90dbdf5c8093) (v4) |
+| `actions/github-script` | [`f28e40c7f34bde8b3046d885e986cb6290c5673b`](https://github.com/actions/github-script/tree/f28e40c7f34bde8b3046d885e986cb6290c5673b) (v7) |
+| `actions/setup-python` | [`a26af69be951a213d495a4c3e4e4022e16d87065`](https://github.com/actions/setup-python/tree/a26af69be951a213d495a4c3e4e4022e16d87065) (v5) |
+| `actions/upload-artifact` | [`ea165f8d65b6e75b540449e92b4886f43607fa02`](https://github.com/actions/upload-artifact/tree/ea165f8d65b6e75b540449e92b4886f43607fa02) (v4) |
+
+Ревизии дают путь к исходникам и lockfile. Они не заменяют проверку уведомлений зависимостей, попавших в сами Node-бандлы. GitHub Actions не входят в исходный ZIP приложения или в Windows/APK; вопрос их транзитивных лицензий актуален при открытии самого Git-репозитория.

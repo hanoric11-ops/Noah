@@ -44,3 +44,26 @@ def test_release_inventory_hashes_directory_members_and_rejects_symlinks(tmp_pat
         pytest.skip('symlinks not supported')
     with pytest.raises(ValueError, match='linked artifact member'):
         inventory(d)
+
+
+def test_readiness_flags_missing_notices_and_private_filenames(tmp_path, monkeypatch):
+    from noah import __version__
+    from scripts import prepare_release
+
+    (tmp_path / 'VERSION.txt').write_text(__version__, encoding='utf-8')
+    monkeypatch.setattr(prepare_release, 'ROOT', tmp_path)
+    monkeypatch.setattr(prepare_release, '_tracked_paths', lambda: {'relay/.env.production', '.env.example'})
+    issues = prepare_release._check_tree()
+    assert any('THIRD_PARTY_NOTICES.md' in line for line in issues)
+    assert any('relay/.env.production' in line for line in issues)
+    assert not any('.env.example' in line for line in issues)
+
+
+def test_bundled_speaker_fixture_is_reproducible_without_third_party_recordings(tmp_path):
+    from pathlib import Path
+    from scripts.generate_audio_sample import generate
+
+    path = tmp_path / 'tone.wav'
+    generate(path)
+    tracked = Path(__file__).resolve().parents[1] / 'assets' / 'sound_samples' / 'tone_440hz.wav'
+    assert path.read_bytes() == tracked.read_bytes()
