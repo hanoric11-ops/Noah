@@ -25,7 +25,7 @@ def _unique_json_object(pairs: list[tuple[str, object]]) -> dict:
     result: dict = {}
     for name, value in pairs:
         if name in result:
-            raise ValueError('archive config.json contains duplicate keys')
+            raise ValueError('JSON contains duplicate keys')
         result[name] = value
     return result
 

@@ -44,7 +44,8 @@ def _entry(name: str, size: int) -> dict:
         row['kind'] = 'notice'
     elif p.suffix.lower() in _DISTRIBUTABLE_SUFFIXES:
         row['kind'] = 'binary_or_resource'
-    if (basename in _RUNTIME_NAMES or basename == '.env'
+    if (basename in _RUNTIME_NAMES or basename.endswith('.env')
+            or basename.startswith(('noah-api-device', 'noah-api-nodes.json', 'managed_api.json.'))
             or (basename.startswith('.env.') and basename not in {'.env.example', '.env.sample'})
             or basename.endswith(('.pem', '.pfx', '.p12', '.key', '.log', '.sqlite', '.sqlite3', '.db'))):
         row['review'] = 'possible_private_or_runtime_file'
@@ -56,6 +57,8 @@ def _entry(name: str, size: int) -> dict:
 def _zip_entries(path: Path) -> list[dict]:
     result = []
     seen: set[str] = set()
+    files: set[str] = set()
+    directories: dict[str, str] = {}
     with zipfile.ZipFile(path) as archive:
         for member in archive.infolist():
             name = member.filename
@@ -63,11 +66,22 @@ def _zip_entries(path: Path) -> list[dict]:
             p = PurePosixPath(name)
             if (not normalized or not p.parts or p.is_absolute() or '\\' in name
                     or any(x in {'', '.', '..'} for x in name.rstrip('/').split('/'))
+                    or name != member.orig_filename or member.flag_bits & 0x1
                     or ':' in name or not name.isprintable() or normalized in seen
                     or stat.S_ISLNK(member.external_attr >> 16)):
-                raise ValueError('unsafe, linked or duplicate archive member')
+                raise ValueError('unsafe, linked, encrypted or duplicate archive member')
             seen.add(normalized)
+            segments = name.rstrip('/').split('/')
+            parents = len(segments) if member.is_dir() else len(segments) - 1
+            for end in range(1, parents + 1):
+                dirname = '/'.join(segments[:end])
+                key = dirname.casefold()
+                if key in files or directories.setdefault(key, dirname) != dirname:
+                    raise ValueError('archive member conflicts with another file or directory')
             if not member.is_dir():
+                if normalized in directories:
+                    raise ValueError('archive member conflicts with another file or directory')
+                files.add(normalized)
                 result.append(_entry(name, member.file_size))
     return sorted(result, key=lambda item: item['path'])
 

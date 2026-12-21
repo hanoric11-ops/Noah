@@ -3,6 +3,7 @@
 param(
     [Parameter(Mandatory)][string]$Installer,
     [string]$ReportDir = 'build',
+    [string]$ExpectedExe,
     [switch]$Upgrade,
     [string]$PreviousInstaller,
     [string]$PreviousSha256
@@ -20,6 +21,17 @@ $commonPrefs = Join-Path $env:ProgramData 'Noah\installer_prefs.json'
 if (Test-Path -LiteralPath $commonPrefs) { throw 'Existing machine-wide Noah installer preferences; use a clean VM.' }
 $setup = Get-Item -LiteralPath $Installer
 if ($setup.PSIsContainer -or $setup.Extension -ne '.exe') { throw 'Installer must be an EXE file.' }
+$sourceRoot = Split-Path -Parent $PSScriptRoot
+function Read-Version($Value) {
+    $parsed = [version]($Value.Trim())
+    return [version]::new($parsed.Major, $parsed.Minor, [Math]::Max(0, $parsed.Build), [Math]::Max(0, $parsed.Revision))
+}
+$newVersion = Read-Version (Get-Content -LiteralPath (Join-Path $sourceRoot 'VERSION.txt') -Raw)
+$expectedExeHash = $null
+if ($ExpectedExe) {
+    $expectedExeHash = (Get-FileHash -LiteralPath $ExpectedExe -Algorithm SHA256).Hash
+}
+
 
 $runDir = Join-Path ([System.IO.Path]::GetTempPath()) ('noah-smoke-' + [guid]::NewGuid().ToString('N'))
 if (Test-Path -LiteralPath $runDir) { throw 'Smoke directory already exists.' }
@@ -55,9 +67,7 @@ try {
         }
         Invoke-Checked $previous "$flags /DIR=`"$target`" /LOG=`"$log.previous`"" 'Previous install'
         if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Previous Noah.exe is missing.' }
-        $oldVersion = [version](Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
-        $versionPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'VERSION.txt'
-        $newVersion = [version](Get-Content -LiteralPath $versionPath -Raw).Trim()
+        $oldVersion = Read-Version (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
         if ($oldVersion -ge $newVersion) { throw 'The previous installer must contain an older version.' }
         New-Item -ItemType Directory -Force -Path $env:NOAH_DATA_DIR | Out-Null
         Set-Content -LiteralPath $env:NOAH_CONFIG_PATH -Encoding ASCII -Value '{"ui":{"show_avatar":false}}'
@@ -71,11 +81,21 @@ try {
         foreach ($file in @('Noah.exe', 'unins000.exe', 'installer_prefs.json', 'THIRD_PARTY_NOTICES.md', 'LICENSES')) {
             if (-not (Test-Path -LiteralPath (Join-Path $target $file))) { throw "Missing installed resource: $file" }
         }
+        $installedVersion = Read-Version (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
+        if ($installedVersion -ne $newVersion) { throw 'Installed Noah version does not match VERSION.txt.' }
+        if ($expectedExeHash -and (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $expectedExeHash) {
+            throw 'Installed Noah.exe does not match the portable build.'
+        }
+        foreach ($name in @('LICENSE', 'THIRD_PARTY_NOTICES.md', 'LICENSES/CC0-1.0.txt', 'LICENSES/LGPL-3.0.txt', 'LICENSES/VRM-Public-License-1.0-Notice.txt')) {
+            $installedFile = Join-Path $target $name
+            $sourceFile = Join-Path $sourceRoot $name
+            if (-not (Test-Path -LiteralPath $installedFile -PathType Leaf) -or
+                (Get-FileHash -LiteralPath $installedFile -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $sourceFile -Algorithm SHA256).Hash) {
+                throw "Installed license document does not match checkout: $name"
+            }
+        }
         Invoke-Checked $exe '--smoke-check' 'Installed Noah smoke'
         if ($Upgrade) {
-            if ([version](Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -ne $newVersion) {
-                throw 'Installed Noah did not upgrade to VERSION.txt.'
-            }
             if ((Get-FileHash -LiteralPath $env:NOAH_CONFIG_PATH).Hash -ne $configHash -or
                 (Get-FileHash -LiteralPath $marker).Hash -ne $markerHash) {
                 throw 'The upgrade modified user data.'

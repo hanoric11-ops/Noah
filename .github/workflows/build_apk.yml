@@ -314,12 +314,20 @@ jobs:
         run: |
           printf 'Android test status: **%s**\n' "$APK_JOB_STATUS" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Check APK signature and bind the candidate to this checkout
+        run: |
+          apk=android/app/build/outputs/apk/debug/NoahMobile.apk
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify "$apk"
+          python3 scripts/release_candidate_manifest.py create android "$(dirname "$apk")/android-candidate.json" "$apk"
+
       - name: Артефакт NoahMobile.apk
         if: inputs.upload_artifacts || inputs.publish_release
         uses: ./.github/actions/upload-artifact
         with:
           name: NoahMobile-apk
-          path: android/app/build/outputs/apk/debug/NoahMobile.apk
+          path: |
+            android/app/build/outputs/apk/debug/NoahMobile.apk
+            android/app/build/outputs/apk/debug/android-candidate.json
           if-no-files-found: error
 
   draft-release:
@@ -353,13 +361,17 @@ jobs:
           [[ "$REL_TAG" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?(-[a-zA-Z0-9.-]+)?$ ]]
           version=$(tr -d '\r\n' < VERSION.txt)
           [[ "${REL_TAG%%-*}" == "v$version" ]] || { echo 'Release tag does not match VERSION.txt.' >&2; exit 1; }
-          if gh release view "$REL_TAG" >/dev/null 2>&1 ||
-             git ls-remote --exit-code --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "refs/tags/$REL_TAG" >/dev/null 2>&1; then
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\r\n')
+          printf '::add-mask::%s\n' "$auth"
+          existing_tag=$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git ls-remote --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "refs/tags/$REL_TAG")
+          if [[ -n "$existing_tag" ]] || gh release view "$REL_TAG" >/dev/null 2>&1; then
             echo 'Refusing to overwrite or mix artifacts with an existing release or tag.' >&2
             exit 1
           fi
-          (cd release_assets && sha256sum NoahMobile.apk > SHA256SUMS.txt)
-          gh release create "$REL_TAG" release_assets/NoahMobile.apk release_assets/SHA256SUMS.txt \
+          python3 scripts/release_candidate_manifest.py verify android release_assets/android-candidate.json release_assets/NoahMobile.apk
+          (cd release_assets && sha256sum NoahMobile.apk android-candidate.json > SHA256SUMS.txt)
+          gh release create "$REL_TAG" release_assets/NoahMobile.apk release_assets/android-candidate.json release_assets/SHA256SUMS.txt \
             --draft --target "$GITHUB_SHA" --title "$REL_TAG" \
             --notes "Android-only debug candidate from $GITHUB_SHA; complete the release checklist before publishing."
 
@@ -467,11 +479,21 @@ jobs:
           }
           "Windows APK: Gradle/JUnit and package metadata verified. No emulator or device test." >> $env:GITHUB_STEP_SUMMARY
 
+      - name: Check APK signature and bind the Windows test candidate
+        run: |
+          $apk = 'android/app/build/outputs/apk/debug/NoahMobile.apk'
+          & (Join-Path $env:ANDROID_HOME 'build-tools\34.0.0\apksigner.bat') verify $apk
+          if ($LASTEXITCODE -ne 0) { throw 'APK signature verification failed.' }
+          python scripts/release_candidate_manifest.py create android 'android/app/build/outputs/apk/debug/android-candidate.json' $apk
+          if ($LASTEXITCODE -ne 0) { throw 'Could not create the Android candidate manifest.' }
+
       - name: Upload NoahMobile.apk
         if: inputs.upload_artifacts
         uses: ./.github/actions/upload-artifact
         with:
           name: NoahMobile-apk
-          path: android/app/build/outputs/apk/debug/NoahMobile.apk
+          path: |
+            android/app/build/outputs/apk/debug/NoahMobile.apk
+            android/app/build/outputs/apk/debug/android-candidate.json
           retention-days: 7
           if-no-files-found: error

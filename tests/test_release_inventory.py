@@ -77,3 +77,15 @@ def test_config_privacy_check_reports_categories_without_echoing_values():
             'paths': ['C:/PRIVATE_FIXTURE', 'relative/data'],
             'some': {'client_secret': 'SECRET_FIXTURE'}}
     assert _config_privacy_fields(data) == {'user_city', 'machine_path', 'client_secret'}
+
+
+@pytest.mark.parametrize('paths', [('Noah/data', 'Noah/data/file'),
+                                   ('Noah/data/file', 'Noah/data'),
+                                   ('Noah/data/a', 'Noah/Data/b')])
+def test_release_inventory_rejects_conflicting_file_and_directory_names(tmp_path, paths):
+    path = tmp_path / 'candidate.zip'
+    with zipfile.ZipFile(path, 'w') as zf:
+        for name in paths:
+            zf.writestr(name, 'fixture')
+    with pytest.raises(ValueError, match='conflicts'):
+        inventory(path)
