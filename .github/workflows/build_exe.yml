@@ -185,8 +185,16 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          ./dist/Noah/Noah.exe --version
-          ./dist/Noah/Noah.exe --smoke-check
+          smoke_dir=$(mktemp -d)
+          trap 'rm -rf -- "$smoke_dir"' EXIT
+          smoke_native=$(cygpath -aw "$smoke_dir")
+          (
+            export NOAH_DATA_DIR="$smoke_native\\data"
+            export NOAH_CONFIG_PATH="$smoke_native\\config.json"
+            unset NOAH_SUPPORT_EMAIL
+            ./dist/Noah/Noah.exe --version
+            ./dist/Noah/Noah.exe --smoke-check
+          )
           python scripts/pack_windows_release.py dist/Noah-win64.zip --bundle dist/Noah
 
       - name: Smoke-check установки, повторной установки и удаления

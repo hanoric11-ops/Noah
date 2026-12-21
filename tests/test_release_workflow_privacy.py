@@ -48,6 +48,7 @@ def test_windows_and_android_drafts_verify_downloaded_manifest_before_gh_release
     windows = (ROOT / 'build_exe.yml').read_text(encoding='utf-8')
     android = (ROOT / 'build_apk.yml').read_text(encoding='utf-8')
     assert 'scripts/pack_windows_release.py dist/Noah-win64.zip --bundle dist/Noah' in windows
+    assert 'smoke_dir=$(mktemp -d)' in windows and 'NOAH_CONFIG_PATH="$smoke_native' in windows
     assert "ExpectedExe = 'dist/Noah/Noah.exe'" in windows
     assert 'scripts/release_candidate_manifest.py create windows' in windows
     assert 'scripts/release_candidate_manifest.py create android' in android
