@@ -1,0 +1,46 @@
+import hashlib
+import zipfile
+
+import pytest
+
+from scripts.release_inventory import inventory
+
+
+def test_release_inventory_records_hash_and_notice_without_reading_archive_payload(tmp_path):
+    archive = tmp_path / 'candidate.zip'
+    with zipfile.ZipFile(archive, 'w') as zf:
+        zf.writestr('Noah/LICENSES/MIT.txt', 'test notice')
+        zf.writestr('Noah/config.json', 'PRIVATE_FIXTURE')
+        zf.writestr('Noah/.env', 'PRIVATE_FIXTURE')
+        zf.writestr('Noah/_internal/Qt6Core.dll', 'fixture')
+    result = inventory(archive)
+    assert result['sha256'] == hashlib.sha256(archive.read_bytes()).hexdigest()
+    entries = {r['path']: r for r in result['entries']}
+    assert entries['Noah/LICENSES/MIT.txt']['kind'] == 'notice'
+    assert entries['Noah/.env']['review'] == 'possible_private_or_runtime_file'
+    assert entries['Noah/config.json']['review'] == 'verify_factory_defaults'
+    assert entries['Noah/_internal/Qt6Core.dll']['kind'] == 'binary_or_resource'
+    assert 'PRIVATE_FIXTURE' not in str(result)
+
+
+@pytest.mark.parametrize('name', ['../outside', '/absolute', 'C:/absolute', 'bad\\name', 'A.dll'])
+def test_release_inventory_rejects_unsafe_or_case_duplicate_zip_paths(tmp_path, name):
+    path = tmp_path / 'unsafe.apk'
+    with zipfile.ZipFile(path, 'w') as zf:
+        zf.writestr('a.dll', 'test')
+        zf.writestr(name, 'test')
+    with pytest.raises(ValueError, match='archive member'):
+        inventory(path)
+
+
+def test_release_inventory_hashes_directory_members_and_rejects_symlinks(tmp_path):
+    d = tmp_path / 'dist'
+    d.mkdir()
+    (d / 'Qt6Core.dll').write_bytes(b'fixture')
+    assert inventory(d)['entries'][0]['sha256'] == hashlib.sha256(b'fixture').hexdigest()
+    try:
+        (d / 'linked').symlink_to(d / 'Qt6Core.dll')
+    except OSError:
+        pytest.skip('symlinks not supported')
+    with pytest.raises(ValueError, match='linked artifact member'):
+        inventory(d)

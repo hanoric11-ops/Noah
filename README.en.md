@@ -8,6 +8,8 @@ Start Ollama or llama.cpp, select the engine and server address under **Settings
 
 **Model recommendations and speed estimates** looks for external `llmfit` **1.1.26** next to the app, in `tools`, or on `PATH`. Running it requires confirmation. Without llmfit, you can still select models listed by the local server. With it, estimates are sorted by predicted generation speed among the returned candidates. These are not benchmarks, download availability is not verified, and Noah does not automatically download or change models. llmfit and model weights are not bundled by default.
 
+See the [avatar gallery guide](docs/AVATARS.md) for built-in 3D avatars such as `android` and `aria-3d` and local GLB/VRM import. Support drafts stay local unless the operator sets `NOAH_SUPPORT_EMAIL` and configures delivery. Automatic error reports and log attachment are off by default.
+
 From PowerShell in the repository root, using Python 3.12 with working `pip`:
 
 ```powershell

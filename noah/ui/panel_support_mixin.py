@@ -73,6 +73,7 @@ class _PanelSupportMixin:
             f"Автоматически отправлять отчёт о сбоях на {(supportmod.support_recipient() or 'адрес не настроен')}"
         )
         self.sup_auto_cb.setChecked(bool(s_cfg.get("auto_send_errors", False)))
+        self.sup_auto_cb.setEnabled(bool(supportmod.support_recipient()))
         cv1.addWidget(self.sup_auto_cb)
 
         self.sup_logs_cb = QCheckBox(
@@ -81,7 +82,7 @@ class _PanelSupportMixin:
         self.sup_logs_cb.setChecked(bool(s_cfg.get("include_logs", False)))
         cv1.addWidget(self.sup_logs_cb)
         _sup_logs_note = QLabel(
-            "Пароли, токены, API-ключи и номера карт автоматически вырезаются перед отправкой."
+            "Известные форматы секретов маскируются. Перед отправкой проверьте текст отчёта сами."
         )
         _sup_logs_note.setObjectName("pageSub")
         _sup_logs_note.setWordWrap(True)
@@ -238,7 +239,12 @@ class _PanelSupportMixin:
                 self.sup_contact_ed.setText(str(s_cfg.get("sender_contact") or ""))
         tr = payload.get("transport") or {}
         if hasattr(self, "sup_transport_lbl") and tr:
-            state = "✔ Автоотправка активна" if tr.get("ready") else "ℹ Резервный режим (mailto: + локальная очередь)"
+            if tr.get("mode") == "local":
+                state = "Только локальные черновики"
+            elif tr.get("ready"):
+                state = "Почта настроена; автоотправка " + ("включена" if s_cfg.get("auto_send_errors") else "выключена")
+            else:
+                state = "Локальная очередь и черновики mailto"
             self.sup_transport_lbl.setText(f"{state} — {tr.get('label', '')}")
         if hasattr(self, "sup_history_list") and "history" in payload:
             self.sup_history_list.clear()
@@ -247,6 +253,7 @@ class _PanelSupportMixin:
                 "sent_gmail": "✔ Отправлено Gmail",
                 "mailto_opened": "🌐 Открыто mailto",
                 "queued_outbox": "⏳ В очереди",
+                "local_draft": "Локальный черновик",
                 "error": "⚠ Ошибка отправки",
             }
             for it in payload.get("history") or []:
@@ -264,6 +271,7 @@ class _PanelSupportMixin:
             "type": "support.save_settings",
             "auto_send_errors": self.sup_auto_cb.isChecked(),
             "include_logs": self.sup_logs_cb.isChecked(),
+            "include_hardware": self.sup_logs_cb.isChecked(),
             "sender_contact": self.sup_contact_ed.text().strip(),
         })
         self._toast(APP_NAME, "Настройки поддержки сохранены.", 3500)

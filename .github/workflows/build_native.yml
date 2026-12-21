@@ -10,7 +10,7 @@ on:
       upload_artifacts:
         description: Upload compiled libraries (disable for compile-only checks)
         type: boolean
-        default: true
+        default: false
   push:
     branches: ['main', 'arena/*']
     paths:
@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.windows_only && '[{"os":"self-hosted","name":"windows-x64"}]' || '[{"os":"self-hosted","name":"windows-x64"},{"os":"ubuntu-latest","name":"linux-x64"}]') }}
+        include: ${{ fromJSON(inputs.windows_only && '[{"os":"windows-latest","name":"windows-x64"}]' || '[{"os":"windows-latest","name":"windows-x64"},{"os":"ubuntu-latest","name":"linux-x64"}]') }}
     runs-on: ${{ matrix.os }}
     steps:
       # shell: bash резолвится через PATH — на self-hosted раннере Git Bash
@@ -80,11 +80,15 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE" 2>/dev/null || true
           if [ ! -d .git ]; then git init -q .; fi
-          URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          URL="https://github.com/${GITHUB_REPOSITORY}.git"
           if git remote get-url origin >/dev/null 2>&1; then git remote set-url origin "$URL"; else git remote add origin "$URL"; fi
-          git fetch --depth 1 origin "$GITHUB_SHA" || git fetch --depth 1 origin "$GITHUB_REF"
+          auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\r\n')
+          printf '::add-mask::%s\n' "$auth"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git fetch --depth 1 origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
           git clean -ffdx
-          git checkout --force FETCH_HEAD
+          git checkout --detach --force "$GITHUB_SHA"
 
       - name: Configure CMake (Windows x64)
         if: runner.os == 'Windows'

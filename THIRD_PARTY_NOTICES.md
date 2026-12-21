@@ -121,3 +121,27 @@
 Этот документ — список известных компонентов, а не SBOM конкретной сборки и не юридическое заключение. Перед распространением проверьте фактический состав и условия согласно [чек-листу выпуска](docs/RELEASE_CHECKLIST.md). Лицензия Noah не ограничивает права, отдельно предоставленные лицензиями включённых сторонних компонентов.
 
 Исключение для локальной Windows-сборки: `scripts/build_exe.py` может включить присутствующие в `bin/` исполняемые файлы llama.cpp и `qwentts-cli`. Если они попали в артефакт, внесите точную версию, источник сборки, лицензию, notices и транзитивные компоненты в инвентарь **до** публикации. По умолчанию отсутствие этих файлов не мешает сборке.
+
+### Внешние upstream-проекты: сверка лицензий
+
+Сверены названия лицензий в публичных upstream-репозиториях. Это справка для отдельно устанавливаемых компонентов, **не утверждение** о лицензии каждого их релизного файла, плагина, модели или SDK.
+
+| Проект | Upstream-условия / источник |
+| --- | --- |
+| Ollama | [MIT](https://github.com/ollama/ollama/blob/main/LICENSE); теги моделей имеют собственные условия |
+| llama.cpp / PrismML fork | [MIT у llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/LICENSE), [MIT у PrismML](https://github.com/PrismML-Eng/llama.cpp); готовые сборки могут содержать иные библиотеки |
+| n8n | [Лицензия n8n](https://github.com/n8n-io/n8n/blob/master/LICENSE.md); условия разных компонент/редакций проверяются отдельно, не считать весь n8n MIT |
+| ComfyUI | [GPL-3.0](https://github.com/Comfy-Org/ComfyUI/blob/master/LICENSE); расширения и веса проверяются отдельно |
+| SillyTavern | [AGPL-3.0](https://github.com/SillyTavern/SillyTavern); карты персонажей и расширения имеют отдельные права |
+| Tesseract | [Apache-2.0](https://github.com/tesseract-ocr/tesseract/blob/main/LICENSE); проверять происхождение языковых пакетов |
+| ClamAV | [GPL-2.0 по upstream-метаданным](https://github.com/Cisco-Talos/clamav/blob/main/COPYING.txt); проверить точный релиз и базу сигнатур |
+| Hindsight | [MIT](https://github.com/vectorize-io/hindsight); адаптер тестируется отдельно, сам сервис не поставляется |
+
+Существуют разные виды участия: **включено в репозиторий**, **может попасть в конкретный бинарник**, **устанавливается отдельно**, **исследовано только как референс**. Материалы обзора `NOAH_INTEGRATION_REVIEW.md` относятся к последней группе, если фактическое включение кода или ресурсов не указано отдельно. Для авторских уведомлений адаптированных файлов важны исходные коммиты; отсутствие идентификатора исходной ревизии в старом переносе — пробел, а не доказательство отсутствия обязательств.
+
+### Проверенные экземпляры Web3D
+
+- `three.core.js`, `three.module.js` и `three-vrm.module.min.js` побайтно совпали с файлами npm-пакетов [`three@0.187.0`](https://registry.npmjs.org/three/-/three-0.187.0.tgz) и [`@pixiv/three-vrm@3.6.1`](https://registry.npmjs.org/@pixiv/three-vrm/-/three-vrm-3.6.1.tgz). Это проверка происхождения файлов, не аудит всех зависимостей Qt WebEngine.
+- `robot-expressive.glb` совпал с [upstream RobotExpressive](https://github.com/mrdoob/three.js/tree/dc6e1634f733545c368362193f0be0725b603b1d/examples/models/gltf/RobotExpressive); README модели подтверждает CC0 и называет автора и модификации. `aria-vrm1.vrm` совпал с [примером pixiv](https://github.com/pixiv/three-vrm/blob/52e006029a3180f004a3fcbcdbfe2cb8ee193d89/packages/three-vrm/examples/models/VRM1_Constraint_Twist_Sample.vrm).
+- Встроенные поля `aria-vrm1.vrm` и `seed-san.vrm` указывают VRM Public License 1.0 и разрешение на распространение. **Seed-san требует атрибуции**: VirtualCast, Inc. указан в галерее и в уведомлении. Для Seed-san ещё нужен точный upstream-файл для побайтной сверки.
+- Для `avatar-cat.glb`, `avatar-dragon.glb` и соответствующих превью в репозитории есть общая атрибуция Quaternius/Poly.pizza, но нет проверенной ссылки на конкретные исходные экземпляры. GLB содержит имя конвертера, а не лицензию. Перед бинарной публикацией подтвердите точное происхождение или исключите эти ресурсы из кандидата. Для `assets/sound_samples/tone_440hz.wav` также зафиксируйте источник или воспроизводимую генерацию тестового тона.

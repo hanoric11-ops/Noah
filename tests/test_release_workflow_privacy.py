@@ -17,3 +17,28 @@ def test_build_candidates_are_manual_non_destructive_and_do_not_post_logs_to_com
         assert 'release upload' not in text and '--clobber' not in text
         assert 'gh release create' in text and '--draft' in text
     assert 'windows-latest' in (ROOT / 'build_exe.yml').read_text(encoding='utf-8')
+
+
+def test_standard_checks_do_not_depend_on_a_personal_runner_or_expose_machine_identity():
+    for target in ('build_native.yml', 'checkup.yml'):
+        text = (ROOT / target).read_text(encoding='utf-8')
+        assert 'windows-latest' in text
+        assert 'runs-on: self-hosted' not in text and '"os":"self-hosted"' not in text
+        assert 'x-access-token:${GITHUB_TOKEN}@' not in text
+        assert 'createCommitComment' not in text and 'COMPUTERNAME' not in text
+    hardware = yaml.load((ROOT / 'hardware-verify.yml').read_text(), Loader=yaml.BaseLoader)
+    inputs = hardware['on']['workflow_dispatch']['inputs']
+    assert inputs['upload_reports']['default'] == 'false'
+    upload = next(step for job in hardware['jobs'].values() for step in job['steps']
+                  if step.get('uses') == './.github/actions/upload-artifact')
+    assert 'inputs.upload_reports' in upload['if']
+
+
+def test_windows_runner_and_local_vm_share_the_installer_smoke():
+    text = (ROOT / 'build_exe.yml').read_text(encoding='utf-8')
+    script = (ROOT.parents[1] / 'scripts' / 'smoke_windows_installer.ps1').read_text(encoding='utf-8')
+    assert 'smoke_windows_installer.ps1' in text
+    assert 'existing Noah installation' in script
+    assert "@('install', 'reinstall')" in script
+    assert 'Previous installer hash mismatch' in script
+    assert 'The upgrade modified user data' in script

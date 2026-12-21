@@ -351,6 +351,8 @@ jobs:
           REL_TAG: ${{ inputs.release_tag }}
         run: |
           [[ "$REL_TAG" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?(-[a-zA-Z0-9.-]+)?$ ]]
+          version=$(tr -d '\r\n' < VERSION.txt)
+          [[ "${REL_TAG%%-*}" == "v$version" ]] || { echo 'Release tag does not match VERSION.txt.' >&2; exit 1; }
           if gh release view "$REL_TAG" >/dev/null 2>&1 ||
              git ls-remote --exit-code --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "refs/tags/$REL_TAG" >/dev/null 2>&1; then
             echo 'Refusing to overwrite or mix artifacts with an existing release or tag.' >&2
