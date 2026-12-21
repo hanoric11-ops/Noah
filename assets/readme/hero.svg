@@ -79,7 +79,7 @@
     <!-- Top status badge -->
     <rect x="0" y="0" width="366" height="30" rx="15" fill="#13162d" stroke="#8b5cf6" stroke-opacity="0.5" stroke-width="1.2"/>
     <circle cx="18" cy="15" r="4.5" fill="#34d399"/>
-    <text x="31" y="20" fill="#d8b4fe" font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'DejaVu Sans', Arial, sans-serif" font-size="12.5" font-weight="700" letter-spacing="0.6">ВЕРСИЯ v1.0 · ЛОКАЛЬНО И ПРИВАТНО</text>
+    <text x="31" y="20" fill="#d8b4fe" font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'DejaVu Sans', Arial, sans-serif" font-size="12.5" font-weight="700" letter-spacing="0.6">НОЙ · ЛОКАЛЬНЫЙ ИИ</text>
 
     <!-- Title -->
     <text x="0" y="88" fill="url(#titleAccent)" font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'DejaVu Sans', Arial, sans-serif" font-size="48" font-weight="800" letter-spacing="-0.5">НОЙ</text>
@@ -88,17 +88,17 @@
     <!-- Marketing tagline -->
     <text x="0" y="130" fill="#f1f5f9" font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'DejaVu Sans', Arial, sans-serif" font-size="20.5" font-weight="700">Ваш персональный ИИ-ассистент на ПК и смартфоне</text>
     <text x="0" y="159" fill="#b8b5d0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'DejaVu Sans', Arial, sans-serif" font-size="14.5" font-weight="400">Голос на 7 языках · Зрение экрана · Память · Живой 3D-аватар</text>
-    <text x="0" y="182" fill="#94a3b8" font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'DejaVu Sans', Arial, sans-serif" font-size="14.5" font-weight="400">Работает офлайн без подписок, под защитой Надзирателя и DLP-фильтра</text>
+    <text x="0" y="182" fill="#94a3b8" font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'DejaVu Sans', Arial, sans-serif" font-size="14.5" font-weight="400">Локальная работа после установки движков и моделей</text>
 
     <!-- 4 feature metric pills -->
     <g transform="translate(0, 208)">
       <!-- Pill 1 -->
       <rect x="0" y="0" width="144" height="36" rx="10" fill="url(#pillBg)" stroke="#38bdf8" stroke-opacity="0.4" stroke-width="1.2"/>
-      <text x="72" y="23" text-anchor="middle" fill="#e0f2fe" font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'DejaVu Sans', Arial, sans-serif" font-size="12.5" font-weight="700">132 действия</text>
+      <text x="72" y="23" text-anchor="middle" fill="#e0f2fe" font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'DejaVu Sans', Arial, sans-serif" font-size="12.5" font-weight="700">Инструменты ПК</text>
 
       <!-- Pill 2 -->
       <rect x="156" y="0" width="144" height="36" rx="10" fill="url(#pillBg)" stroke="#8b5cf6" stroke-opacity="0.45" stroke-width="1.2"/>
-      <text x="228" y="23" text-anchor="middle" fill="#ede9fe" font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'DejaVu Sans', Arial, sans-serif" font-size="12.5" font-weight="700">394 навыка</text>
+      <text x="228" y="23" text-anchor="middle" fill="#ede9fe" font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'DejaVu Sans', Arial, sans-serif" font-size="12.5" font-weight="700">Каталог навыков</text>
 
       <!-- Pill 3 -->
       <rect x="312" y="0" width="150" height="36" rx="10" fill="url(#pillBg)" stroke="#34d399" stroke-opacity="0.45" stroke-width="1.2"/>
