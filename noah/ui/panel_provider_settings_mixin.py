@@ -62,6 +62,106 @@ class _PanelProviderSettingsMixin:
         threading.Thread(target=fetch, daemon=True).start()
         QTimer.singleShot(100, self, finish)
 
+    def _show_local_recommendations(self) -> None:
+        from concurrent.futures import Future
+        from PySide6.QtCore import Qt, QTimer
+        from PySide6.QtWidgets import QFileDialog
+        from noah.brains.llmfit import inspect_local_models, manual_probe_target, report_text
+
+        executable, _ = QFileDialog.getOpenFileName(
+            self, "Выберите доверенный исполняемый файл llmfit 1.1.26")
+        if not executable:
+            return
+        if QMessageBox.question(
+            self, "Запуск llmfit",
+            "Запустить выбранный файл? llmfit проверяет железо и может обращаться "
+            "к серверам моделей. Запускайте только доверенный файл: это не песочница. "
+            "Ной не меняет модель и ничего не скачивает.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+
+        def selection():
+            return (self.cmb_local_provider.currentText(), self.ed_base_url.text().strip(),
+                    self.cb_model.currentText().strip())
+
+        selected = selection()
+        button = self.btn_local_recommendations
+        button.setEnabled(False)
+        result = Future()
+
+        def fetch():
+            try:
+                result.set_result(inspect_local_models(executable, *selected))
+            except Exception as exc:
+                result.set_exception(exc)
+
+        def finish():
+            if not result.done():
+                QTimer.singleShot(100, self, finish)
+                return
+            button.setEnabled(True)
+            if selection() != selected:
+                return
+            dialog = QMessageBox(self)
+            dialog.setWindowTitle("Рекомендации для этого ПК")
+            dialog.setTextFormat(Qt.TextFormat.PlainText)
+            report = result.result() if result.exception() is None else None
+            dialog.setText(report_text(report) if report is not None else
+                           "Не удалось получить рекомендации. Текущая модель не изменена.")
+            dialog.setStandardButtons(QMessageBox.StandardButton.Close)
+            target = manual_probe_target(selected[0], report) if report is not None else None
+            probe_btn = None
+            if target:
+                probe_btn = dialog.addButton("Проверить запуск", QMessageBox.ButtonRole.ActionRole)
+                probe_btn.setToolTip(target[1])
+            dialog.exec()
+            if target and probe_btn is not None and dialog.clickedButton() is probe_btn and selection() == selected:
+                self._run_recommended_model_probe(*target, selection, selected)
+
+        threading.Thread(target=fetch, daemon=True).start()
+        QTimer.singleShot(100, self, finish)
+
+    def _run_recommended_model_probe(self, endpoint, model_id, selection, selected) -> None:
+        from concurrent.futures import Future
+        from PySide6.QtCore import Qt, QTimer
+        from noah.brains.local_model_probe import probe_llamacpp, probe_ollama
+
+        confirm = QMessageBox(self)
+        confirm.setWindowTitle("Проверить запуск модели")
+        confirm.setTextFormat(Qt.TextFormat.PlainText)
+        confirm.setText(f"Отправить короткий тестовый запрос модели «{model_id}»?\n"
+                        "Сервер может загрузить модель в память. Выбор Ноя не изменится.")
+        confirm.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        confirm.setDefaultButton(QMessageBox.StandardButton.No)
+        if confirm.exec() != QMessageBox.StandardButton.Yes or selection() != selected:
+            return
+        button = self.btn_local_recommendations
+        button.setEnabled(False)
+        result = Future()
+
+        def fetch():
+            try:
+                probe = probe_ollama if selected[0] == "ollama" else probe_llamacpp
+                result.set_result(probe(endpoint, model_id))
+            except Exception as exc:
+                result.set_exception(exc)
+
+        def finish():
+            if not result.done():
+                QTimer.singleShot(100, self, finish)
+                return
+            button.setEnabled(True)
+            if selection() == selected:
+                ok = result.exception() is None and result.result()
+                QMessageBox.information(self, "Проверка локальной модели",
+                    "Модель ответила на тестовый запрос. Текущая модель не изменена." if ok else
+                    "Ответ выбранной модели не подтверждён. Текущая модель не изменена.")
+
+        threading.Thread(target=fetch, daemon=True).start()
+        QTimer.singleShot(100, self, finish)
+
     def _choose_local_context(self) -> None:
         from PySide6.QtCore import QTimer
         from PySide6.QtWidgets import QInputDialog

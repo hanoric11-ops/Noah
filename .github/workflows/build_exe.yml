@@ -209,81 +209,90 @@ jobs:
           PREVIOUS_INSTALLER_SHA256: ${{ vars.NOAH_PREVIOUS_INSTALLER_SHA256 }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $appId = '{8A9D5F24-6E41-4A1E-9C35-48E72A93D038}_is1'
-          foreach ($root in @('HKCU:\Software', 'HKLM:\Software', 'HKLM:\Software\WOW6432Node')) {
-            if (Test-Path "$root\Microsoft\Windows\CurrentVersion\Uninstall\$appId") {
-              throw 'An existing Noah installation was found. Use a clean runner account for installer smoke tests.'
-            }
-          }
-          $commonPrefs = Join-Path $env:ProgramData 'Noah\installer_prefs.json'
-          if (Test-Path $commonPrefs) { throw 'Existing machine-wide Noah installer preferences; use a clean runner.' }
-          $setup = @(Get-ChildItem dist/Noah-Setup-v*.exe)
-          if ($setup.Count -ne 1) { throw 'Expected exactly one Noah installer' }
-          $target = Join-Path $env:RUNNER_TEMP "noah_setup_smoke_$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
-          $log = Join-Path $env:GITHUB_WORKSPACE 'build/noah_setup_smoke.log'
-          $env:NOAH_DATA_DIR = "$target-data"
-          if (Test-Path $target) { throw "Smoke directory already exists: $target" }
-          $flags = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /NOICONS /TASKS=""'
-          $exe = Join-Path $target 'Noah.exe'
-          $uninstaller = Join-Path $target 'unins000.exe'
-          function Invoke-Checked($file, $arguments) {
-            $p = Start-Process -FilePath $file -ArgumentList $arguments -Wait -PassThru
-            if ($p.ExitCode -ne 0) { throw "$file returned exit code $($p.ExitCode)" }
-          }
-          $upgrade = $env:UPGRADE_SMOKE -eq 'true'
-          if ($upgrade) {
-            if ([string]::IsNullOrWhiteSpace($env:PREVIOUS_INSTALLER) -or
-                -not (Test-Path -LiteralPath $env:PREVIOUS_INSTALLER -PathType Leaf) -or
-                $env:PREVIOUS_INSTALLER_SHA256 -notmatch '^[a-fA-F0-9]{64}$') {
-              throw 'Set NOAH_PREVIOUS_INSTALLER and NOAH_PREVIOUS_INSTALLER_SHA256 before running upgrade smoke.'
-            }
-            $previous = Join-Path $env:RUNNER_TEMP "noah_previous_$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.exe"
-            Copy-Item -LiteralPath $env:PREVIOUS_INSTALLER -Destination $previous
-            if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne $env:PREVIOUS_INSTALLER_SHA256) {
-              Remove-Item -LiteralPath $previous -Force
-              throw 'Previous installer hash mismatch'
-            }
-          }
+          $diagnostic = Join-Path $env:GITHUB_WORKSPACE 'build/noah_setup_smoke_error.txt'
+          New-Item -ItemType Directory -Force -Path (Split-Path $diagnostic) | Out-Null
           try {
+            $appId = '{8A9D5F24-6E41-4A1E-9C35-48E72A93D038}_is1'
+            foreach ($root in @('HKCU:\Software', 'HKLM:\Software', 'HKLM:\Software\WOW6432Node')) {
+              if (Test-Path "$root\Microsoft\Windows\CurrentVersion\Uninstall\$appId") {
+                throw 'An existing Noah installation was found. Use a clean runner account for installer smoke tests.'
+              }
+            }
+            $commonPrefs = Join-Path $env:ProgramData 'Noah\installer_prefs.json'
+            if (Test-Path $commonPrefs) { throw 'Existing machine-wide Noah installer preferences; use a clean runner.' }
+            $setup = @(Get-ChildItem dist/Noah-Setup-v*.exe)
+            if ($setup.Count -ne 1) { throw 'Expected exactly one Noah installer' }
+            $target = Join-Path $env:RUNNER_TEMP "noah_setup_smoke_$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+            $log = Join-Path $env:GITHUB_WORKSPACE 'build/noah_setup_smoke.log'
+            $env:NOAH_DATA_DIR = "$target-data"
+            if (Test-Path $target) { throw "Smoke directory already exists: $target" }
+            $flags = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /NOICONS /TASKS=""'
+            $exe = Join-Path $target 'Noah.exe'
+            $uninstaller = Join-Path $target 'unins000.exe'
+            function Invoke-Checked($file, $arguments) {
+              $p = Start-Process -FilePath $file -ArgumentList $arguments -Wait -PassThru
+              if ($p.ExitCode -ne 0) { throw "$file returned exit code $($p.ExitCode)" }
+            }
+            $upgrade = $env:UPGRADE_SMOKE -eq 'true'
             if ($upgrade) {
-              Invoke-Checked $previous "$flags /DIR=`"$target`" /LOG=`"$log.previous`""
-              if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Previous Noah.exe is missing' }
-              $oldVersion = [version](Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
-              $newVersion = [version](Get-Content -Raw VERSION.txt).Trim()
-              if ($oldVersion -ge $newVersion) { throw "Expected previous version < $newVersion, got $oldVersion" }
-              New-Item -ItemType Directory -Force -Path $env:NOAH_DATA_DIR | Out-Null
-              $env:NOAH_CONFIG_PATH = Join-Path $env:NOAH_DATA_DIR 'config.json'
-              Set-Content -LiteralPath $env:NOAH_CONFIG_PATH -Encoding ASCII -Value '{"ui":{"show_avatar":false}}'
-              $marker = Join-Path $env:NOAH_DATA_DIR 'upgrade-marker.txt'
-              Set-Content -LiteralPath $marker -Encoding ASCII -Value 'preserve-me'
-              $configHash = (Get-FileHash -LiteralPath $env:NOAH_CONFIG_PATH).Hash
-              $markerHash = (Get-FileHash -LiteralPath $marker).Hash
-            }
-            foreach ($phase in @('install', 'reinstall')) {
-              Invoke-Checked $setup[0].FullName "$flags /DIR=`"$target`" /LOG=`"$log.$phase`""
-              foreach ($file in @('Noah.exe', 'unins000.exe', 'installer_prefs.json', 'THIRD_PARTY_NOTICES.md', 'LICENSES')) {
-                if (-not (Test-Path (Join-Path $target $file))) { throw "Missing installed resource: $file" }
+              if ([string]::IsNullOrWhiteSpace($env:PREVIOUS_INSTALLER) -or
+                  -not (Test-Path -LiteralPath $env:PREVIOUS_INSTALLER -PathType Leaf) -or
+                  $env:PREVIOUS_INSTALLER_SHA256 -notmatch '^[a-fA-F0-9]{64}$') {
+                throw 'Set NOAH_PREVIOUS_INSTALLER and NOAH_PREVIOUS_INSTALLER_SHA256 before running upgrade smoke.'
               }
-              Invoke-Checked $exe '--smoke-check'
+              $previous = Join-Path $env:RUNNER_TEMP "noah_previous_$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.exe"
+              Copy-Item -LiteralPath $env:PREVIOUS_INSTALLER -Destination $previous
+              if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne $env:PREVIOUS_INSTALLER_SHA256) {
+                Remove-Item -LiteralPath $previous -Force
+                throw 'Previous installer hash mismatch'
+              }
+            }
+            try {
               if ($upgrade) {
-                if ([version](Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -ne $newVersion) {
-                  throw 'Installed Noah.exe did not upgrade to the target version'
+                Invoke-Checked $previous "$flags /DIR=`"$target`" /LOG=`"$log.previous`""
+                if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Previous Noah.exe is missing' }
+                $oldVersion = [version](Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
+                $newVersion = [version](Get-Content -Raw VERSION.txt).Trim()
+                if ($oldVersion -ge $newVersion) { throw "Expected previous version < $newVersion, got $oldVersion" }
+                New-Item -ItemType Directory -Force -Path $env:NOAH_DATA_DIR | Out-Null
+                $env:NOAH_CONFIG_PATH = Join-Path $env:NOAH_DATA_DIR 'config.json'
+                Set-Content -LiteralPath $env:NOAH_CONFIG_PATH -Encoding ASCII -Value '{"ui":{"show_avatar":false}}'
+                $marker = Join-Path $env:NOAH_DATA_DIR 'upgrade-marker.txt'
+                Set-Content -LiteralPath $marker -Encoding ASCII -Value 'preserve-me'
+                $configHash = (Get-FileHash -LiteralPath $env:NOAH_CONFIG_PATH).Hash
+                $markerHash = (Get-FileHash -LiteralPath $marker).Hash
+              }
+              foreach ($phase in @('install', 'reinstall')) {
+                Invoke-Checked $setup[0].FullName "$flags /DIR=`"$target`" /LOG=`"$log.$phase`""
+                foreach ($file in @('Noah.exe', 'unins000.exe', 'installer_prefs.json', 'THIRD_PARTY_NOTICES.md', 'LICENSES')) {
+                  if (-not (Test-Path (Join-Path $target $file))) { throw "Missing installed resource: $file" }
                 }
-                if ((Get-FileHash -LiteralPath $env:NOAH_CONFIG_PATH).Hash -ne $configHash -or
-                    (Get-FileHash -LiteralPath $marker).Hash -ne $markerHash) {
-                  throw 'Upgrade modified the existing config or user-data marker'
+                Invoke-Checked $exe '--smoke-check'
+                if ($upgrade) {
+                  if ([version](Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -ne $newVersion) {
+                    throw 'Installed Noah.exe did not upgrade to the target version'
+                  }
+                  if ((Get-FileHash -LiteralPath $env:NOAH_CONFIG_PATH).Hash -ne $configHash -or
+                      (Get-FileHash -LiteralPath $marker).Hash -ne $markerHash) {
+                    throw 'Upgrade modified the existing config or user-data marker'
+                  }
+                }
+              }
+            } finally {
+              if ($upgrade -and (Test-Path -LiteralPath $previous)) { Remove-Item -LiteralPath $previous -Force }
+              if (Test-Path $uninstaller) {
+                Invoke-Checked $uninstaller '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+                if (Test-Path $exe) { throw 'Noah.exe remains after uninstall' }
+                if ((Test-Path (Join-Path $target 'installer_prefs.json')) -or (Test-Path $commonPrefs)) {
+                  throw 'Installer preferences remain after uninstall'
                 }
               }
             }
-          } finally {
-            if ($upgrade -and (Test-Path -LiteralPath $previous)) { Remove-Item -LiteralPath $previous -Force }
-            if (Test-Path $uninstaller) {
-              Invoke-Checked $uninstaller '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
-              if (Test-Path $exe) { throw 'Noah.exe remains after uninstall' }
-              if ((Test-Path (Join-Path $target 'installer_prefs.json')) -or (Test-Path $commonPrefs)) {
-                throw 'Installer preferences remain after uninstall'
-              }
-            }
+          } catch {
+            $detail = "Installer smoke failed: $($_.Exception.Message)"
+            Set-Content -LiteralPath $diagnostic -Encoding UTF8 -Value $detail
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding UTF8 -Value $detail
+            throw
           }
 
       - name: Сборка portable-пакета (prepare_release --pack)
@@ -291,7 +300,8 @@ jobs:
         run: python scripts/prepare_release.py --pack
 
       - name: Артефакты при ошибке сборки
-        if: failure() && steps.checkout.outcome == 'success'
+        if: failure() && steps.checkout.outcome == 'success' && (startsWith(github.ref, 'refs/tags/') || inputs.publish_release || inputs.upload_artifacts)
+        continue-on-error: true
         uses: ./.github/actions/upload-artifact
         with:
           name: Noah-build-failure-logs
@@ -300,6 +310,7 @@ jobs:
             build_exe_out.txt
             build/Noah_Setup.iss
             build/noah_setup_smoke.log.*
+            build/noah_setup_smoke_error.txt
           if-no-files-found: ignore
 
       - name: Публикация деталей ошибки сборки в коммит
@@ -312,6 +323,10 @@ jobs:
               `### Build Noah.exe (\`self-hosted\` · **failure**)`,
               `- Run URL: ${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`
             ];
+            const smokeError = 'build/noah_setup_smoke_error.txt';
+            if (fs.existsSync(smokeError)) {
+              parts.push('```\n' + fs.readFileSync(smokeError, 'utf8').slice(0, 4000) + '\n```');
+            }
             if (fs.existsSync('build_exe_out.txt')) {
               const lines = fs.readFileSync('build_exe_out.txt', 'utf8').split(/\r?\n/);
               parts.push('```\n' + lines.slice(-120).join('\n').slice(-20000) + '\n```');

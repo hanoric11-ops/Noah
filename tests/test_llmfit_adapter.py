@@ -113,3 +113,191 @@ def test_match_against_real_local_http_inventory(engine, route, inventory, tag):
         finally:
             server.shutdown()
             thread.join()
+
+
+@pytest.mark.parametrize('inventory,status', [(None, 'inventory_unavailable'),
+                                               ([], 'not_installed'),
+                                               (['example:8b'], 'matched')])
+def test_recommendation_report_distinguishes_inventory_states(inventory, status):
+    estimates = llmfit._parse(payload(ollama_name='example:8b'))
+    report = llmfit.recommendation_report('ollama', estimates, inventory)
+    assert report.status == 'ready'
+    row, = report.rows
+    assert row.status == status
+    assert row.installed_model_id == ('example:8b' if status == 'matched' else None)
+    assert row.estimate == estimates[0]
+
+
+def test_recommendation_report_does_not_present_guess_or_ambiguous_id():
+    first, = llmfit._parse(payload(ollama_name='example:8b'))
+    second, = llmfit._parse(payload(name='Another/Model', ollama_name='example:8b'))
+    unmapped, = llmfit._parse(payload())
+    report = llmfit.recommendation_report('ollama', [first, first, second, unmapped], ['example:8b'])
+    assert [row.status for row in report.rows] == ['ambiguous', 'ambiguous', 'no_engine_id']
+    assert all(row.installed_model_id is None for row in report.rows)
+    assert llmfit.recommendation_report('ollama', None, []).status == 'llmfit_unavailable'
+    assert llmfit.recommendation_report('ollama', [], []).status == 'no_recommendations'
+    assert llmfit.recommendation_report('cloud', [first], []).status == 'unsupported_engine'
+
+
+def test_read_only_screen_report_keeps_estimates_when_inventory_fails(monkeypatch):
+    from noah.brains import local_catalog
+
+    monkeypatch.setattr(llmfit, 'recommend', lambda _: llmfit._parse(payload(ollama_name='example:8b')))
+
+    def offline(*selection):
+        assert selection == ('ollama', 'http://127.0.0.1:11434', 'manual-model')
+        raise OSError('offline')
+
+    monkeypatch.setattr(local_catalog, 'discover_local_endpoint', offline)
+    text = llmfit.report_text(llmfit.inspect_local_models('/trusted/llmfit', 'ollama',
+                                                        'http://127.0.0.1:11434', 'manual-model'))
+    assert 'Каталог сервера недоступен' in text
+    assert '8 192 токенов' in text and '≈ 6.5 ГБ' in text
+    assert 'Текущая модель не изменена' in text
+
+
+def test_read_only_screen_report_does_not_probe_server_without_estimates(monkeypatch):
+    from noah.brains import local_catalog
+
+    monkeypatch.setattr(llmfit, 'recommend', lambda _: None)
+    monkeypatch.setattr(local_catalog, 'discover_local_endpoint', lambda *_: pytest.fail('unexpected probe'))
+    assert 'llmfit недоступен' in llmfit.report_text(llmfit.inspect_local_models('', 'ollama', '', 'auto'))
+
+
+def test_real_child_does_not_inherit_credentials_proxies_or_remote_hosts(monkeypatch):
+    isolated = ['OPENAI_API_KEY', 'LMSTUDIO_API_KEY', 'OLLAMA_HOST', 'VLLM_HOST',
+                'HTTPS_PROXY', 'http_proxy', 'LD_PRELOAD']
+    for name in isolated:
+        monkeypatch.setenv(name, 'must-not-reach-child')
+    output = llmfit._run(Path(sys.executable), '-c',
+                         'import os, json; print(json.dumps(sorted(os.environ)))')
+    env_names = json.loads(output)
+    assert not set(isolated).intersection(env_names)
+    assert 'PATH' in env_names
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX executable fixture')
+def test_screen_report_runs_executable_protocol_end_to_end(tmp_path):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    binary = tmp_path / 'llmfit fixture'
+    binary.write_text(f'#!{sys.executable}\nimport sys\n'
+                      'if sys.argv[1:] == ["--version"]:\n'
+                      '    print("llmfit 1.1.26")\n'
+                      'else:\n'
+                      '    assert "recommend" in sys.argv and "--codes" in sys.argv\n'
+                      f'    sys.stdout.buffer.write({payload(ollama_name="example:8b")!r})\n')
+    binary.chmod(0o700)
+
+    class Inventory(BaseHTTPRequestHandler):
+        def do_GET(self):
+            assert self.path == '/api/tags'
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"models":[{"name":"example:8b"}]}')
+
+        def do_POST(self):
+            assert self.path == '/api/show'
+            assert json.loads(self.rfile.read(int(self.headers['Content-Length']))) == {'model': 'example:8b'}
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"model_info":{"general.architecture":"example","example.context_length":4096}}')
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), Inventory) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            report = llmfit.inspect_local_models(str(binary), 'ollama',
+                                                f'http://127.0.0.1:{server.server_port}', 'manual')
+            text = llmfit.report_text(report)
+            assert 'Совпала с установленной (example:8b)' in text
+            assert 'Предел установленной модели: 4096' in text
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_context_check_uses_detected_endpoint_and_only_first_exact_match(monkeypatch):
+    from noah.brains import local_catalog, local_context
+
+    first, = llmfit._parse(payload())
+    second, = llmfit._parse(payload(name='Example/Second'))
+    monkeypatch.setattr(llmfit, 'recommend', lambda _: (first, second))
+    endpoint = 'http://127.0.0.1:9875/v1'
+    monkeypatch.setattr(local_catalog, 'discover_local_endpoint',
+                        lambda *_: (endpoint, ['Example/Model', 'Example/Second']))
+    calls = []
+
+    def context(*args):
+        calls.append(args)
+        return 4096, 2048
+
+    monkeypatch.setattr(local_context, 'detect_context', context)
+    text = llmfit.report_text(llmfit.inspect_local_models('/llmfit', 'llamacpp', '', 'manual'))
+    assert calls == [('llamacpp', endpoint, 'Example/Model')]
+    assert 'Предел установленной модели: 4096' in text
+    assert 'Текущий контекст сервера: 2048' in text
+    assert 'выше подтверждённого предела' in text
+
+
+def test_manual_probe_target_requires_local_llamacpp_exact_match():
+    from dataclasses import replace
+
+    estimates = llmfit._parse(payload())
+    report = llmfit.recommendation_report('llamacpp', estimates, ['Example/Model'])
+    local = replace(report, endpoint='http://127.0.0.1:9875/v1')
+    assert llmfit.manual_probe_target('llamacpp', local) == (local.endpoint, 'Example/Model')
+    assert llmfit.manual_probe_target('cloud', local) is None
+    assert llmfit.manual_probe_target('ollama', local) == (local.endpoint, 'Example/Model')
+    assert llmfit.manual_probe_target('llamacpp', replace(local, endpoint='http://10.0.0.1')) is None
+    assert llmfit.manual_probe_target('llamacpp', replace(local, rows=())) is None
+
+
+def test_recommendation_to_confirmed_probe_against_one_http_server(monkeypatch):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    from noah.brains.local_model_probe import probe_llamacpp
+
+    model_id = 'Example/Model'
+    seen = []
+    monkeypatch.setattr(llmfit, 'recommend', lambda _: llmfit._parse(payload()))
+
+    class Server(BaseHTTPRequestHandler):
+        def _reply(self, data):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(data).encode())
+
+        def do_GET(self):
+            seen.append(self.path)
+            if self.path == '/v1/models':
+                self._reply({'data': [{'id': model_id, 'meta': {'n_ctx_train': 4096}}]})
+            elif self.path == '/props':
+                self._reply({'default_generation_settings': {'n_ctx': 2048}})
+            else:
+                self.send_error(404)
+
+        def do_POST(self):
+            seen.append(self.path)
+            request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            assert request['model'] == model_id
+            self._reply({'model': model_id, 'choices': [{'message': {'content': 'OK'}}]})
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), Server) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            endpoint = f'http://127.0.0.1:{server.server_port}/v1'
+            report = llmfit.inspect_local_models('/trusted/llmfit', 'llamacpp', endpoint, 'manual')
+            assert 'выше подтверждённого предела' in llmfit.report_text(report)
+            target = llmfit.manual_probe_target('llamacpp', report)
+            assert target == (endpoint, model_id)
+            assert '/v1/chat/completions' not in seen
+            assert probe_llamacpp(*target)
+            assert seen.count('/v1/chat/completions') == 1
+        finally:
+            server.shutdown()
+            thread.join()

@@ -6,7 +6,7 @@ import math
 import os
 import subprocess
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Thread
 
@@ -27,10 +27,24 @@ class Recommendation:
     ollama_name: str | None = None
 
 
+# Preserve OS paths used for discovery and GPU utilities, not credentials,
+# proxies, remote provider overrides, or dynamic library injection settings.
+_OS_ENV = frozenset({
+    'PATH', 'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE', 'PROGRAMFILES', 'PROGRAMFILES(X86)',
+    'PROGRAMW6432', 'PROGRAMDATA', 'LOCALAPPDATA', 'APPDATA', 'USERPROFILE',
+    'HOME', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL',
+})
+
+
+def _child_environment() -> dict[str, str]:
+    return {key: value for key, value in os.environ.items() if key.upper() in _OS_ENV}
+
+
 def _run(executable: Path, *args: str) -> bytes:
     # Drain a fixed maximum, without a shell or an unbounded stderr buffer.
     with subprocess.Popen([str(executable), *args], stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0) as proc:
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
+                          env=_child_environment(), cwd=executable.parent) as proc:
         output = bytearray()
 
         def read() -> None:
@@ -139,3 +153,130 @@ def match_installed(engine: str, recommendations: Iterable[Recommendation],
         matches.setdefault(model_id, estimate)
     return tuple(InstalledRecommendation(model_id, estimate) for model_id, estimate in matches.items()
                  if model_id not in conflicts)
+
+
+@dataclass(frozen=True)
+class RecommendationRow:
+    estimate: Recommendation
+    status: str
+    installed_model_id: str | None = None
+    model_context_limit: int | None = None
+    running_context: int | None = None
+
+
+@dataclass(frozen=True)
+class RecommendationReport:
+    status: str
+    rows: tuple[RecommendationRow, ...] = ()
+    endpoint: str | None = None
+
+
+def recommendation_report(engine: str, estimates: Iterable[Recommendation] | None,
+                          installed_ids: Iterable[str] | None) -> RecommendationReport:
+    """Build a read-only view; None inventory means it was not verified."""
+    if engine not in ('ollama', 'llamacpp'):
+        return RecommendationReport('unsupported_engine')
+    if estimates is None:
+        return RecommendationReport('llmfit_unavailable')
+    estimates = tuple(dict.fromkeys(estimates))
+    if not estimates:
+        return RecommendationReport('no_recommendations')
+    installed = None if installed_ids is None else set(installed_ids) - {'', 'auto', 'noah-local'}
+    matched = ({item.model_id for item in match_installed(engine, estimates, installed)}
+               if installed is not None else set())
+    rows = []
+    for estimate in estimates:
+        candidate = estimate.ollama_name if engine == 'ollama' else estimate.catalog_name
+        if not candidate:
+            status = 'no_engine_id'
+        elif installed is None:
+            status = 'inventory_unavailable'
+        elif candidate not in installed:
+            status = 'not_installed'
+        elif candidate not in matched:
+            status = 'ambiguous'
+        else:
+            status = 'matched'
+        rows.append(RecommendationRow(estimate, status, candidate if status == 'matched' else None))
+    return RecommendationReport('ready', tuple(rows))
+
+
+def inspect_local_models(executable: str, engine: str, base_url: str,
+                         current_model: str) -> RecommendationReport:
+    """Read estimates and inventory without editing any runtime or saved selection."""
+    from noah.brains.local_catalog import discover_local_endpoint
+    from noah.brains.local_context import detect_context
+
+    if engine not in ('ollama', 'llamacpp'):
+        return recommendation_report(engine, None, None)
+    estimates = recommend(executable)
+    inventory = None
+    endpoint = base_url
+    if estimates:
+        try:
+            endpoint, inventory = discover_local_endpoint(engine, base_url, current_model)
+        except (OSError, ValueError):
+            pass
+    report = replace(recommendation_report(engine, estimates, inventory),
+                     endpoint=endpoint if inventory is not None else None)
+    # Check only the first unambiguous installed result. Avoid a burst of
+    # provider requests and never send a prompt or change the server settings.
+    for index, row in enumerate(report.rows):
+        if row.installed_model_id is None:
+            continue
+        try:
+            limit, running = detect_context(engine, endpoint, row.installed_model_id)
+        except (OSError, ValueError, AttributeError, TypeError):
+            break
+        checked = replace(row, model_context_limit=limit, running_context=running)
+        return replace(report, rows=report.rows[:index] + (checked,) + report.rows[index + 1:])
+    return report
+
+
+def manual_probe_target(engine: str, report: RecommendationReport) -> tuple[str, str] | None:
+    from noah.brains.local_model_probe import loopback_completion_url
+
+    if not report.endpoint or not loopback_completion_url(report.endpoint, engine):
+        return None
+    for row in report.rows:
+        if row.status != 'matched' or not row.installed_model_id:
+            continue
+        if engine == 'ollama' and row.installed_model_id.lower().endswith(('-cloud', ':cloud')):
+            continue
+        return report.endpoint, row.installed_model_id
+    return None
+
+
+def report_text(report: RecommendationReport) -> str:
+    messages = {
+        'unsupported_engine': 'Для этого движка рекомендации недоступны.',
+        'llmfit_unavailable': f'llmfit недоступен. Проверьте выбранный файл и версию {SUPPORTED_VERSION}.',
+        'no_recommendations': 'llmfit не нашёл подходящих вариантов.',
+    }
+    if report.status != 'ready':
+        return messages[report.status]
+    labels = {
+        'matched': 'Совпала с установленной',
+        'not_installed': 'Не найдена в каталоге сервера',
+        'inventory_unavailable': 'Каталог сервера недоступен',
+        'ambiguous': 'Неоднозначное совпадение',
+        'no_engine_id': 'Нет ID для этого движка',
+    }
+    sections = ['Оценки llmfit, не результаты замера. Текущая модель не изменена.']
+    for row in report.rows:
+        estimate = row.estimate
+        identity = f' ({row.installed_model_id})' if row.installed_model_id else ''
+        context = f'{estimate.context:,}'.replace(',', ' ')
+        lines = [estimate.catalog_name, f'{labels[row.status]}{identity}',
+                 f'Оценка: {estimate.quantization} · {context} токенов · ≈ {estimate.memory_gb:g} ГБ памяти']
+        if row.model_context_limit is not None:
+            lines.append(f'Предел установленной модели: {row.model_context_limit} токенов.')
+        if row.running_context is not None:
+            lines.append(f'Текущий контекст сервера: {row.running_context} токенов.')
+        limits = [limit for limit in (row.model_context_limit, row.running_context) if limit is not None]
+        if limits and estimate.context > min(limits):
+            lines.append('Оценка контекста llmfit выше подтверждённого предела.')
+        elif row.installed_model_id is not None and not limits:
+            lines.append('Контекст установленной модели не подтверждён.')
+        sections.append('\n'.join(lines))
+    return '\n\n'.join(sections)

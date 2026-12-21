@@ -395,3 +395,56 @@ def test_all_settings_tabs_persist_across_process_restart(tmp_path):
                                 env=env, cwd=root, capture_output=True, text=True,
                                 encoding="utf-8", errors="replace", timeout=90)
         assert result.returncode == 0, f"{phase}:\n{result.stdout}\n{result.stderr}"
+
+
+@pytest.mark.parametrize('approve', [False, True])
+def test_recommendation_probe_requires_confirmation_and_keeps_selection(panel, monkeypatch, approve):
+    from PySide6.QtCore import QSignalBlocker, QTimer
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    from noah.brains import llmfit, local_model_probe
+
+    p, _ = panel
+    endpoint, model_id = 'http://127.0.0.1:9875/v1', 'exact-model'
+    estimate = llmfit.Recommendation(model_id, 'Q4_K_M', 1024, 1.0, 'good', 80)
+    report = llmfit.RecommendationReport('ready', (llmfit.RecommendationRow(estimate, 'matched', model_id),),
+                                         endpoint)
+    calls, messages, modal_titles = [], [], []
+    monkeypatch.setattr(QFileDialog, 'getOpenFileName', lambda *_: ('/trusted/llmfit.exe', ''))
+    monkeypatch.setattr(QMessageBox, 'question', lambda *_: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(QMessageBox, 'information', lambda _, title, text: messages.append(text))
+    monkeypatch.setattr(llmfit, 'inspect_local_models', lambda *_: report)
+    monkeypatch.setattr(local_model_probe, 'probe_llamacpp', lambda *target: calls.append(target) or True)
+    original_exec = QMessageBox.exec
+
+    def exec_with_click(dialog):
+        modal_titles.append(dialog.windowTitle())
+        if dialog.windowTitle() == 'Рекомендации для этого ПК':
+            button = next((b for b in dialog.buttons() if b.text() == 'Проверить запуск'), None)
+        else:
+            assert dialog.defaultButton() is dialog.button(QMessageBox.StandardButton.No)
+            button = dialog.button(QMessageBox.StandardButton.Yes if approve else QMessageBox.StandardButton.No)
+        assert button is not None
+        QTimer.singleShot(0, button, button.click)
+        return original_exec(dialog)
+
+    monkeypatch.setattr(QMessageBox, 'exec', exec_with_click)
+    engine, original_model = p.cmb_local_provider.currentText(), p.cb_model.currentText()
+    try:
+        with QSignalBlocker(p.cmb_local_provider), QSignalBlocker(p.cb_model):
+            p.cmb_local_provider.setCurrentText('llamacpp')
+            p.cb_model.setCurrentText('manual-model')
+        p.btn_local_recommendations.click()
+        for _ in range(100):
+            QTest.qWait(25)
+            if len(modal_titles) == 2 and p.btn_local_recommendations.isEnabled():
+                break
+        assert modal_titles == ['Рекомендации для этого ПК', 'Проверить запуск модели']
+        assert calls == ([(endpoint, model_id)] if approve else [])
+        assert bool(messages) == approve
+        assert p.cb_model.currentText() == 'manual-model'
+        assert p.btn_local_recommendations.isEnabled()
+    finally:
+        with QSignalBlocker(p.cmb_local_provider), QSignalBlocker(p.cb_model):
+            p.cmb_local_provider.setCurrentText(engine)
+            p.cb_model.setCurrentText(original_model)
