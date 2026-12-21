@@ -301,3 +301,22 @@ def test_recommendation_to_confirmed_probe_against_one_http_server(monkeypatch):
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_estimated_generation_speed_and_explicit_local_choices():
+    import json
+    from dataclasses import replace
+    raw = {'name': 'Example/A', 'best_quant': 'Q4', 'effective_context_length': 4096,
+           'fit_level': 'good', 'runtime': 'llamacpp', 'memory_required_gb': 4,
+           'score': 80, 'estimated_tps': 17.25}
+    parsed = llmfit._parse(json.dumps({'system': {'ram_gb': 16}, 'models': [raw]}).encode())
+    assert parsed[0].estimated_tps == 17.25
+    report = llmfit.recommendation_report('llamacpp', [*parsed, replace(parsed[0], catalog_name='Example/B')],
+                                          ['Example/A', 'Example/B'])
+    report = replace(report, endpoint='http://127.0.0.1:8080/v1')
+    assert llmfit.selectable_model_ids('llamacpp', report) == ('Example/A', 'Example/B')
+    report = replace(report, server_model_ids=('local-alias.gguf', 'auto', 'x:cloud'))
+    assert llmfit.installed_choice_ids('llamacpp', report) == ('Example/A', 'Example/B', 'local-alias.gguf')
+    assert '17.2 ток/с (не замер)' in llmfit.report_text(report)
+    raw['estimated_tps'] = 'not a speed'
+    assert llmfit._parse(json.dumps({'system': {'ram_gb': 16}, 'models': [raw]}).encode())[0].estimated_tps is None
