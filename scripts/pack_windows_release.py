@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -27,16 +26,22 @@ CODEC_MARKERS = ('libx264', 'libx265', 'postproc', 'avcodec', 'av.libs', 'av-lib
 LIMIT = 2 * 1024 * 1024
 
 
+def _linked(path: Path) -> bool:
+    return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
+
+
 def _docs(root: Path) -> dict[str, Path]:
+    if _linked(root / "LICENSES"):
+        raise ValueError("linked release license directory")
     names = ('LICENSE', 'THIRD_PARTY_NOTICES.md', 'LICENSES/CC0-1.0.txt',
              'LICENSES/LGPL-3.0.txt', 'LICENSES/VRM-Public-License-1.0-Notice.txt')
     for name in names:
         file = root / name
-        if file.is_symlink() or not file.is_file():
+        if _linked(file) or not file.is_file():
             raise ValueError(f'missing or linked license document: {name}')
     docs = {name: root / name for name in names}
     for file in (root / 'LICENSES').rglob('*'):
-        if file.is_symlink():
+        if _linked(file):
             raise ValueError('linked license document')
         if file.is_file():
             docs[file.relative_to(root).as_posix()] = file
@@ -126,13 +131,13 @@ def verify(archive: Path, root: Path = ROOT) -> dict:
 
 
 def pack(bundle: Path, output: Path, root: Path = ROOT) -> dict:
-    if bundle.is_symlink() or not bundle.is_dir() or output.suffix.lower() != '.zip':
+    if _linked(bundle) or not bundle.is_dir() or output.suffix.lower() != '.zip':
         raise ValueError('expected a real bundle directory and .zip output')
     if output.resolve().is_relative_to(bundle.resolve()):
         raise ValueError('output must be outside the bundle directory')
     files: dict[str, Path] = {}
     for file in sorted(bundle.rglob('*')):
-        if file.is_symlink() or getattr(file, 'is_junction', lambda: False)():
+        if _linked(file):
             raise ValueError('linked file or directory in bundle')
         if file.is_file():
             files[file.relative_to(bundle).as_posix()] = file
