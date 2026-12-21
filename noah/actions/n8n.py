@@ -6,7 +6,7 @@ n8n слушает локально (обычно http://127.0.0.1:5678) и уп
 
   GET  /api/v1/workflows            — список потоков (active/inactive);
   GET  /api/v1/workflows/{id}       — один поток;
-  POST /api/v1/workflows/{id}/run   — выполнить поток;
+  POST /webhook/<route>            — выполнить явно настроенный поток;
   GET  /api/v1/executions?workflowId={id}&limit=5 — последние выполнения.
 
 Безопасность:
@@ -45,7 +45,9 @@ requests = _LazyRequests()
 
 
 from noah.config import load as _load_cfg
-from noah.actions.registry import Action, register
+from noah.actions.registry import Action, register, runtime_authorized
+import re
+from urllib.parse import urlsplit
 
 DEFAULT_BASE = "http://127.0.0.1:5678"
 
@@ -102,24 +104,33 @@ def _api(cfg: dict, path: str, method: str = "GET", **kw) -> tuple[int, str]:
     """Низкоуровневый запрос к API n8n. Возвращает (status, text)."""
     if requests is None:
         return 0, "requests не установлен — действие недоступно в этом окружении."
-    url = cfg["base"] + path
+    from noah.supervisor import clear_thread_whitelist_block, find_whitelist_block_in_exception, guard_outbound_url
+    from noah.trusted_service_http import check_service_base
+
+    base = cfg["base"]
+    if path not in ("/", "/api/v1/workflows", "/api/v1/executions") or method != "GET":
+        return 0, "Этот маршрут n8n не поддерживается для чтения."
+    clear_thread_whitelist_block()
     try:
-        from noah.supervisor import guard_outbound_url, find_whitelist_block_in_exception
-        wl_ok, wl_msg = guard_outbound_url(url, service=f"n8n ({cfg['base']})")
-        if not wl_ok:
-            return 0, wl_msg
+        if cfg["key"] and path != "/":
+            wl_ok, wl_msg = check_service_base(base, "n8n API")
+        else:
+            wl_ok, wl_msg = guard_outbound_url(base, service="n8n API")
     except Exception:
-        pass
+        return 0, "Не удалось проверить адрес n8n; запрос не выполнен."
+    if not wl_ok:
+        return 0, wl_msg
+    url = base + path
     try:
-        r = requests.request(method, url, headers=_headers(cfg),
+        r = requests.request(method, url, headers=_headers(cfg) if path != "/" else {"Accept": "application/json"},
                              json=kw.get("json"), params=kw.get("params"),
-                             timeout=cfg["timeout"])
+                             timeout=cfg["timeout"], allow_redirects=False)
         if r.status_code == 0:
             return 0, _unavailable_message(cfg)
-        return r.status_code, r.text
+        return r.status_code, r.text if 200 <= r.status_code < 300 and path != "/" else ""
     except requests.exceptions.ConnectionError as exc:
         try:
-            blk = find_whitelist_block_in_exception(exc)
+            blk = find_whitelist_block_in_exception(exc, thread_only=True)
             if blk is not None:
                 return 0, str(blk)
         except Exception:
@@ -129,12 +140,12 @@ def _api(cfg: dict, path: str, method: str = "GET", **kw) -> tuple[int, str]:
         return 0, f"Таймаут при обращении к n8n ({cfg['timeout']} с). Проверьте сервер n8n."
     except Exception as e:
         try:
-            blk = find_whitelist_block_in_exception(e)
+            blk = find_whitelist_block_in_exception(e, thread_only=True)
             if blk is not None:
                 return 0, str(blk)
         except Exception:
             pass
-        return 0, f"Обращение к n8n не выполнено: {e}"
+        return 0, f"Обращение к n8n не выполнено: {type(e).__name__}."
 
 
 def _ping(cfg: dict) -> bool:
@@ -145,82 +156,94 @@ def _ping(cfg: dict) -> bool:
 
 # --------------------------------------------------------------- список потоков
 
+def _status_rows(code: int, text: str, *fields: str) -> tuple[list[dict], str]:
+    if code == 0:
+        return [], text
+    if not 200 <= code < 300:
+        return [], f"n8n не подтвердил запрос (HTTP {code})."
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError, RecursionError):
+        return [], f"n8n ответил (HTTP {code}), но не прислал JSON."
+    if isinstance(data, dict):
+        data = next((data[field] for field in fields if field in data), None)
+    if not isinstance(data, list) or any(not isinstance(row, dict) for row in data):
+        return [], "n8n вернул неожиданный формат списка."
+    return data, ""
+
+
+def _status_label(value: object, *, limit: int = 120) -> str:
+    if not isinstance(value, (str, int)):
+        return "?"
+    return " ".join(str(value).split())[:limit] or "?"
+
+
 def list_workflows(active: bool = True) -> str:
     """Список рабочих потоков n8n (только чтение)."""
     cfg = _cfg()
     code, text = _api(cfg, "/api/v1/workflows",
                       params={"active": str(bool(active)).lower(), "limit": 100})
-    if code == 0:
-        return text  # честное сообщение об ошибке соединения/библиотеки
-    try:
-        data = json.loads(text)
-    except Exception:
-        return f"n8n ответил (HTTP {code}), но не прислал JSON. Текст: {text[:200]}"
-    items = data.get("data") or data.get("workflows") or (
-        data if isinstance(data, list) else [])
+    items, error = _status_rows(code, text, "data", "workflows")
+    if error:
+        return error
     if not items:
         return "n8n отвечает, но потоков нет (или не заданы права для списка)."
     lines = [f"Рабочие потоки n8n ({len(items)}):"]
     for w in items:
-        wid = w.get("id", "?")
-        name = w.get("name", ("не назван" if wid == "?" else str(wid)))
+        wid = _status_label(w.get("id"))
+        name = _status_label(w.get("name") or wid)
         act = "активный" if w.get("active") else "остановлен"
         lines.append(f"  • {wid} — {name} [{act}]")
     lines.append("")
-    lines.append("Запустить поток: действие n8n_run_workflow с его id или названием.")
+    lines.append("Запустить поток: действие n8n_run_configured с явно настроенным именем.")
     return "\n".join(lines)
 
 
 # --------------------------------------------------------------- выполнение потока
 
-def _find_workflow_id(cfg: dict, name_or_id: str) -> str | None:
-    """По id или названию потока возвращаем id."""
-    val = str(name_or_id or "").strip()
-    if not val:
+def _webhook_target(name: str) -> str | None:
+    raw = _load_cfg() or {}
+    section = raw.get("n8n") or {}
+    hooks = section.get("webhooks") or {}
+    route = hooks.get(name) if isinstance(hooks, dict) else None
+    if not isinstance(route, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", route):
         return None
-    if val.isdigit():
-        return val
-    code, text = _api(cfg, "/api/v1/workflows", params={"limit": 100})
-    if code == 0:
+    base = _cfg()["base"]
+    p = urlsplit(base)
+    if (p.scheme not in ("http", "https") or p.hostname not in ("127.0.0.1", "::1")
+            or p.username is not None or p.password is not None or p.path not in ("", "/")
+            or p.query or p.fragment or p.port == 0):
         return None
-    try:
-        items = json.loads(text).get("data") or json.loads(text).get("workflows") or []
-    except Exception:
-        return None
-    low = val.lower()
-    for w in items:
-        if (str(w.get("name", "")).strip().lower() == low
-                or str(w.get("id", "")) == val):
-            return str(w.get("id"))
-    return None
+    return f"{base}/webhook/{route}"
 
 
 def run_workflow(name_or_id: str) -> str:
-    """Запустить рабочий поток n8n. Требует подтверждение (confirm)."""
-    cfg = _cfg()
-    wid = _find_workflow_id(cfg, name_or_id)
-    if not wid:
-        return (f"Поток «{name_or_id}» не найден. Сначала `n8n_list_workflows` — "
-                "взгляните на действительные id/названия.")
-    code, text = _api(cfg, f"/api/v1/workflows/{wid}/run", method="POST",
-                      json={"startNodes": [], "runData": {}})
-    if code == 0:
-        return text  # честное сообщение об ошибке соединения/библиотеки
-    if 200 <= code < 300:
-        try:
-            data = json.loads(text)
-            if isinstance(data, dict) and "executionId" in data:
-                return (f"Поток {wid} запущен — executionId {data['executionId']}. "
-                        "Ход можно проверить в интерфейсе n8n или через "
-                        f"`n8n_executions` для id {wid}.")
-        except Exception:
-            pass
-        return f"Поток {wid} запущен (HTTP {code})."
+    """Invoke a user-configured local production webhook with no private payload."""
+    if not runtime_authorized("n8n_run_configured"):
+        return "Для запуска используйте n8n_run_configured и подтвердите конкретный настроенный поток."
     try:
-        detail = json.loads(text)
-    except Exception:
-        detail = text[:200]
-    return f"Ошибка при запуске потока {wid} (HTTP {code}): {detail}"
+        target = _webhook_target(name_or_id)
+        if target is None:
+            return "Нет разрешённого webhook для этого имени. Настройте n8n.webhooks и локальный адрес n8n."
+        with requests.Session() as session:
+            session.trust_env = False
+            with session.post(target, timeout=(3, 15), stream=True, allow_redirects=False) as response:
+                status = response.status_code
+    except (OSError, ValueError, TypeError, AttributeError, ImportError):
+        return "Запуск n8n не подтверждён. Проверьте состояние потока в n8n перед повтором."
+    if 200 <= status < 300:
+        return f"Webhook n8n принял запрос (HTTP {status}); завершение потока не проверено."
+    return f"Webhook n8n не подтвердил запуск (HTTP {status}); автоматического повтора не было."
+
+
+register(Action(name="n8n_run_configured", description="Запустить именованный локальный поток n8n через настроенный владельцем webhook без передачи данных.",
+                parameters={"type": "object", "properties": {"name_or_id": {"type": "string"}},
+                            "required": ["name_or_id"]},
+                risk="confirm", func=run_workflow,
+                details_fn=lambda args: [f"Поток n8n: {args.get('name_or_id', '')}",
+                                         "Локальный webhook без входных данных. Поток может менять состояние."],
+                risk_policy=lambda _args, _cfg: "confirm", policy_locked=True,
+                enforce_authorization=True, rememberable=False))
 
 
 def executions(workflow_id: str = "", limit: int = 5) -> str:
@@ -230,21 +253,17 @@ def executions(workflow_id: str = "", limit: int = 5) -> str:
     if not wid:
         return "Ошибка: не задан id потока."
     code, text = _api(cfg, "/api/v1/executions",
-                      params={"workflowId": wid, "limit": max(1, min(int(limit or 5), 50))})
-    if code == 0:
-        return text
-    try:
-        data = json.loads(text)
-    except Exception:
-        return f"n8n ответил (HTTP {code}), но не прислал JSON."
-    items = data.get("data") or (data if isinstance(data, list) else [])
+                      params={"workflowId": wid, "includeData": "false", "limit": max(1, min(int(limit or 5), 50))})
+    items, error = _status_rows(code, text, "data")
+    if error:
+        return error
     if not items:
         return f"Поток {wid}: нет выполнений."
     lines = [f"Последние выполнения потока {wid} ({len(items)}):"]
     for e in items:
-        eid = e.get("id", "?")
-        st = e.get("status", "?")
-        mode = e.get("mode", "?")
+        eid = _status_label(e.get("id"))
+        st = _status_label(e.get("status"))
+        mode = _status_label(e.get("mode"))
         lines.append(f"  • {eid} — {mode} — {st}")
     return "\n".join(lines)
 

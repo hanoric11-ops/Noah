@@ -119,11 +119,22 @@ class _PanelBusFeatureResultHandlersMixin:
                 _li.setData(Qt.UserRole, _s)
                 self.appgen_apps_list.addItem(_li)
         if msg.get("url"):
-            self._appgen_last_url = str(msg.get("url") or "")
+            from urllib.parse import urlsplit
+            url = str(msg["url"])
+            try:
+                origin = urlsplit(url)
+                if (origin.scheme != "http" or origin.hostname != "127.0.0.1"
+                        or origin.username is not None or origin.password is not None or not origin.port
+                        or origin.path not in ("", "/") or origin.query or origin.fragment
+                        or origin.netloc != f"127.0.0.1:{origin.port}"):
+                    return
+            except ValueError:
+                return
+            self._appgen_last_url = url
             if hasattr(self, "appgen_open_url_btn"):
                 self.appgen_open_url_btn.setEnabled(True)
-            if msg.get("action") == "start":
-                QDesktopServices.openUrl(QUrl(self._appgen_last_url))
+            if msg.get("action") in ("start", "preview") and msg.get("ok") is True:
+                QDesktopServices.openUrl(QUrl(url))
 
     def _handle_bus_archmap_result(self, msg: dict, mtype: str) -> None:
         if msg.get("html_path"):

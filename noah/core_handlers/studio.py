@@ -22,12 +22,18 @@ def handle_studio(core: Any, bus: Any, message: dict) -> None:
                 "пустой промпт", "пустой запрос", "ошибка", "не найден",
                 "не установлен", "не удалось", "завершилась с ошибкой",
                 "не завершилась", "пустой ответ", "отсутствуют ноды",
+                "истекло", "не подтверждён", "не сохранён локально",
             )
             return not any(m in low for m in bad_markers)
         if act == "status":
             from noah.actions.studio import discover_studio_engines, studio_gallery_data, studio_status
             out_msg = studio_status()
             engines = discover_studio_engines()
+            gallery = studio_gallery_data(limit=24)
+        elif act == "collect":
+            from noah.actions.studio import studio_collect_result, studio_gallery_data
+            out_msg = studio_collect_result(str(message.get("prompt_id") or ""))
+            out_ok = "Файл:" in out_msg and _studio_msg_ok(out_msg)
             gallery = studio_gallery_data(limit=24)
         elif act == "image":
             from noah.actions.studio import studio_gallery_data, studio_generate_image

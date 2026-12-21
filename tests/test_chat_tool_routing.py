@@ -184,3 +184,49 @@ def test_task_profiles_route_app_studio_and_code_requests():
     assert detect_task_profile("Нарисуй картинку кота") == "studio"
     assert detect_task_profile("Проверь этот Python код") == "code"
     assert detect_task_profile("Fix this bug in my code") == "code"
+
+
+def test_software_alternatives_do_not_expose_install():
+    names = ('find_software', 'install_software')
+    for query in ('Найди бесплатный аналог Photoshop', 'Find an alternative to Photoshop',
+                  'Найди аналог и установи его, но без установки'):
+        selected = _selected(query, names)
+        assert 'find_software' in selected
+        assert 'install_software' not in selected
+
+
+def test_explicit_software_install_is_routed_without_shell():
+    names = ('find_software', 'install_software', 'run_shell')
+    for query in ('Ной, установи 7-Zip', 'Please install VLC', 'Найди аналог и поставь его'):
+        selected = _selected(query, names)
+        assert {'find_software', 'install_software'} <= selected
+        assert 'run_shell' not in selected
+
+
+def test_small_tool_catalog_also_hides_software_install_on_unrelated_queries():
+    tools = [{'function': {'name': name}} for name in ('find_software', 'install_software', 'get_weather')]
+    assert select_tools_for_query(tools, 'Какая погода?') == tools[-1:]
+
+
+def test_roleplay_table_routes_local_model_and_table_tools():
+    names = ('sillytavern_probe_model', 'sillytavern_table', 'install_software', 'run_shell')
+    selected = _selected('Открой ролевой стол для ДНД', names)
+    assert {'sillytavern_probe_model', 'sillytavern_table'} <= selected
+    assert not {'install_software', 'run_shell'} & selected
+
+
+def test_software_check_and_open_are_separate_from_install():
+    tools = [{'function': {'name': name}} for name in (
+        'check_software', 'open_software', 'install_software', 'find_software')]
+    for query, expected in [('Проверь, установлен ли VLC', {'check_software'}),
+                            ('Ной, открой Krita', {'open_software'}),
+                            ('Установи VLC и открой VLC', {'install_software', 'find_software', 'open_software'}),
+                            ('Проверь GIMP, но не запускай GIMP', {'check_software'}),
+                            ('Открой файл', set())]:
+        assert {t['function']['name'] for t in select_tools_for_query(tools, query)} == expected
+
+
+def test_comparison_of_exact_catalog_names_is_read_only():
+    tools = [{'function': {'name': name}} for name in ('find_software', 'install_software', 'open_software')]
+    for query in ('Сравни GIMP и Krita', 'Compare VLC and GIMP', 'Подбери архиватор'):
+        assert [t['function']['name'] for t in select_tools_for_query(tools, query)] == ['find_software']

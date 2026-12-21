@@ -24,6 +24,8 @@ Gmail требует авторизации (OAuth2) — Unlike Telegram/Discord
 Токен маскируется в отчётах.
 """
 import base64
+from email import policy
+from email.message import EmailMessage
 
 # v0.34.0 (пункт 3/4: минимизация нагрузки на старт): requests импортируется
 # лениво через proxy — без него цепочка старта noah.core экономит ~60-90 мс.
@@ -47,7 +49,7 @@ class _LazyRequests:
 requests = _LazyRequests()
 
 
-from noah.actions.registry import Action, register
+from noah.actions.registry import Action, register, runtime_authorized
 
 DEFAULT_BASE = "https://gmail.googleapis.com/gmail/v1"
 
@@ -71,27 +73,18 @@ def _headers(cfg: dict, access: str) -> dict:
 
 
 def _dlp_guard_text(text: str) -> str | None:
-    try:
-        from noah.supervisor import inspect_outgoing_text
-        allowed, why = inspect_outgoing_text(str(text or ""))
-        if not allowed:
-            return why
-    except Exception:
-        pass
-    return None
+    from noah.trusted_service_http import outbound_text_block_reason
+    return outbound_text_block_reason(text)
 
 
 def _refresh_access(cfg: dict) -> str | None:
     """Попытка обновить access-токен по refresh-токену (если они есть)."""
     if requests is None or not (cfg["refresh_token"] and cfg["client_id"] and cfg["client_secret"]):
         return None
-    try:
-        from noah.supervisor import guard_outbound_url
-        wl_ok, _wl_msg = guard_outbound_url("https://oauth2.googleapis.com/token", service="Gmail OAuth")
-        if not wl_ok:
-            return None
-    except ImportError:
-        pass
+    from noah.trusted_service_http import check_service_base, json_payload
+    wl_ok, _wl_msg = check_service_base("https://oauth2.googleapis.com/token", "Gmail OAuth")
+    if not wl_ok:
+        return None
     try:
         r = requests.post(
             "https://oauth2.googleapis.com/token",
@@ -102,9 +95,10 @@ def _refresh_access(cfg: dict) -> str | None:
                 "grant_type": "refresh_token",
             },
             timeout=cfg["timeout"],
+            allow_redirects=False,
         )
-        if r.ok:
-            data = r.json()
+        ok, data = json_payload(r)
+        if ok and isinstance(data, dict):
             token = data.get("access_token")
             if token:
                 return str(token)
@@ -116,13 +110,10 @@ def _refresh_access(cfg: dict) -> str | None:
 def _api(cfg: dict, method: str, path: str, **kw) -> tuple[bool, dict]:
     if requests is None:
         return False, {"error": "requests не установлен — интеграция недоступна."}
-    try:
-        from noah.supervisor import guard_outbound_url
-        wl_ok, wl_msg = guard_outbound_url(cfg["base"], service="Gmail API")
-        if not wl_ok:
-            return False, {"error": wl_msg}
-    except ImportError:
-        pass
+    from noah.trusted_service_http import check_service_base, json_payload
+    wl_ok, wl_msg = check_service_base(cfg["base"], "Gmail API")
+    if not wl_ok:
+        return False, {"error": wl_msg}
     access = cfg["access_token"]
     if not access:
         access = _refresh_access(cfg)
@@ -132,22 +123,14 @@ def _api(cfg: dict, method: str, path: str, **kw) -> tuple[bool, dict]:
     try:
         r = requests.request(method, url, headers=_headers(cfg, access),
                              json=kw.get("json"), params=kw.get("params"),
-                             timeout=cfg["timeout"])
+                             timeout=cfg["timeout"], allow_redirects=False)
     except Exception as exc:
-        try:
-            from noah.supervisor import find_whitelist_block_in_exception
-            blk = find_whitelist_block_in_exception(exc)
-            if blk is not None:
-                return False, {"error": str(blk)}
-        except Exception:
-            pass
-        return False, {"error": f"Сетевой сбой: {type(exc).__name__}: {exc}"}
-    try:
-        data = r.json()
-    except Exception:
-        return False, {"error": f"Нечитаемый ответ (HTTP {r.status_code}).", "raw": r.text[:200]}
-    if not r.ok:
-        return False, {"error": f"HTTP {r.status_code}: {data}"}
+        return False, {"error": f"Сетевой сбой: {type(exc).__name__}."}
+    ok, data = json_payload(r)
+    if not ok:
+        return False, data
+    if not isinstance(data, dict):
+        return False, {"error": "Неожиданный формат ответа Gmail API."}
     return True, data
 
 
@@ -192,11 +175,16 @@ def gmail_send_message(to: str, subject: str, text: str) -> str:
     text = str(text or "").strip()
     if not (to and text):
         return "Gmail: нужны 'to' и 'text' для отправки."
-    reason = _dlp_guard_text(text)
+    if any(ch in field for field in (to, subject) for ch in "\r\n\x00"):
+        return "Gmail: недопустимый символ в получателе или теме."
+    reason = _dlp_guard_text(f"{to}\n{subject}\n{text}")
     if reason:
         return f"Gmail: отправка БLOCKED стражом — {reason}."
-    message = (f"To: {to}\r\nSubject: {subject}\r\n\r\n{text}").encode("utf-8")
-    encoded = base64.urlsafe_b64encode(message).decode("ascii")
+    message = EmailMessage(policy=policy.SMTP)
+    message["To"] = to
+    message["Subject"] = subject
+    message.set_content(text)
+    encoded = base64.urlsafe_b64encode(message.as_bytes()).decode("ascii")
     ok, data = _api(cfg, "POST", f"/users/{cfg['user']}/messages/send",
                     json={"raw": encoded})
     if ok:
@@ -212,6 +200,8 @@ def gmail(action: str = "status", text: str = "", chat_id: str = "",
                   limit: int = 0, max_results: int = 0) -> str:
     """Единый фасад gmail. send требует подтверждения."""
     a = str(action or "status").strip().lower()
+    if a == "send" and not runtime_authorized("gmail"):
+        return "Отправка не выполнена: требуется отдельное подтверждение пользователя."
     if a == "status":
         return gmail_status()
     if a == "list":
@@ -242,6 +232,10 @@ register(Action(
         "required": [],
     },
     risk=_gmail_risk,
+    risk_policy=lambda args, _cfg: _gmail_risk(args),
+    policy_locked=True,
+    enforce_authorization=True,
+    rememberable=False,
     func=gmail,
     details_fn=lambda a: [f"Под-действие: {a.get('action', 'status')}", f"Кому: {a.get('to', '')}", f"Заголовок: {a.get('subject', '')}"],
 ))

@@ -72,11 +72,58 @@ def _cos_dict(a: dict[str, float], b: dict[str, float]) -> float:
     return sum(v * b.get(k, 0.0) for k, v in a.items())
 
 
+def _pdf_text_pages(path: Path, *, ocr: bool, diagnostics: list[str]) -> list[str]:
+    """Read PDFs locally; optional OCR is bounded and only for textless pages."""
+    try:
+        import fitz  # optional PyMuPDF, uses locally installed Tesseract data for OCR
+        pages = []
+        attempts = 0
+        with fitz.open(str(path)) as doc:
+            for page in doc:
+                text = page.get_text("text", sort=True) or ""
+                if not text.strip() and ocr and attempts < 6:
+                    attempts += 1
+                    try:
+                        if not (0 < page.rect.width <= 1440 and 0 < page.rect.height <= 1440):
+                            diagnostics.append("ocr_page_too_large")
+                        else:
+                            layer = page.get_textpage_ocr(language="rus+eng", dpi=120, full=True)
+                            text = page.get_text("text", textpage=layer, sort=True) or ""
+                    except Exception:
+                        diagnostics.append("ocr_unavailable_or_failed")
+                elif not text.strip() and ocr:
+                    diagnostics.append("ocr_page_limit")
+                pages.append(text)
+        if any(not page.strip() for page in pages):
+            diagnostics.append("pdf_pages_without_text")
+        return pages
+    except Exception:
+        if ocr:
+            diagnostics.append("ocr_unavailable_or_failed")
+    try:
+        from pypdf import PdfReader
+        with path.open("rb") as stream:
+            reader = PdfReader(stream)
+            pages = []
+            for page in reader.pages:
+                # Keep aligned columns on one row where the PDF geometry permits it.
+                text = page.extract_text(extraction_mode="layout") or page.extract_text() or ""
+                pages.append(text)
+    except Exception:
+        diagnostics.append("pdf_extraction_failed")
+        return []
+    if any(not page.strip() for page in pages):
+        diagnostics.append("pdf_pages_without_text")
+    return pages
+
+
 def extract_file_chunks(
     file_path: str | Path,
     *,
     max_chunk_chars: int = 1000,
     max_lines_per_chunk: int = 38,
+    pdf_ocr: bool = False,
+    diagnostics: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Извлечь текстовые чанки с номерами строк из файла поддерживаемого формата."""
     p = Path(file_path)
@@ -85,6 +132,7 @@ def extract_file_chunks(
     ext = p.suffix.lower()
 
     lines_with_nums: list[tuple[int, str]] = []
+    pages_by_line: dict[int, int] = {}
 
     if ext == ".docx":
         try:
@@ -103,23 +151,12 @@ def extract_file_chunks(
         except Exception:
             return []
     elif ext == ".pdf":
-        text_pages: list[str] = []
-        try:
-            import fitz  # type: ignore
-            doc = fitz.open(str(p))
-            for pg in doc:
-                text_pages.append(pg.get_text("text") or "")
-        except Exception:
-            try:
-                from pypdf import PdfReader  # type: ignore
-                reader = PdfReader(str(p))
-                for pg in reader.pages:
-                    text_pages.append(pg.extract_text() or "")
-            except Exception:
-                return []
+        text_pages = _pdf_text_pages(p, ocr=pdf_ocr,
+                                     diagnostics=diagnostics if diagnostics is not None else [])
         line_no = 1
-        for page_txt in text_pages:
+        for page, page_txt in enumerate(text_pages, 1):
             for ln in page_txt.splitlines():
+                pages_by_line[line_no] = page
                 lines_with_nums.append((line_no, ln))
                 line_no += 1
     else:
@@ -147,11 +184,14 @@ def extract_file_chunks(
                 "line_start": start_line,
                 "line_end": end_line,
                 "text": body[:max_chunk_chars * 2],
+                **({"page": pages_by_line[start_line]} if start_line in pages_by_line else {}),
             })
         buf = []
         cur_chars = 0
 
     for lnum, ln in lines_with_nums:
+        if buf and pages_by_line.get(lnum) != pages_by_line.get(start_line):
+            _flush()
         if not buf:
             start_line = lnum
         buf.append(ln)
@@ -206,10 +246,14 @@ class FolderRAGStore:
                     line_end INTEGER NOT NULL,
                     text TEXT NOT NULL,
                     tokens_json TEXT NOT NULL,
-                    trigrams_json TEXT NOT NULL
+                    trigrams_json TEXT NOT NULL,
+                    page INTEGER
                 )
                 """
             )
+            columns = {row[1] for row in self._conn.execute("PRAGMA table_info(rag_chunks)")}
+            if "page" not in columns:
+                self._conn.execute("ALTER TABLE rag_chunks ADD COLUMN page INTEGER")
             self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_rag_chunks_folder ON rag_chunks(folder)"
             )
@@ -264,6 +308,7 @@ class FolderRAGStore:
         extensions: set[str] | frozenset[str] = DEFAULT_RAG_EXTENSIONS,
         max_files: int = 1200,
         max_file_bytes: int = 2_500_000,
+        pdf_ocr: bool = False,
     ) -> dict[str, Any]:
         """Индексировать или инкрементально обновить папку в локальном RAG."""
         root = Path(folder_path).resolve()
@@ -278,18 +323,19 @@ class FolderRAGStore:
                 (norm_folder, now, now),
             )
             existing_rows = self._conn.execute(
-                "SELECT path, mtime, size FROM rag_files WHERE folder = ?",
-                (norm_folder,),
+                "SELECT path, mtime, size, path IN (SELECT file_path FROM rag_chunks WHERE folder = ? AND page IS NULL) "
+                " , path IN (SELECT file_path FROM rag_chunks WHERE folder = ?) FROM rag_files WHERE folder = ?",
+                (norm_folder, norm_folder, norm_folder),
             ).fetchall()
             self._conn.commit()
 
-        existing = {str(r[0]): (float(r[1]), int(r[2])) for r in existing_rows}
+        existing = {str(r[0]): (float(r[1]), int(r[2]), bool(r[3]), bool(r[4])) for r in existing_rows}
         disk_files: list[Path] = []
         for dirpath, dirnames, filenames in os.walk(norm_folder):
             dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".git")]
             for fname in filenames:
                 fp = Path(dirpath) / fname
-                if fp.suffix.lower() not in extensions:
+                if fp.suffix.lower() not in extensions or fp.is_symlink():
                     continue
                 disk_files.append(fp)
                 if len(disk_files) >= max_files:
@@ -302,6 +348,8 @@ class FolderRAGStore:
         indexed = 0
         skipped = 0
         chunks_added = 0
+        files_without_text = 0
+        pdf_warnings: list[dict[str, Any]] = []
 
         if removed_paths:
             with self._lock:
@@ -320,11 +368,20 @@ class FolderRAGStore:
                 skipped += 1
                 continue
             prev = existing.get(sp)
-            if prev and abs(prev[0] - float(st.st_mtime)) < 1e-4 and prev[1] == int(st.st_size):
+            if prev and not (fp.suffix.lower() == ".pdf" and (prev[2] or pdf_ocr)) and abs(prev[0] - float(st.st_mtime)) < 1e-4 and prev[1] == int(st.st_size):
                 skipped += 1
+                if not prev[3]:
+                    files_without_text += 1
+                    if fp.suffix.lower() == ".pdf" and len(pdf_warnings) < 20:
+                        pdf_warnings.append({"file": fp.name, "warnings": ["pdf_no_indexed_text"]})
                 continue
 
-            chunks = extract_file_chunks(fp)
+            diagnostics: list[str] = []
+            chunks = extract_file_chunks(fp, pdf_ocr=pdf_ocr, diagnostics=diagnostics)
+            if not chunks:
+                files_without_text += 1
+            if diagnostics and len(pdf_warnings) < 20:
+                pdf_warnings.append({"file": fp.name, "warnings": sorted(set(diagnostics))})
             with self._lock:
                 self._conn.execute("DELETE FROM rag_chunks WHERE file_path = ?", (sp,))
                 self._conn.execute(
@@ -337,8 +394,8 @@ class FolderRAGStore:
                     tri = _trigrams(ch["text"])
                     self._conn.execute(
                         "INSERT INTO rag_chunks "
-                        "(folder, file_path, line_start, line_end, text, tokens_json, trigrams_json) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        "(folder, file_path, line_start, line_end, text, tokens_json, trigrams_json, page) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                         (
                             norm_folder,
                             sp,
@@ -347,6 +404,7 @@ class FolderRAGStore:
                             ch["text"],
                             json.dumps(toks, ensure_ascii=False),
                             json.dumps(tri, ensure_ascii=False),
+                            ch.get("page"),
                         ),
                     )
                     chunks_added += 1
@@ -367,6 +425,8 @@ class FolderRAGStore:
             "skipped_unchanged": skipped,
             "removed_files": len(removed_paths),
             "chunks_added": chunks_added,
+            "files_without_text": files_without_text,
+            "pdf_warnings": pdf_warnings,
             "stats": self.stats(),
         }
 
@@ -395,13 +455,13 @@ class FolderRAGStore:
             if folder_filter.strip():
                 ff = str(Path(folder_filter.strip()).resolve())
                 rows = self._conn.execute(
-                    "SELECT folder, file_path, line_start, line_end, text, tokens_json, trigrams_json "
+                    "SELECT folder, file_path, line_start, line_end, text, tokens_json, trigrams_json, page "
                     "FROM rag_chunks WHERE folder = ? LIMIT 6000",
                     (ff,),
                 ).fetchall()
             else:
                 rows = self._conn.execute(
-                    "SELECT folder, file_path, line_start, line_end, text, tokens_json, trigrams_json "
+                    "SELECT folder, file_path, line_start, line_end, text, tokens_json, trigrams_json, page "
                     "FROM rag_chunks LIMIT 6000"
                 ).fetchall()
 
@@ -409,11 +469,11 @@ class FolderRAGStore:
             return {"query": query_str, "hits": [], "context": ""}
 
         docs_toks: list[list[str]] = []
-        parsed: list[tuple[str, str, int, int, str, Counter[str], dict[str, float]]] = []
+        parsed: list[tuple[str, str, int, int, str, Counter[str], dict[str, float], int | None]] = []
         df: Counter[str] = Counter()
         total_len = 0
 
-        for folder, fp, ls, le, txt, tj, trij in rows:
+        for folder, fp, ls, le, txt, tj, trij, page in rows:
             try:
                 toks = json.loads(tj or "[]")
             except Exception:
@@ -427,7 +487,7 @@ class FolderRAGStore:
                 df[t] += 1
             docs_toks.append(toks)
             total_len += len(toks)
-            parsed.append((folder, fp, int(ls), int(le), txt, tf, tri))
+            parsed.append((folder, fp, int(ls), int(le), txt, tf, tri, page))
 
         n_docs = len(parsed)
         avgdl = max(1.0, total_len / max(1, n_docs))
@@ -435,7 +495,7 @@ class FolderRAGStore:
         q_low = query_str.lower()
         scored: list[tuple[float, dict[str, Any]]] = []
 
-        for idx, (folder, fp, ls, le, txt, tf, tri) in enumerate(parsed):
+        for idx, (folder, fp, ls, le, txt, tf, tri, page) in enumerate(parsed):
             dl = max(1, len(docs_toks[idx]))
             bm25 = 0.0
             for qt in q_toks:
@@ -459,7 +519,8 @@ class FolderRAGStore:
                         "file_name": Path(fp).name,
                         "line_start": ls,
                         "line_end": le,
-                        "citation": f"{Path(fp).name}:{ls}-{le}",
+                        "citation": (f"{Path(fp).name}:p.{page}" if page else f"{Path(fp).name}:{ls}-{le}"),
+                        **({"page": page} if page else {}),
                         "excerpt": excerpt,
                     },
                 ))

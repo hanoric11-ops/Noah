@@ -21,8 +21,9 @@ from email.utils import parseaddr
 import imaplib
 import re
 import smtplib
+import ssl
 
-from noah.actions.registry import Action, register
+from noah.actions.registry import Action, register, runtime_authorized
 
 MAIL_PRESETS: dict[str, dict] = {
     "yandex": {
@@ -124,14 +125,8 @@ def _cfg(account: str = "") -> dict:
 
 
 def _dlp_guard_text(text: str) -> str | None:
-    try:
-        from noah.supervisor import inspect_outgoing_text
-        allowed, why = inspect_outgoing_text(str(text or ""))
-        if not allowed:
-            return why
-    except Exception:
-        pass
-    return None
+    from noah.trusted_service_http import outbound_text_block_reason
+    return outbound_text_block_reason(text)
 
 
 def _decode_mime(raw: str | None) -> str:
@@ -346,19 +341,22 @@ def mail_send(to: str, subject: str, text: str, account: str = "") -> str:
     cfg = _cfg(account)
     if not cfg["enabled"]:
         return "Почта (IMAP/SMTP) выключена в Настройках."
-    to_addr = parseaddr(str(to or "").strip())[1] or str(to or "").strip()
+    recipient = str(to or "").strip()
     subj = str(subject or "").strip()
+    if any(ch in field for field in (recipient, subj) for ch in "\r\n\x00"):
+        return "Почта: недопустимый символ в получателе или теме."
+    to_addr = parseaddr(recipient)[1] or recipient
     body = str(text or "").strip()
     if not (to_addr and "@" in to_addr and body):
         return "Почта: укажите корректный адрес получателя ('to') и текст ('text')."
-    reason = _dlp_guard_text(f"{subj}\n{body}")
+    reason = _dlp_guard_text(f"{to_addr}\n{subj}\n{body}")
     if reason:
         return f"Почта: отправка ЗАБЛОКИРОВАНА Надзирателем — {reason}."
     if not (cfg["address"] and cfg["password"]):
         return _not_configured_msg(cfg)
 
     from noah.supervisor import guard_outbound_url, find_whitelist_block_in_exception
-    wl_ok, wl_msg = guard_outbound_url(cfg["smtp_host"], service=cfg["smtp_host"])
+    wl_ok, wl_msg = guard_outbound_url(cfg["smtp_host"], service=cfg["smtp_host"], exact_only=True)
     if not wl_ok:
         return wl_msg
 
@@ -369,14 +367,15 @@ def mail_send(to: str, subject: str, text: str, account: str = "") -> str:
     msg.set_content(body)
 
     try:
+        tls = ssl.create_default_context()
         if cfg["use_ssl"] and int(cfg["smtp_port"]) == 465:
-            with smtplib.SMTP_SSL(cfg["smtp_host"], cfg["smtp_port"], timeout=cfg["timeout"]) as srv:
+            with smtplib.SMTP_SSL(cfg["smtp_host"], cfg["smtp_port"], timeout=cfg["timeout"], context=tls) as srv:
                 srv.login(cfg["address"], cfg["password"])
                 srv.send_message(msg)
         else:
             with smtplib.SMTP(cfg["smtp_host"], cfg["smtp_port"], timeout=cfg["timeout"]) as srv:
                 srv.ehlo()
-                srv.starttls()
+                srv.starttls(context=tls)
                 srv.login(cfg["address"], cfg["password"])
                 srv.send_message(msg)
         return f"Почта ({cfg['preset']} · {cfg['address']}): письмо отправлено на {to_addr} (тема: {msg['Subject']})."
@@ -395,6 +394,8 @@ def mail(action: str = "status", to: str = "", subject: str = "", text: str = ""
     Под-действия: status, accounts, list, read, send.
     """
     a = str(action or "status").strip().lower()
+    if a == "send" and not runtime_authorized("mail"):
+        return "Отправка не выполнена: требуется отдельное подтверждение пользователя."
     if a == "accounts":
         return mail_accounts()
     if a == "status":
@@ -434,6 +435,10 @@ register(Action(
         "required": [],
     },
     risk=_mail_risk,
+    risk_policy=lambda args, _cfg: _mail_risk(args),
+    policy_locked=True,
+    enforce_authorization=True,
+    rememberable=False,
     func=mail,
     details_fn=lambda a: [
         f"Под-действие: {a.get('action', 'status')}",

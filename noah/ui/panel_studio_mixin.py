@@ -5,7 +5,7 @@ from noah.ui.theme import BG2, BORDER
 from noah import APP_NAME
 from noah.ui.panel_helpers import FlowLayout, _no_wheel
 from pathlib import Path
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QPushButton, QLabel, QCheckBox, QProgressBar, QComboBox, QFormLayout, QMessageBox, QPlainTextEdit, QListWidget, QListWidgetItem, QFileDialog, QSizePolicy, QSpinBox
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QPushButton, QLabel, QCheckBox, QProgressBar, QComboBox, QFormLayout, QMessageBox, QPlainTextEdit, QListWidget, QListWidgetItem, QFileDialog, QInputDialog, QSizePolicy, QSpinBox
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtCore import Qt, QUrl
 from noah.ui.panel_components import _AdaptiveScrollArea
@@ -177,6 +177,10 @@ class _PanelStudioMixin(_PanelStudioSecurityMixin):
         self._reg_i18n(b_gal_open, "btn.open", "text")
         b_gal_open.clicked.connect(self._studio_open_selected)
         gal_row.addWidget(b_gal_open)
+        b_collect = QPushButton("Получить по ID")
+        b_collect.setObjectName("ghost")
+        b_collect.clicked.connect(self._studio_collect_result)
+        gal_row.addWidget(b_collect)
         cv1.addLayout(gal_row)
         self.studio_gallery_list = QListWidget()
         self.studio_gallery_list.setMinimumHeight(120)
@@ -185,6 +189,11 @@ class _PanelStudioMixin(_PanelStudioSecurityMixin):
         v.addWidget(c1)
         v.addStretch(1)
         return w
+
+    def _studio_collect_result(self) -> None:
+        prompt_id, accepted = QInputDialog.getText(self, "Результат ComfyUI", "ID ранее запущенного задания:")
+        if accepted and prompt_id.strip():
+            self.bus.send({"type": "studio.action", "action": "collect", "prompt_id": prompt_id.strip()})
 
     def _studio_set_busy(self, busy: bool) -> None:
         for b in getattr(self, "_studio_action_btns", []) or []:
@@ -303,6 +312,7 @@ class _PanelStudioMixin(_PanelStudioSecurityMixin):
             ("🎨 Применить тему", "", "style"),
             ("✨ UI/UX Дизайн", "", "ui_ux_design"),
             ("📜 Логи", "", "logs"),
+            ("Сравнить с ревизией", "", "revision_diff"),
             ("🛠 Исправить ошибку", "", "autofix"),
             ("🌿 Сохранить ветку", "", "branch"),
             ("↻ Список", "appgen.list", "list"),
@@ -376,21 +386,10 @@ class _PanelStudioMixin(_PanelStudioSecurityMixin):
         if url:
             QDesktopServices.openUrl(QUrl(url))
             return
-        entry = str(getattr(self, "_appgen_last_entry", "") or "").strip()
-        if entry and Path(entry).is_file():
-            QDesktopServices.openUrl(QUrl.fromLocalFile(entry))
+        if self.appgen_name.text().strip():
+            self._appgen_send("preview")
             return
-        slug = self.appgen_name.text().strip()
-        if slug:
-            try:
-                from noah.actions.appgen import _path
-                idx = os.path.join(_path(slug), "index.html")
-                if os.path.isfile(idx):
-                    QDesktopServices.openUrl(QUrl.fromLocalFile(idx))
-                    return
-            except Exception:
-                pass
-        self._toast(APP_NAME, "Сначала создайте или запустите приложение.", 3000)
+        self._toast(APP_NAME, "Сначала выберите приложение для локального превью.", 3000)
 
     def _appgen_open_folder(self) -> None:
         try:
@@ -403,7 +402,7 @@ class _PanelStudioMixin(_PanelStudioSecurityMixin):
 
     def _appgen_send(self, action: str) -> None:
         slug = self.appgen_name.text().strip()
-        if action in ("start", "stop", "logs", "autofix", "style", "branch", "files") and not slug:
+        if action in ("start", "stop", "logs", "autofix", "style", "branch", "files", "revision_diff", "preview") and not slug:
             if hasattr(self, "appgen_out"):
                 self.appgen_out.setPlainText("Сначала выберите приложение из списка или введите его имя.")
             return

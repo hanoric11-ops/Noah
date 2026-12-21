@@ -149,10 +149,33 @@ def _candidate_download_urls(url: str, fallback_urls: list[str] | tuple[str, ...
     return out
 
 
+def normalize_sha256(value: str) -> str:
+    """Validate an optional user-supplied SHA-256 before any I/O."""
+    if not isinstance(value, str):
+        raise ValueError("SHA-256 должен быть строкой")
+    digest = value.strip().lower()
+    if digest and not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError("SHA-256 должен содержать 64 шестнадцатеричных символа")
+    return digest
+
+
+def _verify_download_hash(path: Path, expected: str) -> None:
+    if not expected:
+        return
+    from hashlib import sha256
+    digest = sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(block)
+    if digest.hexdigest() != expected:
+        raise RuntimeError("Контрольная сумма SHA-256 не совпала с ожидаемой")
+
+
 def download(key: str, url: str, dst: Path, *, min_size: int = 1,
              progress=None, on_done=None, force: bool = False,
              note_done: str = "уже скачано", max_retries: int = 6,
-             fallback_urls: list[str] | tuple[str, ...] | None = None) -> Path:
+             fallback_urls: list[str] | tuple[str, ...] | None = None,
+             scan_required: bool = False, public_read: bool = False, expected_sha256: str = "") -> Path:
     """Скачать url в dst (атомарно, с HTTP Range-докачкой, повторами и зеркалами); вернуть путь.
 
     Гарантии:
@@ -162,6 +185,9 @@ def download(key: str, url: str, dst: Path, *, min_size: int = 1,
       • при 404/сбое источника автоматически пробует fallback_urls (зеркала);
       • любая неисправимая ошибка → журнал error + RuntimeError по-русски.
     """
+    from noah.web_read_safety import open_read, require_local_scan
+
+    expected_sha256 = normalize_sha256(expected_sha256)
     dst = Path(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
     with _lock_for(key):
@@ -169,6 +195,9 @@ def download(key: str, url: str, dst: Path, *, min_size: int = 1,
             rec = entry(key)
             if rec.get("status") == "done" and dst.exists() \
                     and dst.stat().st_size >= min_size:
+                _verify_download_hash(dst, expected_sha256)
+                if scan_required:
+                    require_local_scan(dst)
                 if progress:
                     progress(1.0, f"{dst.name}: {note_done}")
                 if on_done:
@@ -176,6 +205,9 @@ def download(key: str, url: str, dst: Path, *, min_size: int = 1,
                 return dst
             if rec.get("status") != "done" and dst.exists() \
                     and dst.stat().st_size >= min_size:
+                _verify_download_hash(dst, expected_sha256)
+                if scan_required:
+                    require_local_scan(dst)
                 # файл живой, а журнала нет (старая версия Ной скачала) —
                 # усыновляем: считаем скачанным, журнализируем
                 _record(key, url=url, dst=str(dst), status="done",
@@ -198,9 +230,10 @@ def download(key: str, url: str, dst: Path, *, min_size: int = 1,
             except Exception:
                 pass
         attempts = max(1, int(max_retries or 1))
-        wipe_part_on_fail = False
-        urls_to_try = _candidate_download_urls(url, fallback_urls)
+        wipe_part_on_fail = public_read and scan_required
+        urls_to_try = [url] if public_read else _candidate_download_urls(url, fallback_urls)
         active_url = url
+        max_bytes = 256 * (1 << 20) if public_read else None
         try:
             done = 0
             total = 0
@@ -213,7 +246,7 @@ def download(key: str, url: str, dst: Path, *, min_size: int = 1,
                         part.unlink(missing_ok=True)
                     except Exception:
                         pass
-                if urlopen is _ORIG_URLOPEN:
+                if urlopen is _ORIG_URLOPEN and not public_read:
                     try:
                         from noah.supervisor import guard_outbound_url
                         wl_ok, wl_msg = guard_outbound_url(cand_url, service=dst.name)
@@ -233,7 +266,9 @@ def download(key: str, url: str, dst: Path, *, min_size: int = 1,
                         headers["Range"] = f"bytes={existing}-"
                     try:
                         req = Request(cand_url, headers=headers)
-                        with urlopen(req, timeout=120) as resp:
+                        response = (open_read(req, timeout=120, public=public_read)
+                                    if urlopen is _ORIG_URLOPEN else urlopen(req, timeout=120))
+                        with response as resp:
                             status_code = int(getattr(resp, "status", 200) or 200)
                             cr_total = _parse_content_range_total(
                                 resp.headers.get("Content-Range") if getattr(resp, "headers", None) else ""
@@ -247,12 +282,18 @@ def download(key: str, url: str, dst: Path, *, min_size: int = 1,
                                 mode = "wb"
                                 done = 0
                                 total = cl_val or cr_total
+                            if max_bytes is not None and (total > max_bytes or done > max_bytes):
+                                wipe_part_on_fail = True
+                                raise RuntimeError("Файл превышает лимит публичной загрузки 256 МиБ.")
                             stamp = time.time()
                             with open(part, mode) as f:
                                 while True:
                                     chunk = resp.read(1 << 20)
                                     if not chunk:
                                         break
+                                    if max_bytes is not None and done + len(chunk) > max_bytes:
+                                        wipe_part_on_fail = True
+                                        raise RuntimeError("Файл превышает лимит публичной загрузки 256 МиБ.")
                                     f.write(chunk)
                                     done += len(chunk)
                                     now = time.time()
@@ -314,6 +355,12 @@ def download(key: str, url: str, dst: Path, *, min_size: int = 1,
                     break
             if last_err is not None:
                 raise last_err
+            if expected_sha256:
+                wipe_part_on_fail = True
+                _verify_download_hash(part, expected_sha256)
+            if scan_required:
+                wipe_part_on_fail = True
+                require_local_scan(part)
             part.replace(dst)
         except Exception as e:
             if wipe_part_on_fail:

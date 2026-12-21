@@ -40,7 +40,7 @@ class _LazyRequests:
 requests = _LazyRequests()
 
 
-from noah.actions.registry import Action, register
+from noah.actions.registry import Action, register, runtime_authorized
 
 DEFAULT_BASE = "https://discord.com/api/v10"
 
@@ -60,14 +60,8 @@ def _headers(cfg: dict) -> dict:
 
 
 def _dlp_guard_text(text: str) -> str | None:
-    try:
-        from noah.supervisor import inspect_outgoing_text
-        allowed, why = inspect_outgoing_text(str(text or ""))
-        if not allowed:
-            return why
-    except Exception:
-        pass
-    return None
+    from noah.trusted_service_http import outbound_text_block_reason
+    return outbound_text_block_reason(text)
 
 
 def _api(cfg: dict, method: str, path: str, **kw) -> tuple[int, dict]:
@@ -76,32 +70,21 @@ def _api(cfg: dict, method: str, path: str, **kw) -> tuple[int, dict]:
     if not cfg["token"]:
         return False, {"error": "Нет токена Discord-бота. Задайте discord.bot_token в config.json."}
     url = cfg["base"] + path
-    try:
-        from noah.supervisor import guard_outbound_url
-        wl_ok, wl_msg = guard_outbound_url(cfg["base"], service="Discord Bot API")
-        if not wl_ok:
-            return False, {"error": wl_msg}
-    except ImportError:
-        pass
+    from noah.trusted_service_http import check_service_base, json_payload
+    wl_ok, wl_msg = check_service_base(cfg["base"], "Discord Bot API")
+    if not wl_ok:
+        return False, {"error": wl_msg}
     try:
         r = requests.request(method, url, headers=_headers(cfg),
                              json=kw.get("json"), params=kw.get("params"),
-                             timeout=cfg["timeout"])
+                             timeout=cfg["timeout"], allow_redirects=False)
     except Exception as exc:
-        try:
-            from noah.supervisor import find_whitelist_block_in_exception
-            blk = find_whitelist_block_in_exception(exc)
-            if blk is not None:
-                return False, {"error": str(blk)}
-        except Exception:
-            pass
-        return False, {"error": f"Сетевой сбой: {type(exc).__name__}: {exc}"}
-    try:
-        data = r.json()
-    except Exception:
-        return False, {"error": f"Нечитаемый ответ (HTTP {r.status_code}).", "raw": r.text[:200]}
-    if not r.ok:
-        return False, {"error": f"HTTP {r.status_code}: {data}"}
+        return False, {"error": f"Сетевой сбой: {type(exc).__name__}."}
+    ok, data = json_payload(r)
+    if not ok:
+        return False, data
+    if not isinstance(data, (list, dict)):
+        return False, {"error": "Неожиданный формат ответа Discord API."}
     return True, data
 
 
@@ -177,6 +160,8 @@ def discord(action: str = "status", text: str = "", chat_id: str = "",
                   limit: int = 0, max_results: int = 0) -> str:
     """Единый фасад discord. send требует подтверждения."""
     a = str(action or "status").strip().lower()
+    if a == "send" and not runtime_authorized("discord"):
+        return "Отправка не выполнена: требуется отдельное подтверждение пользователя."
     if a == "status":
         return discord_status()
     if a == "messages":
@@ -206,6 +191,10 @@ register(Action(
         "required": [],
     },
     risk=_discord_risk,
+    risk_policy=lambda args, _cfg: _discord_risk(args),
+    policy_locked=True,
+    enforce_authorization=True,
+    rememberable=False,
     func=discord,
     details_fn=lambda a: [f"Под-действие: {a.get('action', 'status')}", f"Текст: {str(a.get('text', ''))[:200]}", f"Канал: {a.get('channel_id', '')}"],
 ))

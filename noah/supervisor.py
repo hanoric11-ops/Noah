@@ -730,7 +730,8 @@ def pop_recent_whitelist_block(
     return None
 
 
-def find_whitelist_block_in_exception(exc: BaseException | None, *, max_age_s: float = 15.0) -> WhitelistBlockedError | None:
+def find_whitelist_block_in_exception(exc: BaseException | None, *, max_age_s: float = 15.0,
+                                      thread_only: bool = False) -> WhitelistBlockedError | None:
     """Найти WhitelistBlockedError в цепочке исключений или в свежем буфере потока."""
     seen: set[int] = set()
     cur = exc
@@ -740,7 +741,7 @@ def find_whitelist_block_in_exception(exc: BaseException | None, *, max_age_s: f
             return cur
         msg_l = str(cur).lower()
         if "не внесён в белые списки" in msg_l or "not in the guardian whitelist" in msg_l:
-            blk = pop_recent_whitelist_block(max_age_s=max_age_s, clear=False) or {}
+            blk = pop_recent_whitelist_block(max_age_s=max_age_s, clear=False, thread_only=thread_only) or {}
             return WhitelistBlockedError(
                 host=str(blk.get("host") or ""),
                 ip=str(blk.get("ip") or ""),
@@ -752,7 +753,7 @@ def find_whitelist_block_in_exception(exc: BaseException | None, *, max_age_s: f
         args = getattr(cur, "args", ()) or ()
         nested = next((a for a in args if isinstance(a, BaseException) and id(a) not in seen), None)
         cur = getattr(cur, "__cause__", None) or getattr(cur, "__context__", None) or nested
-    blk = pop_recent_whitelist_block(max_age_s=max_age_s, clear=True)
+    blk = pop_recent_whitelist_block(max_age_s=max_age_s, clear=True, thread_only=thread_only)
     if blk is not None:
         return WhitelistBlockedError(
             host=str(blk.get("host") or ""),
@@ -1288,6 +1289,7 @@ def guard_outbound_url(
     *,
     service: str = "",
     auto_adapt: bool = True,
+    exact_only: bool = False,
     lang: str | None = None,
 ) -> tuple[bool, str]:
     """Проверить исходящий URL/хост перед сетевым запросом.
@@ -1298,14 +1300,28 @@ def guard_outbound_url(
     raw = str(url_or_host or "").strip()
     host = _extract_hostname(raw)
     if not host:
-        return True, ""
+        return (False, "Не удалось определить точный хост назначения.") if exact_only else (True, "")
     if host in ("127.0.0.1", "localhost", "::1"):
         return True, ""
-    if is_host_allowed(host):
+    if exact_only:
+        if any(host == h for h, _ in ALLOWED_HOSTS):
+            return True, ""
+        if not is_whitelist_locked():
+            try:
+                from noah.config import load
+                cfg = load(strict_policy=True)
+                extra = (cfg.get("security") or {}).get("allowed_hosts_extra") or []
+                if host in _configured_hosts_from_config(cfg) or any(
+                    host == h.strip().lower() for h in extra if isinstance(h, str)
+                ):
+                    return True, ""
+            except Exception:
+                pass
+    elif is_host_allowed(host):
         return True, ""
 
-    reason = ""
-    if auto_adapt and not _is_ip_literal(host):
+    reason = "точный хост не настроен" if exact_only else ""
+    if auto_adapt and not exact_only and not _is_ip_literal(host):
         res = evaluate_and_adapt_host(raw, service=service or host, source="outbound_guard")
         if res.get("ok"):
             return True, ""
@@ -1547,6 +1563,8 @@ def install_socket_guard(supervisor: "Supervisor | None" = None) -> bool:
                 pass
         raise WhitelistBlockedError(host=host or ip, ip=ip, port=port, service=svc, reason=reason)
 
+    from noah.web_read_safety import is_public_read_socket
+
     orig_getaddrinfo = socket.getaddrinfo
 
     def _guarded_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
@@ -1561,6 +1579,8 @@ def install_socket_guard(supervisor: "Supervisor | None" = None) -> bool:
         return res
 
     def _guarded_connect(self, address):
+        if is_public_read_socket(self, address):
+            return _SOCKET_GUARD_ORIG["connect"](self, address)
         # address: (host, port). Проверяем IP и имя домена.
         sock_fam = getattr(self, "family", socket.AF_INET)
         if sock_fam not in (socket.AF_INET, getattr(socket, "AF_INET6", socket.AF_INET)):

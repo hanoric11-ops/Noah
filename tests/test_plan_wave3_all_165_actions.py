@@ -337,9 +337,16 @@ def test_wave3_all_165_actions_safe_confirm_and_dynamic(tmp_path, monkeypatch):
             monkeypatch.setattr(act, "func", orig_func)
 
     # ------------------------------------------------------------------
-    # 1. ВСЕ 78 SAFE-ДЕЙСТВИЙ
+    # 1. ВСЕ SAFE-ДЕЙСТВИЯ
     # ------------------------------------------------------------------
     safe_cases: dict[str, dict] = {
+        "appgen_revision_diff": {"slug": "wave3-app"},
+        "check_software": {"package_id": "unused-fixture-id"},
+        "find_software": {"query": "Photoshop"},
+        "inspect_web_page": {"url": "http://127.0.0.1/fixture"},
+        "read_public_page": {"url": "http://127.0.0.1/fixture"},
+        "sillytavern_probe_model": {},
+        "studio_collect_result": {"prompt_id": "missing-fixture"},
         "analyze_code": {"path": str(fx["py"])},
         "app_volume_mixer": {"action": "list"},
         "appgen_files": {"slug": "wave3-app"},
@@ -428,6 +435,11 @@ def test_wave3_all_165_actions_safe_confirm_and_dynamic(tmp_path, monkeypatch):
     # 2. ВСЕ 52 CONFIRM-ДЕЙСТВИЯ (сначала deny -> потом approve)
     # ------------------------------------------------------------------
     confirm_cases: dict[str, dict] = {
+        "download_checked": {"url": "http://127.0.0.1/fixture"},
+        "install_software": {"package_id": "unused-fixture-id"},
+        "n8n_run_configured": {"name_or_id": "not-configured"},
+        "open_software": {"package_id": "unused-fixture-id"},
+        "sillytavern_table": {"persona_slug": "missing-fixture"},
         "a2a_send": {"url": "http://127.0.0.1:9/a2a", "task": "ping"},
         "appgen_autofix": {"slug": "wave3-app", "error_log": "none", "file": "index.html"},
         "appgen_generate": {"name": "wave3-app-2", "description": "demo", "kind": "web"},
@@ -675,7 +687,7 @@ def test_wave3_all_165_actions_safe_confirm_and_dynamic(tmp_path, monkeypatch):
         if risk != "safe" or not ran or not isinstance(out, str) or not out.strip() or "Traceback" in out:
             failures.append(f"SAFE {name}: risk={risk}, ran={ran}, out={out!r}")
 
-    # --- Выполнение 52 CONFIRM (deny -> approve) ---
+    # --- Выполнение CONFIRM (deny -> approve) ---
     for name, args in confirm_cases.items():
         res_deny = run_through_gate(name, args, allow=False)
         out_d, ran_d, risk_d = res_deny
@@ -691,7 +703,7 @@ def test_wave3_all_165_actions_safe_confirm_and_dynamic(tmp_path, monkeypatch):
         if risk_a != "confirm" or not ran_a or not isinstance(out_a, str) or not out_a.strip() or "Traceback" in out_a:
             failures.append(f"CONFIRM-APPROVE {name}: risk={risk_a}, ran={ran_a}, out={out_a!r}")
 
-    # --- Выполнение 35 DYNAMIC (safe + confirm [deny & approve]) ---
+    # --- Выполнение DYNAMIC (safe + confirm [deny & approve]) ---
     for name, (s_args, c_args) in dynamic_cases.items():
         out_s, ran_s, risk_s = run_through_gate(name, s_args, allow=True)
         if risk_s != "safe" or not ran_s or not isinstance(out_s, str) or not out_s.strip() or "Traceback" in out_s:

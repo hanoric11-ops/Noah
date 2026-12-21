@@ -1,0 +1,106 @@
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
+
+from noah.actions import n8n
+from noah.actions.registry import execute
+
+
+def test_configured_webhook_via_real_loopback_http(monkeypatch):
+    calls = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            calls.append((self.path, self.headers.get('X-N8N-API-KEY'),
+                          self.headers.get('Content-Length')))
+            if self.path.endswith('/redirect'):
+                self.send_response(307)
+                self.send_header('Location', '/webhook/second')
+            else:
+                self.send_response(202)
+            self.end_headers()
+
+    with HTTPServer(('127.0.0.1', 0), Handler) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            monkeypatch.setattr('noah.config.load', lambda **kw: {})
+            monkeypatch.setattr(n8n, '_load_cfg', lambda: {'n8n': {
+                'base_url': f'http://127.0.0.1:{server.server_port}', 'api_key': 'not-for-hooks',
+                'webhooks': {'demo': 'first', 'redirect': 'redirect', 'bad': '../no'}}})
+            action = 'n8n_run_configured'
+            assert 'подтверждение' in execute(action, {'name_or_id': 'demo'})
+            assert 'Нет разрешённого' in execute(action, {'name_or_id': 'bad'}, confirmed=True)
+            assert 'принял запрос' in execute(action, {'name_or_id': 'demo'}, confirmed=True)
+            assert '307' in execute(action, {'name_or_id': 'redirect'}, confirmed=True)
+            assert calls == [('/webhook/first', None, '0'), ('/webhook/redirect', None, '0')]
+        finally:
+            server.shutdown()
+            worker.join(timeout=2)
+
+
+def test_unavailable_n8n_does_not_reuse_whitelist_error_from_previous_request(monkeypatch):
+    from noah.actions import n8n
+    from noah import supervisor
+    supervisor._record_whitelist_block(host='previous.example.test', service='unrelated request',
+                                       url='https://previous.example.test', decision='blocked')
+    monkeypatch.setattr(n8n.requests, 'request', lambda *a, **kw: (_ for _ in ()).throw(n8n.requests.ConnectionError('refused')))
+    status, message = n8n._api({'base': 'http://127.0.0.1:5678', 'key': '', 'timeout': 1}, '/api/v1/workflows')
+    assert status == 0 and 'previous.example.test' not in message
+    assert 'не подключён' in message or 'не запущен' in message
+
+
+def test_n8n_execution_history_never_requests_workflow_payloads(monkeypatch):
+    from noah.actions import n8n
+    calls = []
+    def api(cfg, path, **kw):
+        calls.append((path, kw['params']))
+        return 200, '[{"id":"1", "status":"success", "data":"private"}]'
+    monkeypatch.setattr(n8n, '_api', api)
+    result = n8n.executions('flow-1')
+    assert 'success' in result and 'private' not in result
+    assert calls[0][1]['includeData'] == 'false'
+
+
+def test_n8n_status_does_not_echo_error_response_body(monkeypatch):
+    from noah.actions import n8n
+    monkeypatch.setattr(n8n, '_api', lambda *a, **kw: (403, '<html>internal details</html>'))
+    assert 'HTTP 403' in n8n.list_workflows() and 'internal details' not in n8n.list_workflows()
+    monkeypatch.setattr(n8n, '_api', lambda *a, **kw: (200, '{"data": [null]}'))
+    assert 'формат' in n8n.executions('flow-1')
+
+
+def test_n8n_rest_key_only_reaches_configured_loopback_api(monkeypatch):
+    calls = []
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            calls.append((self.path, self.headers.get('X-N8N-API-KEY')))
+            if self.path.startswith('/api/'):
+                self.send_response(307)
+                self.send_header('Location', '/not-allowed')
+            else:
+                self.send_response(200)
+            self.end_headers()
+    with HTTPServer(('127.0.0.1', 0), Handler) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            cfg = {'base': f'http://127.0.0.1:{server.server_port}', 'key': 'fixture-key', 'timeout': 2}
+            assert n8n._ping(cfg)
+            assert n8n._api(cfg, '/api/v1/workflows') == (307, '')
+            assert n8n._api(cfg, '/other')[0] == 0
+            assert calls == [('/', None), ('/api/v1/workflows', 'fixture-key')]
+        finally:
+            server.shutdown()
+            worker.join(timeout=2)
+
+
+def test_n8n_rest_blocks_key_for_remote_plain_http_and_policy_errors(monkeypatch):
+    def unexpected(*a, **kw):
+        raise AssertionError('no HTTP request expected')
+    monkeypatch.setattr(n8n.requests, 'request', unexpected)
+    cfg = {'base': 'http://example.invalid:5678', 'key': 'fixture-key', 'timeout': 1}
+    assert n8n._api(cfg, '/api/v1/executions')[0] == 0
+    monkeypatch.setattr('noah.trusted_service_http.check_service_base',
+                        lambda *a: (_ for _ in ()).throw(OSError('fixture-key')))
+    code, message = n8n._api(cfg, '/api/v1/executions')
+    assert code == 0 and 'fixture-key' not in message

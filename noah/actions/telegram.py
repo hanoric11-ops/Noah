@@ -42,7 +42,7 @@ class _LazyRequests:
 requests = _LazyRequests()
 
 
-from noah.actions.registry import Action, register
+from noah.actions.registry import Action, register, runtime_authorized
 from noah.tg_config import DEFAULT_BASE, tg_cfg as _cfg
 
 
@@ -56,15 +56,8 @@ def _mask_token(token: str) -> str:
 
 
 def _dlp_guard_text(text: str) -> str | None:
-    """DLP: секреты в отправляемом в Telegram тексте НЕ уходят наружу."""
-    try:
-        from noah.supervisor import inspect_outgoing_text
-        allowed, why = inspect_outgoing_text(str(text or ""))
-        if not allowed:
-            return why
-    except Exception:
-        pass
-    return None
+    from noah.trusted_service_http import outbound_text_block_reason
+    return outbound_text_block_reason(text)
 
 
 def _api(cfg: dict, method: str, path: str, **kw) -> tuple[int, dict]:
@@ -74,30 +67,21 @@ def _api(cfg: dict, method: str, path: str, **kw) -> tuple[int, dict]:
     if not cfg["token"]:
         return False, {"error": "Нет токена бота. Задайте telegram.bot_token в config.json."}
     url = cfg["base"] + path
-    try:
-        from noah.supervisor import guard_outbound_url
-        wl_ok, wl_msg = guard_outbound_url(cfg["base"], service="Telegram Bot API")
-        if not wl_ok:
-            return False, {"error": wl_msg}
-    except ImportError:
-        pass
+    from noah.trusted_service_http import check_service_base, json_payload
+    wl_ok, wl_msg = check_service_base(cfg["base"], "Telegram Bot API")
+    if not wl_ok:
+        return False, {"error": wl_msg}
     try:
         r = requests.request(method, url, params=kw.get("params") or None,
-                             json=kw.get("json"), timeout=cfg["timeout"])
+                             json=kw.get("json"), timeout=cfg["timeout"], allow_redirects=False)
     except Exception as exc:
-        try:
-            from noah.supervisor import find_whitelist_block_in_exception
-            blk = find_whitelist_block_in_exception(exc)
-            if blk is not None:
-                return False, {"error": str(blk)}
-        except Exception:
-            pass
-        return False, {"error": f"Сетевой сбой: {type(exc).__name__}: {exc}"}
-    try:
-        data = r.json()
-    except Exception:
-        data = {"error": f"Нечитаемый ответ (HTTP {r.status_code}).", "raw": r.text[:200]}
-    return r.ok and bool(data.get("ok")), data
+        return False, {"error": f"Сетевой сбой: {type(exc).__name__}."}
+    ok, data = json_payload(r)
+    if not ok:
+        return False, data
+    if not isinstance(data, dict) or data.get("ok") is not True:
+        return False, {"error": "Telegram API не подтвердил операцию."}
+    return True, data
 
 
 def telegram_status() -> str:
@@ -235,6 +219,8 @@ def telegram(action: str = "status", text: str = "", chat_id: str = "",
                   file_path: str = "", as_photo: bool = False) -> str:
     """Единый фасад telegram. send и send_file требуют подтверждения."""
     a = str(action or "status").strip().lower()
+    if a in ("send", "send_file") and not runtime_authorized("telegram"):
+        return "Отправка не выполнена: требуется отдельное подтверждение пользователя."
     if a == "status":
         return telegram_status()
     if a == "updates":
@@ -272,6 +258,10 @@ register(Action(
         "required": [],
     },
     risk=_telegram_risk,
+    risk_policy=lambda args, _cfg: _telegram_risk(args),
+    policy_locked=True,
+    enforce_authorization=True,
+    rememberable=False,
     func=telegram,
     details_fn=lambda a: [
         f"Под-действие: {a.get('action', 'status')}",

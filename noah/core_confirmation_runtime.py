@@ -20,17 +20,25 @@ def handle_early_bus_message(core: Any, message: dict) -> None:
 def resolve_confirm_response(core: Any, message: dict) -> bool:
     """Resolve one pending request from a bus/UI response."""
     self = core
-    request_id = str(message.get("id") or "")
-    if not request_id:
+    if not isinstance(message, dict):
+        return False
+    request_id = message.get("id")
+    approved = message.get("approved")
+    if not isinstance(request_id, str) or not request_id or type(approved) is not bool:
         return False
     with self._confirm_lock:
         entry = self._pending_confirms.get(request_id)
-    if entry is None:
-        return False
-    entry["approved"] = bool(message.get("approved"))
-    entry["remember"] = bool(message.get("remember"))
-    entry["event"].set()
-    return True
+        if entry is None or entry.get("approved") is not None or entry["event"].is_set():
+            return False
+        clock = entry.get("clock")
+        if clock is not None and clock() >= entry["deadline"]:
+            return False
+        if self._chat_cancel_event.is_set():
+            return False
+        entry["approved"] = approved
+        entry["remember"] = message.get("remember") is True and entry.get("rememberable", True)
+        entry["event"].set()
+        return True
 
 
 def list_pending_confirms(core: Any) -> list[dict]:
@@ -132,7 +140,7 @@ def request_confirm_via_bus(
     import json as _json
     import uuid as _uuid
 
-    request_id = f"conf_{_uuid.uuid4().hex[:8]}"
+    request_id = f"conf_{_uuid.uuid4().hex}"
     event = threading.Event()
     args_preview = _json.dumps(args or {}, ensure_ascii=False)[:280]
     title = f"Разрешить действие «{name}»?"
@@ -147,8 +155,12 @@ def request_confirm_via_bus(
             rememberable = bool(getattr(action_spec, "rememberable", True))
     except Exception:
         pass
+    timeout_s = float(getattr(self, "_confirm_timeout_s", 45.0) or 45.0)
+    deadline = time.monotonic() + timeout_s
     entry = {
         "event": event,
+        "clock": time.monotonic,
+        "deadline": deadline,
         "approved": None,
         "remember": False,
         "rememberable": rememberable,
@@ -172,13 +184,16 @@ def request_confirm_via_bus(
             "details": details,
             "allow_remember": rememberable,
         })
-        timeout_s = float(getattr(self, "_confirm_timeout_s", 45.0) or 45.0)
-        deadline = time.time() + timeout_s
         while not event.is_set():
-            if self._chat_cancel_event.is_set() or time.time() >= deadline:
+            remaining = deadline - time.monotonic()
+            if self._chat_cancel_event.is_set() or remaining <= 0:
                 break
-            event.wait(timeout=0.15)
-        approved = entry.get("approved")
+            event.wait(timeout=min(0.15, remaining))
+        with self._confirm_lock:
+            self._pending_confirms.pop(request_id, None)
+            if self._chat_cancel_event.is_set():
+                return False
+            approved = entry.get("approved")
         if entry.get("remember") and entry.get("rememberable", True) and approved is not None:
             self._save_action_override(str(name), "safe" if approved else "deny")
         return approved
@@ -195,8 +210,7 @@ def cancel_chat(core: Any) -> None:
     self._chat_seq += 1
     self._chat_cancel_event.set()
     with self._confirm_lock:
-        pending = list(self._pending_confirms.values())
-    for entry in pending:
-        if entry.get("approved") is None:
-            entry["approved"] = False
-        entry["event"].set()
+        for entry in self._pending_confirms.values():
+            if entry.get("approved") is None:
+                entry["approved"] = False
+            entry["event"].set()

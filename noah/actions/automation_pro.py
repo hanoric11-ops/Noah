@@ -78,6 +78,7 @@ def folder_rag(
     folder_path: str = "",
     query: str = "",
     top_k: int = 6,
+    pdf_ocr: bool = False,
 ) -> str:
     """Локальный RAG по папкам и документам (PDF/DOCX/MD/TXT/код) с цитатами."""
     from noah.folder_rag import FolderRAGStore
@@ -88,7 +89,7 @@ def folder_rag(
         if act in ("add_folder", "index"):
             if not folder_path.strip():
                 return "Укажите путь к папке в folder_path."
-            res = store.index_folder(folder_path.strip())
+            res = store.index_folder(folder_path.strip(), pdf_ocr=pdf_ocr is True)
             return json.dumps(res, ensure_ascii=False, indent=2)
         if act == "sync":
             res = store.sync_all()
@@ -162,6 +163,7 @@ register(
                 "folder_path": {"type": "string", "description": "Путь к папке на диске"},
                 "query": {"type": "string", "description": "Поисковый вопрос к базе документов/кода"},
                 "top_k": {"type": "integer", "description": "Максимум цитат"},
+                "pdf_ocr": {"type": "boolean", "description": "При явном запросе: локальный OCR текстовых пустых страниц при индексации; требует PyMuPDF и Tesseract rus+eng."},
             },
             "required": [],
         },
