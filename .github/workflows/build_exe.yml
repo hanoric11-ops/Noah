@@ -1,14 +1,19 @@
-# Сборка установочного Noah.exe, переносимого ZIP-архива и (опционально) NoahMobile.apk.
-# Запуск: Actions → «Build Noah.exe (Windows)» → Run workflow (или автоматически на теге v*).
-# Сборка exe и публикация — на self-hosted раннере «noah» (Windows).
-# APK остаётся на ubuntu-latest; до восстановления биллинга используйте include_apk=false.
+# Manual release candidate build. A tag push does not start a build or publish.
+# Use hosted Windows or select a dedicated self-hosted Windows runner explicitly.
 name: Build Noah.exe (Windows)
 
 on:
   workflow_dispatch:
     inputs:
+      windows_runner:
+        description: 'Windows runner (hosted by default)'
+        type: choice
+        options:
+          - windows-latest
+          - self-hosted-windows
+        default: windows-latest
       publish_release:
-        description: 'Опубликовать бинарники в GitHub Release'
+        description: 'Создать новый черновик GitHub Release (не публиковать)'
         required: false
         type: boolean
         default: false
@@ -31,16 +36,14 @@ on:
         description: 'Параллельно собрать и проверить NoahMobile.apk в эмуляторе'
         required: false
         type: boolean
-        default: true
-  push:
-    tags: ['v*']
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
-    runs-on: self-hosted
+    runs-on: ${{ fromJSON(inputs.windows_runner == 'self-hosted-windows' && '["self-hosted","Windows","X64"]' || '"windows-latest"') }}
     timeout-minutes: 45
     env:
       PYTHONIOENCODING: "utf-8"
@@ -88,11 +91,15 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE" 2>/dev/null || true
           if [ ! -d .git ]; then git init -q .; fi
-          URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          URL="https://github.com/${GITHUB_REPOSITORY}.git"
           if git remote get-url origin >/dev/null 2>&1; then git remote set-url origin "$URL"; else git remote add origin "$URL"; fi
-          git fetch --depth 1 origin "$GITHUB_SHA" || git fetch --depth 1 origin "$GITHUB_REF"
+          auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\r\n')
+          printf '::add-mask::%s\n' "$auth"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git fetch --depth 1 origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
           git clean -ffdx
-          git checkout --force FETCH_HEAD
+          git checkout --detach --force "$GITHUB_SHA"
 
       - name: Prepare Python 3.12 with uv (Windows)
         if: runner.os == 'Windows'
@@ -178,27 +185,17 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          ./dist/Noah/Noah.exe --version
-          ./dist/Noah/Noah.exe --smoke-check
-          python - <<'EOF'
-          import pathlib, zipfile
-          bundle = pathlib.Path("dist/Noah")
-          bad = [p.name for p in bundle.rglob("*") if any(x in p.name.lower() for x in ("libx264", "libx265", "postproc", "avcodec", "av.libs"))]
-          assert not bad, f"Unexpected GPL media binaries in bundle: {bad}"
-          out_zip = pathlib.Path("dist/Noah-win64.zip")
-          with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-              for p in sorted(bundle.rglob("*")):
-                  if p.is_file():
-                      zf.write(p, f"Noah/{p.relative_to(bundle).as_posix()}")
-              for extra in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
-                  ep = pathlib.Path(extra)
-                  if ep.is_file():
-                      zf.write(ep, f"Noah/{extra}")
-              for lp in sorted(pathlib.Path("LICENSES").rglob("*")):
-                  if lp.is_file():
-                      zf.write(lp, f"Noah/{lp.as_posix()}")
-          print(f"Created {out_zip} ({out_zip.stat().st_size / (1024 * 1024):.1f} MB)")
-          EOF
+          smoke_dir=$(mktemp -d)
+          trap 'rm -rf -- "$smoke_dir"' EXIT
+          smoke_native=$(cygpath -aw "$smoke_dir")
+          (
+            export NOAH_DATA_DIR="$smoke_native\\data"
+            export NOAH_CONFIG_PATH="$smoke_native\\config.json"
+            unset NOAH_SUPPORT_EMAIL
+            ./dist/Noah/Noah.exe --version
+            ./dist/Noah/Noah.exe --smoke-check
+          )
+          python scripts/pack_windows_release.py dist/Noah-win64.zip --bundle dist/Noah
 
       - name: Smoke-check установки, повторной установки и удаления
         shell: powershell
@@ -208,99 +205,33 @@ jobs:
           PREVIOUS_INSTALLER: ${{ vars.NOAH_PREVIOUS_INSTALLER }}
           PREVIOUS_INSTALLER_SHA256: ${{ vars.NOAH_PREVIOUS_INSTALLER_SHA256 }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $diagnostic = Join-Path $env:GITHUB_WORKSPACE 'build/noah_setup_smoke_error.txt'
-          New-Item -ItemType Directory -Force -Path (Split-Path $diagnostic) | Out-Null
-          try {
-            $appId = '{8A9D5F24-6E41-4A1E-9C35-48E72A93D038}_is1'
-            foreach ($root in @('HKCU:\Software', 'HKLM:\Software', 'HKLM:\Software\WOW6432Node')) {
-              if (Test-Path "$root\Microsoft\Windows\CurrentVersion\Uninstall\$appId") {
-                throw 'An existing Noah installation was found. Use a clean runner account for installer smoke tests.'
-              }
-            }
-            $commonPrefs = Join-Path $env:ProgramData 'Noah\installer_prefs.json'
-            if (Test-Path $commonPrefs) { throw 'Existing machine-wide Noah installer preferences; use a clean runner.' }
-            $setup = @(Get-ChildItem dist/Noah-Setup-v*.exe)
-            if ($setup.Count -ne 1) { throw 'Expected exactly one Noah installer' }
-            $target = Join-Path $env:RUNNER_TEMP "noah_setup_smoke_$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
-            $log = Join-Path $env:GITHUB_WORKSPACE 'build/noah_setup_smoke.log'
-            $env:NOAH_DATA_DIR = "$target-data"
-            if (Test-Path $target) { throw "Smoke directory already exists: $target" }
-            $flags = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /NOICONS /TASKS=""'
-            $exe = Join-Path $target 'Noah.exe'
-            $uninstaller = Join-Path $target 'unins000.exe'
-            function Invoke-Checked($file, $arguments) {
-              $p = Start-Process -FilePath $file -ArgumentList $arguments -Wait -PassThru
-              if ($p.ExitCode -ne 0) { throw "$file returned exit code $($p.ExitCode)" }
-            }
-            $upgrade = $env:UPGRADE_SMOKE -eq 'true'
-            if ($upgrade) {
-              if ([string]::IsNullOrWhiteSpace($env:PREVIOUS_INSTALLER) -or
-                  -not (Test-Path -LiteralPath $env:PREVIOUS_INSTALLER -PathType Leaf) -or
-                  $env:PREVIOUS_INSTALLER_SHA256 -notmatch '^[a-fA-F0-9]{64}$') {
-                throw 'Set NOAH_PREVIOUS_INSTALLER and NOAH_PREVIOUS_INSTALLER_SHA256 before running upgrade smoke.'
-              }
-              $previous = Join-Path $env:RUNNER_TEMP "noah_previous_$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.exe"
-              Copy-Item -LiteralPath $env:PREVIOUS_INSTALLER -Destination $previous
-              if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne $env:PREVIOUS_INSTALLER_SHA256) {
-                Remove-Item -LiteralPath $previous -Force
-                throw 'Previous installer hash mismatch'
-              }
-            }
-            try {
-              if ($upgrade) {
-                Invoke-Checked $previous "$flags /DIR=`"$target`" /LOG=`"$log.previous`""
-                if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Previous Noah.exe is missing' }
-                $oldVersion = [version](Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
-                $newVersion = [version](Get-Content -Raw VERSION.txt).Trim()
-                if ($oldVersion -ge $newVersion) { throw "Expected previous version < $newVersion, got $oldVersion" }
-                New-Item -ItemType Directory -Force -Path $env:NOAH_DATA_DIR | Out-Null
-                $env:NOAH_CONFIG_PATH = Join-Path $env:NOAH_DATA_DIR 'config.json'
-                Set-Content -LiteralPath $env:NOAH_CONFIG_PATH -Encoding ASCII -Value '{"ui":{"show_avatar":false}}'
-                $marker = Join-Path $env:NOAH_DATA_DIR 'upgrade-marker.txt'
-                Set-Content -LiteralPath $marker -Encoding ASCII -Value 'preserve-me'
-                $configHash = (Get-FileHash -LiteralPath $env:NOAH_CONFIG_PATH).Hash
-                $markerHash = (Get-FileHash -LiteralPath $marker).Hash
-              }
-              foreach ($phase in @('install', 'reinstall')) {
-                Invoke-Checked $setup[0].FullName "$flags /DIR=`"$target`" /LOG=`"$log.$phase`""
-                foreach ($file in @('Noah.exe', 'unins000.exe', 'installer_prefs.json', 'THIRD_PARTY_NOTICES.md', 'LICENSES')) {
-                  if (-not (Test-Path (Join-Path $target $file))) { throw "Missing installed resource: $file" }
-                }
-                Invoke-Checked $exe '--smoke-check'
-                if ($upgrade) {
-                  if ([version](Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -ne $newVersion) {
-                    throw 'Installed Noah.exe did not upgrade to the target version'
-                  }
-                  if ((Get-FileHash -LiteralPath $env:NOAH_CONFIG_PATH).Hash -ne $configHash -or
-                      (Get-FileHash -LiteralPath $marker).Hash -ne $markerHash) {
-                    throw 'Upgrade modified the existing config or user-data marker'
-                  }
-                }
-              }
-            } finally {
-              if ($upgrade -and (Test-Path -LiteralPath $previous)) { Remove-Item -LiteralPath $previous -Force }
-              if (Test-Path $uninstaller) {
-                Invoke-Checked $uninstaller '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
-                if (Test-Path $exe) { throw 'Noah.exe remains after uninstall' }
-                if ((Test-Path (Join-Path $target 'installer_prefs.json')) -or (Test-Path $commonPrefs)) {
-                  throw 'Installer preferences remain after uninstall'
-                }
-              }
-            }
-          } catch {
-            $detail = "Installer smoke failed: $($_.Exception.Message)"
-            Set-Content -LiteralPath $diagnostic -Encoding UTF8 -Value $detail
-            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding UTF8 -Value $detail
-            throw
+          $setup = @(Get-ChildItem -File dist/Noah-Setup-v*.exe)
+          if ($setup.Count -ne 1) { throw 'Expected exactly one Noah installer' }
+          $argsForSmoke = @{ Installer = $setup[0].FullName; ReportDir = 'build'; ExpectedExe = 'dist/Noah/Noah.exe' }
+          if ($env:UPGRADE_SMOKE -eq 'true') {
+            $argsForSmoke.PreviousInstaller = $env:PREVIOUS_INSTALLER
+            $argsForSmoke.PreviousSha256 = $env:PREVIOUS_INSTALLER_SHA256
+            $argsForSmoke.Upgrade = $true
           }
+          & .\scripts\smoke_windows_installer.ps1 @argsForSmoke
 
       - name: Сборка portable-пакета (prepare_release --pack)
         shell: bash
-        run: python scripts/prepare_release.py --pack
+        run: |
+          python scripts/prepare_release.py --pack
+          python scripts/verify_source_release.py data/release/Noah-v*-portable.zip
+
+      - name: Inventory candidate artifacts and build environment
+        shell: bash
+        run: |
+          python scripts/release_inventory.py --build-environment --output build/release-inventory.json \
+            dist/Noah dist/Noah-Setup-v*.exe dist/Noah-win64.zip data/release/Noah-v*-portable.zip
+          python scripts/release_candidate_manifest.py create windows build/windows-candidate.json \
+            dist/Noah-Setup-v*.exe dist/Noah-win64.zip build/Noah_Setup.iss \
+            build/release-inventory.json data/release/Noah-v*-portable.zip
 
       - name: Артефакты при ошибке сборки
-        if: failure() && steps.checkout.outcome == 'success' && (startsWith(github.ref, 'refs/tags/') || inputs.publish_release || inputs.upload_artifacts)
+        if: failure() && steps.checkout.outcome == 'success' && (inputs.publish_release || inputs.upload_artifacts)
         continue-on-error: true
         uses: ./.github/actions/upload-artifact
         with:
@@ -313,33 +244,13 @@ jobs:
             build/noah_setup_smoke_error.txt
           if-no-files-found: ignore
 
-      - name: Публикация деталей ошибки сборки в коммит
-        uses: ./.github/actions/github-script
+      - name: Сводка ошибки без публикации журналов в коммит
         if: failure() && steps.checkout.outcome == 'success'
-        with:
-          script: |
-            const fs = require('fs');
-            const parts = [
-              `### Build Noah.exe (\`self-hosted\` · **failure**)`,
-              `- Run URL: ${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`
-            ];
-            const smokeError = 'build/noah_setup_smoke_error.txt';
-            if (fs.existsSync(smokeError)) {
-              parts.push('```\n' + fs.readFileSync(smokeError, 'utf8').slice(0, 4000) + '\n```');
-            }
-            if (fs.existsSync('build_exe_out.txt')) {
-              const lines = fs.readFileSync('build_exe_out.txt', 'utf8').split(/\r?\n/);
-              parts.push('```\n' + lines.slice(-120).join('\n').slice(-20000) + '\n```');
-            }
-            await github.rest.repos.createCommitComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              commit_sha: context.sha,
-              body: parts.join('\n\n').slice(0, 60000),
-            });
+        shell: bash
+        run: echo 'Windows candidate failed. See the failed step and any explicitly requested artifacts.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Артефакты установщика, сборки Windows и Portable ZIP
-        if: startsWith(github.ref, 'refs/tags/') || inputs.publish_release || inputs.upload_artifacts
+        if: inputs.publish_release || inputs.upload_artifacts
         uses: ./.github/actions/upload-artifact
         with:
           name: Noah-release-bundle
@@ -348,19 +259,23 @@ jobs:
             dist/Noah-win64.zip
             build/Noah_Setup.iss
             data/release/Noah-v*-portable.zip
+            build/release-inventory.json
+            build/windows-candidate.json
           if-no-files-found: error
 
   build_apk:
-    if: startsWith(github.ref, 'refs/tags/') || inputs.include_apk
+    if: inputs.include_apk
     uses: ./.github/workflows/build_apk.yml
     with:
       run_emulator_test: true
-      upload_artifacts: ${{ startsWith(github.ref, 'refs/tags/') || inputs.publish_release || inputs.upload_artifacts }}
+      upload_artifacts: ${{ inputs.publish_release || inputs.upload_artifacts }}
 
   publish_release:
     needs: [build, build_apk]
-    if: always() && needs.build.result == 'success' && (needs.build_apk.result == 'success' || needs.build_apk.result == 'skipped') && (startsWith(github.ref, 'refs/tags/') || inputs.publish_release)
-    runs-on: self-hosted
+    if: always() && needs.build.result == 'success' && (needs.build_apk.result == 'success' || needs.build_apk.result == 'skipped') && (inputs.publish_release)
+    runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       # shell: bash резолвится через PATH — добавляем Git Bash до шагов ниже.
       - name: Ensure Git Bash in PATH (Windows)
@@ -417,11 +332,15 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE" 2>/dev/null || true
           if [ ! -d .git ]; then git init -q .; fi
-          URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          URL="https://github.com/${GITHUB_REPOSITORY}.git"
           if git remote get-url origin >/dev/null 2>&1; then git remote set-url origin "$URL"; else git remote add origin "$URL"; fi
-          git fetch --depth 1 origin "$GITHUB_SHA" || git fetch --depth 1 origin "$GITHUB_REF"
+          auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\r\n')
+          printf '::add-mask::%s\n' "$auth"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git fetch --depth 1 origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
           git clean -ffdx
-          git checkout --force FETCH_HEAD
+          git checkout --detach --force "$GITHUB_SHA"
 
       - name: Скачать артефакты для релиза
         uses: ./.github/actions/download-artifact
@@ -436,9 +355,14 @@ jobs:
           mkdir -p flat_assets
           bundle=release_assets/Noah-release-bundle
           cp "$bundle"/dist/Noah-Setup-v*.exe "$bundle"/dist/Noah-win64.zip \
-             "$bundle"/build/Noah_Setup.iss "$bundle"/data/release/Noah-v*-portable.zip flat_assets/
+             "$bundle"/build/Noah_Setup.iss "$bundle"/build/release-inventory.json \
+             "$bundle"/data/release/Noah-v*-portable.zip flat_assets/
+          python scripts/release_candidate_manifest.py verify windows "$bundle/build/windows-candidate.json" flat_assets/*
+          cp "$bundle/build/windows-candidate.json" flat_assets/
           if [ "$APK_RESULT" = success ]; then
-            cp release_assets/NoahMobile-apk/NoahMobile.apk flat_assets/
+            apk=release_assets/NoahMobile-apk
+            python scripts/release_candidate_manifest.py verify android "$apk/android-candidate.json" "$apk/NoahMobile.apk"
+            cp "$apk/NoahMobile.apk" "$apk/android-candidate.json" flat_assets/
           fi
           (
             cd flat_assets
@@ -448,17 +372,30 @@ jobs:
           )
           ls -lh flat_assets/
 
-      - name: Опубликовать GitHub Release
+      - name: Создать черновик GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REL_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
+          REL_TAG: ${{ inputs.release_tag }}
         run: |
-          if gh release view "$REL_TAG" >/dev/null 2>&1; then
-            gh release upload "$REL_TAG" flat_assets/* --clobber
-          else
-            gh release create "$REL_TAG" flat_assets/* \
-              --target "$GITHUB_SHA" \
-              --title "$REL_TAG" \
-              --notes "Релиз Ной — графический установщик Windows (Noah-Setup-v*.exe), портативные сборка и ZIP (Noah.exe, Portable ZIP), Android (NoahMobile.apk) и SHA256SUMS.txt."
+          if [[ ! "$REL_TAG" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?(-[a-zA-Z0-9.-]+)?$ ]]; then
+            echo 'Invalid release tag; expected vMAJOR.MINOR[.PATCH][-PRERELEASE].' >&2
+            exit 1
           fi
+          version=$(tr -d '\r\n' < VERSION.txt)
+          [[ "${REL_TAG%%-*}" == "v$version" ]] || { echo 'Release tag does not match VERSION.txt.' >&2; exit 1; }
+          if gh release view "$REL_TAG" >/dev/null 2>&1; then
+            echo 'Refusing to overwrite an existing draft or release.' >&2
+            exit 1
+          fi
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\r\n')
+          printf '::add-mask::%s\n' "$auth"
+          existing_tag=$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git ls-remote --tags origin "refs/tags/$REL_TAG")
+          if [[ -n "$existing_tag" ]]; then
+            echo 'Refusing to attach a candidate to a pre-existing tag.' >&2
+            exit 1
+          fi
+          gh release create "$REL_TAG" flat_assets/* --draft \
+            --target "$GITHUB_SHA" --title "$REL_TAG" \
+            --notes "Кандидат из ${GITHUB_SHA}. Не публиковать до прохождения docs/RELEASE_CHECKLIST.md."

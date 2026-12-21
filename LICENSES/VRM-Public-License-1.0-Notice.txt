@@ -6,12 +6,14 @@ licensed under the VRM Public License 1.0 (https://vrm.dev/licenses/1.0/):
 1. aria-vrm1.vrm (VRM1_Constraint_Twist_Sample)
    Copyright / Author: pixiv Inc.
    Source: https://github.com/pixiv/three-vrm
+   VRM metadata: creditNotation=unnecessary.
    VRM metadata: allowRedistribution=true, commercialUsage=corporation,
                  modification=allowModificationRedistribution
 
 2. seed-san.vrm (Seed-san)
    Copyright / Author: VirtualCast, Inc.
-   Source: https://vrm.dev
+   Required credit: Seed-san by VirtualCast, Inc. (creditNotation=required).
+   Source: https://github.com/vrm-c/vrm-specification/tree/94e82dd346fa6cf0337c4421728640e5252dd38e/samples/Seed-san
    VRM metadata: allowRedistribution=true, commercialUsage=corporation,
                  modification=allowModificationRedistribution
 

@@ -119,16 +119,8 @@ def _write_sanitized_default_config(out_path: Path) -> Path:
     from noah.config import DEFAULTS
     from scripts.prepare_release import sanitize_commercial_config
 
-    src_cfg = ROOT / "config.json"
-    raw = DEFAULTS
-    if src_cfg.is_file():
-        try:
-            loaded = json.loads(src_cfg.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                raw = loaded
-        except Exception:
-            raw = DEFAULTS
-    clean = sanitize_commercial_config(raw)
+    # Never import settings from the machine that builds the installer.
+    clean = sanitize_commercial_config(DEFAULTS)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(clean, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return out_path

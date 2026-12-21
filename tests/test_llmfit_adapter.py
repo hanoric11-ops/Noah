@@ -320,3 +320,38 @@ def test_estimated_generation_speed_and_explicit_local_choices():
     assert '17.2 ток/с (не замер)' in llmfit.report_text(report)
     raw['estimated_tps'] = 'not a speed'
     assert llmfit._parse(json.dumps({'system': {'ram_gb': 16}, 'models': [raw]}).encode())[0].estimated_tps is None
+
+
+def test_discovery_uses_absolute_path_not_current_directory(tmp_path, monkeypatch):
+    import os
+    name = 'llmfit.exe' if os.name == 'nt' else 'llmfit'
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / name).touch(mode=0o755)
+    monkeypatch.setenv('PATH', '.')
+    assert llmfit.discover_executable() is None
+    monkeypatch.setenv('PATH', str(tmp_path))
+    assert llmfit.discover_executable() == (tmp_path / name).resolve()
+
+
+def test_missing_executable_still_lists_server_models(monkeypatch):
+    from noah.brains import local_catalog
+    endpoint = 'http://127.0.0.1:11434'
+    monkeypatch.setattr(local_catalog, 'discover_local_endpoint', lambda *_: (endpoint, ['qwen3:4b']))
+    report = llmfit.inspect_local_models(None, 'ollama', endpoint, 'auto')
+    assert report.status == 'llmfit_unavailable'
+    assert llmfit.installed_choice_ids('ollama', report) == ('qwen3:4b',)
+
+
+def test_report_ranks_hardware_candidates_and_labels_unverified_install_options():
+    slow = llmfit.Recommendation('Catalog/Slow', 'Q4', 4096, 5, 'perfect', 90, 'slow:4b', 10)
+    fast = llmfit.Recommendation('Catalog/Fast', 'Q4', 4096, 4, 'good', 80, 'fast:3b', 20)
+    unknown = llmfit.Recommendation('Catalog/Unknown', 'Q4', 4096, 4, 'good', 85, 'unknown:cloud')
+    report = llmfit.recommendation_report('ollama', [slow, unknown, fast], ['slow:4b'])
+    text = llmfit.report_text(report, 'ollama')
+    assert 'Самая быстрая из показанных: Catalog/Fast' in text
+    assert text.index('Catalog/Fast\n') < text.index('Catalog/Slow\n') < text.index('Catalog/Unknown\n')
+    assert 'Вариант установки в Ollama: fast:3b' in text
+    assert 'Вариант установки в Ollama: slow:4b' not in text
+    assert 'unknown:cloud' not in text
+    assert 'Совместимость с железом: отлично.' in text
+    assert 'Расчётная скорость: нет данных.' in text

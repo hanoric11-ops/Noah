@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import re
+import re
 import subprocess
 import sys
 import zipfile
@@ -42,6 +43,7 @@ _PACK_ROOT_FILES = (
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
     "README.md",
+    "README.en.md",
     "requirements.txt",
     "run_noah.py",
     "check_voice.py",
@@ -60,6 +62,7 @@ _PACK_ROOT_FILES = (
 _PACK_DIRS = ("noah", "docs", "assets", "scripts", "relay", "LICENSES")
 _SKIP_DIR_NAMES = {"__pycache__", ".git", ".venv", ".pytest_cache", "ci_artifacts", "data", "logs", "build", "dist", "runtime"}
 _SKIP_SUFFIXES = {".pyc", ".pyo", ".pyd"}
+_SKIP_SOURCE_RELEASE_PATHS = {"docs/REPOSITORY_SECURITY.md"}
 _SKIP_DEV_SCRIPTS = {
     "ci_runner.py",
     "verify_hardware.py",
@@ -87,29 +90,71 @@ def _version() -> str:
         return "unknown"
 
 
+def _tracked_paths() -> set[str]:
+    """Only files known to Git may enter a source archive."""
+    out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True,
+                         check=True, timeout=30)
+    return set(out.stdout.decode("utf-8").split("\0")) - {""}
+
+
+_CONFIG_PRIVATE_KEYS = frozenset({
+    "access_token", "refresh_token", "bot_token", "token", "api_key", "client_secret",
+    "client_key", "device_key", "private_key", "password", "app_password", "secret",
+    "user_name", "user_city", "user_email", "sender_contact", "developer_email",
+    "chat_id", "channel_id",
+})
+_MACHINE_PATH = re.compile(r"^(?:[A-Za-z]:[/\\]|/home/|/Users/|\\\\)")
+
+
+def _config_privacy_fields(value: object) -> set[str]:
+    """Return finding categories only; do not echo data from a user configuration."""
+    findings: set[str] = set()
+    if isinstance(value, dict):
+        for key, child in value.items():
+            label = key.lower()
+            if label in _CONFIG_PRIVATE_KEYS and child and not (label == "user_email" and child == "me"):
+                findings.add(label)
+            findings.update(_config_privacy_fields(child))
+    elif isinstance(value, list):
+        for child in value:
+            findings.update(_config_privacy_fields(child))
+    elif isinstance(value, str) and _MACHINE_PATH.match(value):
+        findings.add("machine_path")
+    return findings
+
+
+def _indexed_config_check() -> list[str]:
+    result = subprocess.run(["git", "show", ":config.json"], cwd=ROOT, capture_output=True,
+                            check=True, timeout=30)
+    config = json.loads(result.stdout)
+    if not isinstance(config, dict):
+        return ["отслеживаемый config.json не является JSON-объектом"]
+    fields = sorted(_config_privacy_fields(config))
+    return ["личные данные в проиндексированном config.json (категории): " + ", ".join(fields)] if fields else []
+
+
 def _check_tree() -> list[str]:
     """Проверка: личные следы не коммитятся, версия согласована."""
     problems: list[str] = []
     try:
-        out = subprocess.run(
-            ["git", "ls-files"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            cwd=str(ROOT),
-            timeout=30,
-        )
-        if out.returncode == 0:
-            tracked = set(out.stdout.splitlines())
-            for f in _FORBIDDEN:
-                if f in tracked:
-                    problems.append(f"личный след в git: {f}")
-            for t in tracked:
-                if t.startswith("data/") and t.endswith((".db", ".sqlite", ".log")):
-                    problems.append(f"runtime-файл в git: {t}")
-    except Exception:
-        pass
+        tracked = _tracked_paths()
+        for path in sorted(tracked):
+            f = Path(path)
+            if (f.name in _FORBIDDEN or f.suffix.lower() in {".pfx", ".p12", ".key"}
+                    or (f.name.startswith(".env.") and f.name not in {".env.example", ".env.sample"})):
+                problems.append(f"личный или секретный файл в git: {path}")
+            if path.startswith(("data/", "logs/")) and f.suffix.lower() in {".db", ".sqlite", ".sqlite3", ".log"}:
+                problems.append(f"runtime-файл в git: {path}")
+        if "config.json" in tracked:
+            problems.extend(_indexed_config_check())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        problems.append("невозможно проверить индекс Git или нейтральность config.json")
+
+    for required in ("LICENSE", "THIRD_PARTY_NOTICES.md", "LICENSES/MIT.txt",
+                     "LICENSES/LGPL-3.0.txt", "LICENSES/CC0-1.0.txt", "noah/ui/web3d/vendor/LICENSES.txt"):
+        resource = ROOT / required
+        if not resource.is_file() or resource.is_symlink():
+            problems.append(f"отсутствует лицензионный документ: {required}")
 
     vfile = ROOT / "VERSION.txt"
     if vfile.is_file():
@@ -283,16 +328,9 @@ def pack_portable_release(out_dir: Path | None = None) -> tuple[Path, Path, int]
     zip_path = dest_dir / f"Noah-v{ver}-portable.zip"
     root_prefix = f"Noah-v{ver}"
 
-    raw_cfg = DEFAULTS
-    cfg_file = ROOT / "config.json"
-    if cfg_file.is_file():
-        try:
-            loaded = json.loads(cfg_file.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                raw_cfg = loaded
-        except Exception:
-            raw_cfg = DEFAULTS
-    clean_cfg = sanitize_commercial_config(raw_cfg)
+    # Do not package the builder's local settings, even after partial sanitization.
+    clean_cfg = sanitize_commercial_config(DEFAULTS)
+    tracked = _tracked_paths()
 
     files_count = 0
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -304,13 +342,13 @@ def pack_portable_release(out_dir: Path | None = None) -> tuple[Path, Path, int]
 
         for fname in _PACK_ROOT_FILES:
             fp = ROOT / fname
-            if fp.is_file():
+            if fname in tracked and fp.is_file() and not fp.is_symlink():
                 zf.write(fp, f"{root_prefix}/{fname}")
                 files_count += 1
 
         for dname in _PACK_DIRS:
             dp = ROOT / dname
-            if not dp.is_dir():
+            if not dp.is_dir() or dp.is_symlink():
                 continue
             for r, dirs, files in os.walk(dp):
                 dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIR_NAMES)
@@ -319,6 +357,8 @@ def pack_portable_release(out_dir: Path | None = None) -> tuple[Path, Path, int]
                     if fn in _FORBIDDEN or fp.suffix.lower() in _SKIP_SUFFIXES:
                         continue
                     rel = fp.relative_to(ROOT).as_posix()
+                    if rel in _SKIP_SOURCE_RELEASE_PATHS or rel not in tracked or fp.is_symlink() or not fp.is_file():
+                        continue
                     if dname == "scripts" and fn in _SKIP_DEV_SCRIPTS:
                         continue
                     zf.write(fp, f"{root_prefix}/{rel}")

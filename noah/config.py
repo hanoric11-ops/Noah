@@ -488,10 +488,9 @@ DEFAULTS: dict = {
     },
     # Поддержка ПО: авто-отчёты о сбоях/ошибках и прямые письма разработчику
     "support": {
-        "developer_email": "hanoric11@gmail.com",
-        "auto_send_errors": True,
-        "include_logs": True,
-        "include_hardware": True,
+        "auto_send_errors": False,
+        "include_logs": False,
+        "include_hardware": False,
         "sender_contact": "",
     },
     # Интеграция NVIDIA NeMo Helix: Guardrails, Switchyard, Compass, Evals, Hardener

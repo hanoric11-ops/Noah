@@ -1,7 +1,4 @@
-# Полный чекап проекта «Ной» на self-hosted раннере «noah» (Windows):
-# проверка чистоты релиза, синтаксис (compileall), pyflakes (undefined names),
-# весь набор pytest, самопроверка Разума (34/34) и диагностика голоса (--no-mic).
-# Запускается на self-hosted runner на каждый пуш в main/arena/* и вручную.
+# Hosted CI check; real hardware verification is a separate manual workflow.
 name: Noah Checkup
 
 on:
@@ -16,62 +13,17 @@ on:
     paths-ignore: ['**.md', 'reports/**']
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   checkup:
-    runs-on: self-hosted
+    runs-on: windows-latest
     timeout-minutes: 40
     env:
       QT_QPA_PLATFORM: "offscreen"
       PYTHONIOENCODING: "utf-8"
       PYTHONUTF8: "1"
     steps:
-      # Диагностика раннера: полный отчёт уходит аннотацией (читается через API,
-      # т.к. логи раннеров недоступны из песочницы) и комментарием к коммиту
-      # (только при ручном dispatch, чтобы не спамить на каждый пуш).
-      - name: Probe runner environment
-        if: runner.os == 'Windows'
-        shell: powershell
-        continue-on-error: true
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          $ErrorActionPreference = "Continue"
-          [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-          $lines = @()
-          $lines += "runner=$env:RUNNER_NAME os=$env:RUNNER_OS-$env:RUNNER_ARCH host=$env:COMPUTERNAME user=$([System.Environment]::UserName)"
-          $lines += "win=$([System.Environment]::OSVersion.VersionString) ps=$($PSVersionTable.PSVersion)"
-          foreach ($c in @('git','bash','python','py','gh','choco','cmake','java','node','curl','unzip')) {
-            $cmd = Get-Command $c -ErrorAction SilentlyContinue
-            if ($cmd) { $lines += "$c=$($cmd.Source)" } else { $lines += "$c=MISSING" }
-          }
-          foreach ($c in @('git','bash','python','gh','cmake')) {
-            try { $v = (& $c --version 2>&1 | Select-Object -First 1); if ($v) { $lines += "${c}ver=$v" } } catch {}
-          }
-          $lines += "ISCC_x86=$(Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')"
-          $lines += "ISCC_x64=$(Test-Path 'C:\Program Files\Inno Setup 6\ISCC.exe')"
-          $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
-          $lines += "admin=$($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))"
-          foreach ($key in @('NOAH_DATA_DIR','NOAH_CI_CACHE','RUNNER_TOOL_CACHE')) {
-            $configured = -not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($key, 'Machine'))
-            $lines += "machine_${key}_configured=$configured"
-          }
-          $lines += "JAVA_HOME=$env:JAVA_HOME ANDROID_HOME=$env:ANDROID_HOME"
-          $lines += "workspace=$env:GITHUB_WORKSPACE hasgit=$(Test-Path (Join-Path $env:GITHUB_WORKSPACE '.git'))"
-          try { $lines += "diskC_freeGB=$([math]::Round((Get-PSDrive C).Free / 1GB, 1))" } catch {}
-          Write-Output ("::notice title=Runner probe::" + ($lines -join '%0A'))
-          $report = $lines -join "`r`n"
-          try { Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ('### Runner probe' + "`r`n" + '```' + "`r`n" + $report + "`r`n" + '```') } catch {}
-          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
-            try {
-              $ErrorActionPreference = "Stop"
-              $payload = @{ body = ('### Runner probe' + "`r`n" + '```' + "`r`n" + $report + "`r`n" + '```') } | ConvertTo-Json
-              Invoke-RestMethod -Method Post -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_SHA/comments" -Headers @{ Authorization = "token $env:GITHUB_TOKEN"; Accept = 'application/vnd.github+json' } -ContentType 'application/json; charset=utf-8' -Body ([System.Text.Encoding]::UTF8.GetBytes($payload)) | Out-Null
-              Write-Output "commit comment posted"
-            } catch { Write-Output "commit comment failed: $_" }
-          }
-
       # shell: bash резолвится через PATH; на self-hosted раннере Git Bash
       # может не быть в PATH — добавляем в GITHUB_PATH до шагов checkout/pytest.
       - name: Ensure Git Bash in PATH (Windows)
@@ -113,11 +65,15 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE" 2>/dev/null || true
           if [ ! -d .git ]; then git init -q .; fi
-          URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          URL="https://github.com/${GITHUB_REPOSITORY}.git"
           if git remote get-url origin >/dev/null 2>&1; then git remote set-url origin "$URL"; else git remote add origin "$URL"; fi
-          git fetch --depth 1 origin "$GITHUB_SHA" || git fetch --depth 1 origin "$GITHUB_REF"
+          auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\r\n')
+          printf '::add-mask::%s\n' "$auth"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git fetch --depth 1 origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
           git clean -ffdx
-          git checkout --force FETCH_HEAD
+          git checkout --detach --force "$GITHUB_SHA"
 
       - name: Prepare Python 3.12 with uv (Windows)
         if: runner.os == 'Windows'
@@ -284,36 +240,7 @@ jobs:
         shell: bash
         run: echo '::warning::Checkup report upload failed; see the job summary and the upload step.'
 
-      - name: Post failure details to commit
-        uses: ./.github/actions/github-script
+      - name: Summarize failure without posting machine details to commits
         if: failure() && steps.checkout.outcome == 'success'
-        env:
-          JOB_STATUS: "${{ job.status }}"
-        with:
-          script: |
-            const fs = require('fs');
-            const parts = [
-              `### Noah Checkup (\`self-hosted\` · **${process.env.JOB_STATUS}**)`,
-              `- Run URL: ${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`
-            ];
-            if (fs.existsSync('pytest_out.txt')) {
-              const lines = fs.readFileSync('pytest_out.txt', 'utf8').split(/\r?\n/);
-              const idx = lines.findIndex(l => /^=+\s*(ERRORS|FAILURES)\s*=+/.test(l));
-              const snippet = idx >= 0 ? lines.slice(idx).join('\n').slice(0, 20000) : lines.slice(-80).join('\n');
-              parts.push('```\n' + snippet + '\n```');
-            }
-            if (fs.existsSync('ci_artifacts')) {
-              for (const fname of fs.readdirSync('ci_artifacts').sort()) {
-                if (fname.endsWith('.log') || fname.endsWith('.md')) {
-                  const txt = fs.readFileSync('ci_artifacts/' + fname, 'utf8');
-                  const tail = txt.split(/\r?\n/).slice(-40).join('\n');
-                  parts.push(`#### ${fname}\n\`\`\`\n${tail}\n\`\`\``);
-                }
-              }
-            }
-            await github.rest.repos.createCommitComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              commit_sha: context.sha,
-              body: parts.join('\n\n').slice(0, 60000),
-            });
+        shell: bash
+        run: echo 'Checkup failed. See the failed step and any explicitly requested reports.' >> "$GITHUB_STEP_SUMMARY"

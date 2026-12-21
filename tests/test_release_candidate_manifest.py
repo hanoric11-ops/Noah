@@ -1,0 +1,59 @@
+import json
+
+import pytest
+
+from scripts import release_candidate_manifest as manifest
+
+
+@pytest.fixture
+def source(tmp_path, monkeypatch):
+    monkeypatch.setattr(manifest, '_identity', lambda _: ('a' * 40, '1.0'))
+    return tmp_path
+
+
+def test_manifest_binds_file_hashes_version_platform_and_revision(source, monkeypatch):
+    apk = source / 'NoahMobile.apk'
+    apk.write_bytes(b'fixture data')
+    path = source / 'android-candidate.json'
+    result = manifest.create('android', path, [apk], source)
+    assert result['revision'] == 'a' * 40
+    assert result['version'] == '1.0' and result['platform'] == 'android'
+    manifest.verify('android', path, [apk], source)
+    apk.write_bytes(b'changed data')  # Same length, different digest.
+    with pytest.raises(ValueError, match='artifact content'):
+        manifest.verify('android', path, [apk], source)
+    apk.write_bytes(b'fixture data')
+    monkeypatch.setattr(manifest, '_identity', lambda _: ('b' * 40, '1.0'))
+    with pytest.raises(ValueError, match='checkout'):
+        manifest.verify('android', path, [apk], source)
+
+
+def test_windows_manifest_requires_exact_set_and_rejects_duplicates(source):
+    files = []
+    for name in ('Noah-Setup-v1.0.exe', 'Noah-v1.0-portable.zip', 'Noah-win64.zip',
+                 'Noah_Setup.iss', 'release-inventory.json'):
+        path = source / name
+        path.write_bytes(b'fixture')
+        files.append(path)
+    output = source / 'windows-candidate.json'
+    manifest.create('windows', output, files, source)
+    manifest.verify('windows', output, list(reversed(files)), source)
+    for invalid in (files[1:], files + files[:1], files + [output]):
+        with pytest.raises(ValueError, match='filenames'):
+            manifest.verify('windows', output, invalid, source)
+
+
+def test_bad_json_fields_and_manifest_overwrite_are_refused(source):
+    apk = source / 'NoahMobile.apk'
+    apk.write_bytes(b'fixture')
+    with pytest.raises(ValueError, match='overwrite'):
+        manifest.create('android', apk, [apk], source)
+    path = source / 'android-candidate.json'
+    payload = manifest.create('android', path, [apk], source)
+    payload['schema'] = True
+    path.write_text(json.dumps(payload), encoding='utf-8')
+    with pytest.raises(ValueError, match='checkout or artifact'):
+        manifest.verify('android', path, [apk], source)
+    path.write_text('{"revision":"first","revision":"second"}', encoding='utf-8')
+    with pytest.raises(ValueError, match='duplicate'):
+        manifest.verify('android', path, [apk], source)

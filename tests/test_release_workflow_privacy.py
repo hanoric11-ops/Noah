@@ -1,0 +1,60 @@
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1] / '.github' / 'workflows'
+
+
+def test_build_candidates_are_manual_non_destructive_and_do_not_post_logs_to_commits():
+    for target in ('build_exe.yml', 'build_apk.yml'):
+        text = (ROOT / target).read_text(encoding='utf-8')
+        wf = yaml.load(text, Loader=yaml.BaseLoader)
+        assert 'push' not in wf['on'] and 'workflow_dispatch' in wf['on']
+        assert wf['permissions']['contents'] == 'read'
+        assert 'x-access-token:${GITHUB_TOKEN}@' not in text
+        assert 'git fetch --depth 1 origin "$GITHUB_SHA" ||' not in text
+        assert 'createCommitComment' not in text
+        assert 'release upload' not in text and '--clobber' not in text
+        assert 'gh release create' in text and '--draft' in text
+    assert 'windows-latest' in (ROOT / 'build_exe.yml').read_text(encoding='utf-8')
+
+
+def test_standard_checks_do_not_depend_on_a_personal_runner_or_expose_machine_identity():
+    for target in ('build_native.yml', 'checkup.yml'):
+        text = (ROOT / target).read_text(encoding='utf-8')
+        assert 'windows-latest' in text
+        assert 'runs-on: self-hosted' not in text and '"os":"self-hosted"' not in text
+        assert 'x-access-token:${GITHUB_TOKEN}@' not in text
+        assert 'createCommitComment' not in text and 'COMPUTERNAME' not in text
+    hardware = yaml.load((ROOT / 'hardware-verify.yml').read_text(), Loader=yaml.BaseLoader)
+    inputs = hardware['on']['workflow_dispatch']['inputs']
+    assert inputs['upload_reports']['default'] == 'false'
+    upload = next(step for job in hardware['jobs'].values() for step in job['steps']
+                  if step.get('uses') == './.github/actions/upload-artifact')
+    assert 'inputs.upload_reports' in upload['if']
+
+
+def test_windows_runner_and_local_vm_share_the_installer_smoke():
+    text = (ROOT / 'build_exe.yml').read_text(encoding='utf-8')
+    script = (ROOT.parents[1] / 'scripts' / 'smoke_windows_installer.ps1').read_text(encoding='utf-8')
+    assert 'smoke_windows_installer.ps1' in text
+    assert 'existing Noah installation' in script
+    assert "@('install', 'reinstall')" in script
+    assert 'Previous installer hash mismatch' in script
+    assert 'The upgrade modified user data' in script
+
+
+def test_windows_and_android_drafts_verify_downloaded_manifest_before_gh_release():
+    windows = (ROOT / 'build_exe.yml').read_text(encoding='utf-8')
+    android = (ROOT / 'build_apk.yml').read_text(encoding='utf-8')
+    assert 'scripts/pack_windows_release.py dist/Noah-win64.zip --bundle dist/Noah' in windows
+    assert 'smoke_dir=$(mktemp -d)' in windows and 'NOAH_CONFIG_PATH="$smoke_native' in windows
+    assert "ExpectedExe = 'dist/Noah/Noah.exe'" in windows
+    assert 'scripts/release_candidate_manifest.py create windows' in windows
+    assert 'scripts/release_candidate_manifest.py create android' in android
+    assert 'apksigner" verify' in android and "apksigner.bat') verify" in android
+    for text in (windows, android):
+        assert text.index('release_candidate_manifest.py verify') < text.index('gh release create')
+        assert 'ls-remote --exit-code' not in text
+        assert 'existing_tag=$(GIT_CONFIG_COUNT=1' in text
+    assert 'release_candidate_manifest.py verify android' in windows

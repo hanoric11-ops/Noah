@@ -6,9 +6,8 @@
   <a href="README.md">🇷🇺 Русский</a> &nbsp;|&nbsp; <b>🇬🇧 English</b>
 </p>
 
-**An AI assistant that lives right on your computer — not in someone else's cloud.**
-It hears natural speech, responds with an offline voice, speaks **7 languages**, sees your screen, manages files and apps,
-remembers your projects, and runs even without internet access — on **Windows**, **Linux**, and **Android**.
+**A desktop AI assistant with local models, voice, memory and PC tools.**
+Windows and Linux run the desktop app; Android is a companion remote. Offline use requires the relevant local engines and models to be installed.
 
 <br/>
 
@@ -32,13 +31,16 @@ remembers your projects, and runs even without internet access — on **Windows*
   </a>
 </p>
 
+> **Downloads above are from the published v1.0 release.** Changes in this branch are not part of those installers.
+
+
 </div>
 
 ---
 
-## ⚡ Why Noah Instead of a Browser Chat?
+## ⚡ What Noah Does
 
-Most AI services live on third-party servers, charge monthly subscriptions, and only output text inside a browser tab. **Noah works differently:**
+Noah can use local models and local data. External services are optional and require their own setup.
 
 <div align="center">
   <img src="assets/readme/showcase_en.svg" alt="Four Core Capabilities of Noah" width="100%"/>
@@ -46,22 +48,36 @@ Most AI services live on third-party servers, charge monthly subscriptions, and 
 
 <br/>
 
-| Capability | Typical Cloud Chatbot | **Noah v1.0 on Your PC** |
-|---|---|---|
-| **Privacy & Data** | Chats and files go to remote servers | **Stored locally in your `data/` folder** + DLP filter |
-| **PC Control** | Manual copy-pasting of replies | **146 built-in actions:** files, office, screen, OS tweaks, games, CLI, companions, NeMo Helix |
-| **Multilingual (i18n)** | Single interface without local speech stack | **Full UI & speech in 7 languages (`RU/EN/DE/FR/ES/UK/KK`)**, per-profile locale + `Speaches` |
-| **Voice & Avatar** | None or paid voice add-on | **Offline speech** (`Blue TTS v3` + `GigaAM-v3` + `Qwen3-TTS`) & **live 3D/2D avatar** (`Noah Core Sphere` / `Astral` + 39 3D models) |
-| **Hardware Adaptation** | Locked to server plan | **`PrismML llama.cpp` (`CUDA / Vulkan / CPU`)**, `vram_cap_gb`, GGUF quantization |
-| **Multi-User PC** | Single shared account | **Isolated profiles** with trust tiers (`owner` / `verified` / `unverified`) |
-| **Phone & Remote** | Separate chat without PC access | **`NoahMobile.apk` + Web remote + OpenAI API + VPS relay + Telegram bridge** |
-| **Cost of Ownership** | Monthly fees & message caps | **Free for personal non-commercial use**, zero message limits |
+| Area | What is available |
+|---|---|
+| **Models and memory** | Ollama or llama.cpp, local project data and profiles; configured cloud providers are optional. |
+| **Desktop tools** | Files, documents, screen tools, AppGen and Studio. External engines have separate setup requirements. |
+| **Voice and avatars** | Local speech backends after setup and built-in Web3D characters such as `android` and `aria-3d`. |
+| **Mobile access** | Android is a remote client for Noah on the PC, not an on-device inference engine. |
+| **Network and safety** | Permission checks and configurable policies; no guarantee against every malicious file or instruction. |
 
 ---
 
-## 🎯 Full Feature Overview (v1.0)
+## 🆕 What changed in these sources
 
-Click any section below to inspect every real module and capability included in Noah:
+**422 bundled `SKILL.md` entries · 187 registered actions · 73 UI icons.** Counted with `python scripts/prepare_release.py --check`; these are source-tree counts, not the contents of the published v1.0 installer. A skill is a catalog entry, not an installed external tool.
+
+<details open>
+<summary><b>Changes since the branch's starting snapshot</b></summary>
+
+- **Local models:** the picker reads the Ollama/llama.cpp catalog and can find an installed `llmfit` 1.1.26. It shows hardware fit and estimated tokens/s; without llmfit, installed models remain selectable. Choosing a model, downloading weights and measuring real speed are separate steps.
+- **Windows software and public web:** WinGet search, comparison and installed-state checks; install and open require confirmation. Added bounded public HTTPS reading and a download action that requires a successful local ClamAV scan before releasing the file; a scanned file is not guaranteed safe.
+- **Studio, apps and companions:** AppGen revision comparison and rollback, loopback preview; ComfyUI job/result recovery; named local n8n webhook after confirmation; SillyTavern status and local model selection/probe. External services must be running and configured separately.
+- **Jobs and memory:** HH/Habr import, duplicate handling and local vacancy comparison; PDF citations and optional local OCR; reproducible memory/RAG fixtures. Tests with synthetic data don't establish quality on live services.
+- **Distribution:** private build settings are excluded from default release configs. Added artifact inventory, installer smoke checks and pinned third-party sources. See [the integration review](NOAH_INTEGRATION_REVIEW.md), [third-party notices](THIRD_PARTY_NOTICES.md) and [the release checklist](docs/RELEASE_CHECKLIST.md).
+
+</details>
+
+---
+
+## 🎯 Feature Overview
+
+Expand a section to see the main modules. Availability depends on the platform, configuration and any external engines installed.
 
 <details>
 <summary><b>🌍 Multilingual Support (`i18n`) & Per-Profile Language</b> — 7 UI/speech languages & `Speaches` server</summary>
@@ -76,11 +92,13 @@ Click any section below to inspect every real module and capability included in 
 <details>
 <summary><b>🧠 Local Brain, Hardware Adaptation & Multi-Agents</b> — llama.cpp, quantization, routing, `Planner` & `MCP`</summary>
 
-- **First-run wizard (`firstrun`) & hardware profiler:** detects CPU, RAM, GPU, and VRAM automatically, recommends the best GGUF model, and sets up the runtime stack.
-- **Built-in `PrismML llama.cpp` (`CUDA 12.4` / `Vulkan` / `CPU`):** enforces a VRAM cap (`vram_cap_gb = 8.0 GB`) with layer offload to system RAM, supports dense models like **`Ternary-Bonsai-2.5-27B Q2_0`**, custom GGUF quantization via `llama-quantize` (`models_quant_plan` / `models_quantize`), plus `Ollama` and cloud APIs (`OpenAI`, `Anthropic`, `Gemini`, `DeepSeek`, `Groq`, `OpenRouter`, `Mistral`, `xAI`, or custom endpoints).
+- **First run:** detects the available CPU, RAM and GPU/VRAM. Engine setup and optional downloads are separate from model recommendations.
+- **Support for `PrismML llama.cpp` (`CUDA 12.4` / `Vulkan` / `CPU`):** enforces a VRAM cap (`vram_cap_gb = 8.0 GB`) with layer offload to system RAM, supports dense models like **`Ternary-Bonsai-2.5-27B Q2_0`**, custom GGUF quantization via `llama-quantize` (`models_quant_plan` / `models_quantize`), plus `Ollama` and cloud APIs (`OpenAI`, `Anthropic`, `Gemini`, `DeepSeek`, `Groq`, `OpenRouter`, `Mistral`, `xAI`, or custom endpoints).
 - **Role-based routing & `IPW` metrics:** separate models per role (`chat`, `code`, `appgen`, `studio`, `rag`, `planner`, `guard`, `selfdev`), token speed and VRAM budget telemetry, plus a dedicated port `8081` for background `selfdev` without colliding with active chat.
-- **Smart load governor (`loadguard` + `bgops`):** 3-resource throttling (CPU + RAM + GPU) keeps idle load around 0–3%; toggle **`unlimited_heavy_mode`** to lift limits during science, studio, or training workloads.
-- **Multi-agent orchestration & code execution:** DAG task **`Planner`** + 5-role sub-agent pool (`planner`, `researcher`, `coder`, `reviewer`, `executor`), **`CodeActionExecutor`** (AST-checked sandboxed Python execution), formal **`MCP` bridge** (`Model Context Protocol`), and optional **`exo`** LAN cluster support.
+- **Smart load governor (`loadguard` + `bgops`):** 3-resource throttling (CPU + RAM + GPU) can limit background load; toggle **`unlimited_heavy_mode`** to lift limits during science, studio, or training workloads.
+- **Multi-agent orchestration & code execution:** DAG task **`Planner`** + 5-role sub-agent pool (`planner`, `researcher`, `coder`, `reviewer`, `executor`), **`CodeActionExecutor`** (Python execution with AST checks), formal **`MCP` bridge** (`Model Context Protocol`), and optional **`exo`** LAN cluster support.
+
+- **Model recommendations:** in **Settings → Local Brain**, refresh the model list from Ollama or llama.cpp. **Model recommendations and speed estimates** looks for the optional `llmfit` 1.1.26 next to Noah, in `tools`, or on `PATH`, then asks before running it. Its tokens/s values are estimates, not measured speed. Without llmfit you can still choose models listed by the server. The picker does not download models or switch automatically.
 
 </details>
 
@@ -94,7 +112,7 @@ Click any section below to inspect every real module and capability included in 
 </details>
 
 <details>
-<summary><b>💼 App Generator (`appgen` + `UI/UX Pro Max`), Studio, Office & Career</b> — 15 appgen actions, video/books & resumes</summary>
+<summary><b>💼 App Generator (`appgen` + `UI/UX Pro Max`), Studio, Office & Career</b> — app generation, media and documents</summary>
 
 - **Full-stack App Generator (`appgen` — 15 actions + `UI/UX Pro Max`):** 6 project templates (`default`, `landing`, `dashboard`, `portfolio`, `tool`, `store` with **`Platega`** payments & HMAC webhooks), built-in local design intelligence engine **`ui_ux_design` (`UI/UX Pro Max`)** (palettes, font pairings, UX rules, and CSS/DTCG tokens for `design_query`), design branches (`appgen_branch`), iterative edits and `.history/vN` rollbacks, visual DOM/CSS inspector and themes, live runner with log reader & autofix, and instant `/app/<slug>/` preview.
 - **Creative Studio (`studio` — 12 actions):** image generation (`ComfyUI`), video (`LTX-Video`), scripted movies (`MoneyPrinterTurbo`), multi-chapter story/book generation (`studio_book`), local engine manager, style presets, history, and gallery.
@@ -104,30 +122,30 @@ Click any section below to inspect every real module and capability included in 
 </details>
 
 <details>
-<summary><b>🖥️ PC Control, Screen Vision, Science, Browser, Companions & Games</b> — cleanup, Winhance, System Informer, 18 sci packages & 402 skills</summary>
+<summary><b>🖥️ PC Control, Screen Vision, Science, Browser, Companions & Games</b> — cleanup, Winhance, System Informer, 18 sci packages & skill catalog</summary>
 
-- **Screen vision (`screensense` + `vision`):** lightweight background screen observer (<1% CPU, compact local deltas with zero data leakage) and on-demand local OCR / VLM ("read the error on screen", `screen_events`).
+- **Screen vision (`screensense` + `vision`):** lightweight background screen observer (background mode, compact local deltas with zero data leakage) and on-demand local OCR / VLM ("read the error on screen", `screen_events`).
 - **Disk hygiene & OS customization:** fast file indexer (`fileindex`), duplicate finder and largest-folder analyzer, leftover uninstaller cleanup and temp cleaner (`cleanup` — 8 actions), safe Windows/Linux personalization (theme, wallpaper, accent color, taskbar) with auto registry/settings backup and 1-click rollback (`os_personalize`, `os_backup`), **`Winhance`** optimization presets & safe launcher (with automatic pre-launch `os_backup`), live process/network inspection & **`System Informer`** companion, clipboard history (`cliplog`), resumable download manager (`dlman`), and Windows service / autostart installer (`install_service`).
-- **PC automation, agents & companions:** isolated headless browser (`browser_use`), **`n8n`** workflow triggers, sandboxed coding contractor **`Ouroboros`** (strictly isolated in `sandbox/ouroboros_workspaces` on port `18765`), **`SillyTavern`** OpenAI `/v1` bridge & bidirectional PNG/JSON card sync, safe CLI wrapper without shell injection (`cli_hands`), and screen **`GUI` agent** with confirmation prompts.
-- **Science, skills & hot-plug plugins:** lazy installer for **18 scientific libraries** (`sci_packages` — bioinformatics, chemistry, physics/math, data science, neuroscience), **402 built-in `SKILL.md` skills** (including `ui-ux-pro-max`, `nemo-helix-*`, business, engineering, science, IT, design, finance, daily life), and hot-reloadable third-party `plugin.json` packages.
+- **PC automation, agents & companions:** isolated headless browser (`browser_use`), **`n8n`** workflow triggers, optional coding tool **`Ouroboros`** (with a separate workspace in `sandbox/ouroboros_workspaces` on port `18765`), **`SillyTavern`** OpenAI `/v1` bridge & bidirectional PNG/JSON card sync, CLI wrapper for allowed tools (`cli_hands`), and screen **`GUI` agent** with confirmation prompts.
+- **Science, skills & hot-plug plugins:** lazy installer for **18 scientific libraries** (`sci_packages` — bioinformatics, chemistry, physics/math, data science, neuroscience), **built-in `SKILL.md` skills** (including `ui-ux-pro-max`, `nemo-helix-*`, business, engineering, science, IT, design, finance, daily life), and hot-reloadable third-party `plugin.json` packages.
 - **Games & saves (`game_saves` + `game_bridge`):** automatic game-save discovery, deduplication, and ZIP backup, plus a bridge for supported games.
 
 </details>
 
 <details>
-<summary><b>🧩 Memory, Profiles & Safe Self-Evolution</b> — knowledge graph, `UpdateRecovery` & SFT/QLoRA</summary>
+<summary><b>🧩 Memory, Profiles & Self-Evolution</b> — knowledge graph, `UpdateRecovery` & SFT/QLoRA</summary>
 
 - **Profile isolation & trust levels:** each user has isolated dialogues, facts, habits, reminders, projects, and contacts; access tiers enforce `owner` / `verified` / `unverified` + `TOFU` device pairing.
 - **Smart memory (`Memory` + `KnowledgeStore`):** inverted full-text dialogue search, semantic knowledge graph (triples + export/import), background consolidation (`MemoryConsolidator`), long-context compression (`ContextCompressor`), and process/habit analytics (`systemwatch`).
-- **Controlled self-evolution (`selfdev`):** `background_first` mode on dedicated port `8081` plus optional night cycle; every proposed patch is tested in an isolated **`EvolutionWorktree`**, saved to `data/mind/proposals/` with before/after hashes, and applied only after your **manual diff review** — while **`UpdateRecovery`** automatically restores a healthy state if startup fails.
+- **Self-development (`selfdev`):** the repository includes patch proposals, worktree checks and recovery tools. Review the diff and test a patch before applying it.
 - **Model fine-tuning (`finetune`):** DLP-scrubbed SFT/QLoRA dataset export, `train_unsloth.py` generation, and local training runs.
 
 </details>
 
 <details>
-<summary><b>🎭 Desktop Panel (22 Sections) & Live 3D Avatar</b> — Web3D VRM, 39 models & character cards</summary>
+<summary><b>🎭 Desktop Panel (Multiple Pages) & Live 3D Avatar</b> — Web3D VRM, model catalog & character cards</summary>
 
-- **PySide6 Control Panel (22 sections):** *Command Center, Chat, Reminders, Memory, Actions (with live search & quick tiles), Settings, Logs, Users, Contacts, Skills, Projects, Explorer, External Models, Support, Mind, Studio, Apps, Architecture, Security, Auto & Office, Search & Agents, Mind PRO* + 42 crisp vector SVG icons.
+- **PySide6 Control Panel (multiple pages):** *Command Center, Chat, Reminders, Memory, Actions (with live search & quick tiles), Settings, Logs, Users, Contacts, Skills, Projects, Explorer, External Models, Support, Mind, Studio, Apps, Architecture, Security, Auto & Office, Search & Agents, Mind PRO* + vector SVG icons.
 - **`Web3D` stage (`Three.js` + `@pixiv/three-vrm`):** built-in J.A.R.V.I.S.-inspired holographic spheres (`android` — **Noah Sphere Core**, `aria-3d` — **Aria Sphere Astral**) with plasma core, 48-band voice equalizer and 420 particles; **39** ready-to-use Grab3D models with automatic 19-bone humanoid rigging, T-pose arm relaxation, gestures and floor anchoring, 360° Studio orbit inspection, and custom `.vrm`, `.glb`, `.gltf`, `.obj`, `.fbx` model loading.
 - **Personas (`personas` — 5 actions):** import, export, switch, and edit `JSON` (V1/V2/V3) and `PNG chara_card` character cards.
 
@@ -147,9 +165,9 @@ Click any section below to inspect every real module and capability included in 
 <summary><b>🛡️ Security, Guardian & Code Audit</b> — `socket_guard`, DLP, sandbox & reverse audit</summary>
 
 - **Isolated Guardian (`supervisor.py` + `supervisor_worker.py`):** separate worker process with sanitized environment and HMAC IPC, blocking unauthorized Python socket traffic (`socket_guard`).
-- **Strict domain allowlist:** **86** vetted hosts in `ALLOWED_HOSTS` (editable only manually via the desktop panel with audit logging) plus disk self-replication scan.
+- **Network policy:** bounded public HTTPS reads are separate from trusted service access. The allowlist is used for protected service requests, not as a count of all sites users can read.
 - **DLP filter & OS protection:** intercepts passwords, tokens, API keys, and card numbers before leaving via network, email, webhooks, backups, or training exports; blocks writes to critical system paths; verifies tokens with `hmac.compare_digest`; prevents duplicate instances via `noah.lock`.
-- **Sandbox & deep security audit (`sandbox` + `security_audit` + `code_review`):** isolated Python/command execution (AST filter + Win32 Job Object / memory limits), script inspection (`AST` + `VirusTotal`), 5-phase static codebase security audit, URL & IDN phishing check (`check_url` + `urlscan.io`), and static PE/ELF/script reverse audit without execution (`reverse_audit`).
+- **Security tooling:** `sandbox`, `security_audit` and `code_review` include checks for scripts, URLs and code. External scanners require separate configuration. The checks are not a guarantee of safe execution.
 - **NVIDIA NeMo Helix integration (`noah/helix/`, 8 actions):**
   - **Guardrails & Jailbreak Detection:** protects inbound messages, external channels, and attachments against `prompt_injection`, `jailbreak`, Base64/zero-width obfuscation, plus `closed-book` eval filtering.
   - **PII & Secret Shield + Anonymizer:** context-guarded scanner (Luhn cards, `nvapi-`, `sk-`, `ghp_`, `AKIA`, `AIza`, `JWT`, private keys) and dataset/log redaction.
@@ -161,16 +179,14 @@ Click any section below to inspect every real module and capability included in 
 
 ---
 
-## 🚀 Quick Start in 1 Minute
+## 🚀 Quick Start
 
 Choose your platform to see setup instructions:
 
 <details open>
 <summary><b>🪟 Windows 10 / 11 (x64) — Installer, Noah.exe or Run from Source</b></summary>
 
-**Fastest way:** run the graphical installer [`Noah-Setup-v1.0.exe`](https://github.com/hanoric11-ops/Noah/releases/download/v1.0/Noah-Setup-v1.0.exe) (lets you pick the app folder, AI models drive, and setup profile), or download standalone [`Noah.exe`](https://github.com/hanoric11-ops/Noah/releases/download/v1.0/Noah.exe) / [`Noah-v1.0-portable.zip`](https://github.com/hanoric11-ops/Noah/releases/download/v1.0/Noah-v1.0-portable.zip).
-
-**No separate Python, Ollama, or llama.cpp installation is required after setup.** On first launch, Noah automatically selects and downloads a local inference engine and AI model; this needs an internet connection and several gigabytes of free disk space. Downloading and setup happen in the background. Without internet, missing local AI files cannot be fetched; cloud mode, if selected, requires internet and your own API key. This is not an offline installer: the model is not included in the installer.
+**Published v1.0:** use the [Windows installer](https://github.com/hanoric11-ops/Noah/releases/download/v1.0/Noah-Setup-v1.0.exe). The archive named [Portable ZIP](https://github.com/hanoric11-ops/Noah/releases/download/v1.0/Noah-v1.0-portable.zip) contains source files. For a fresh `--onedir` build, keep `dist/Noah` together and run `Noah.exe` from that directory. Model weights are not built into the installer; missing dependencies may need network access and disk space.
 
 **Run from source:**
 ```bat
@@ -184,6 +200,16 @@ cd Noah
    - **`Noah_VoiceDiag.bat`** — live microphone, speaker & voice-pipeline test;
    - **`Noah_Selftest.bat`** — memory and Mind subsystem self-check;
    - `python run_noah.py --hidden` — silent startup to system tray.
+
+**Build the current source on Windows** (PowerShell, Python 3.12 with `pip`):
+
+```powershell
+python -m pip install -r requirements.txt pyinstaller pyflakes
+python .\scripts\prepare_release.py --check
+python .\scripts\build_exe.py
+```
+
+For an installer, install Inno Setup 6 and add `--require-installer`. See [the release checklist](docs/RELEASE_CHECKLIST.md) for smoke checks.
 
 </details>
 
@@ -232,8 +258,8 @@ cd Noah
 
 - **Configuration & API keys:** [`docs/API_KEYS.md`](docs/API_KEYS.md) — local/cloud models, `Speaches`, messengers, mail, `VirusTotal`, and `Platega` (user data lives in `data/` or `NOAH_DATA_DIR`).
 - **3D Avatars:** [`docs/AVATARS.md`](docs/AVATARS.md) — loading and configuring custom VRM/GLB/FBX models.
-- **Skill Catalog:** [`docs/skills/MANIFEST.md`](docs/skills/MANIFEST.md) — directory of all 402 `SKILL.md` skills.
-- **Code Layout:** `noah/` (`core.py`, `companions.py`, `ui_ux.py`, `helix/` — NeMo Helix Guardrails/Compass/Evals/Hardener/Switchyard/Prompt Master, `brains/`, `actions/` — 39 modules / 146 actions, `i18n/`, `mind/`, `ui/` + `web3d/`, `remote/`, `speaches_client.py`, `supervisor.py` + `supervisor_worker.py`), `android/`, `relay/`, `scripts/`, `tests/`.
+- **Skill Catalog:** [`docs/skills/MANIFEST.md`](docs/skills/MANIFEST.md) — reference for the bundled `SKILL.md` catalog (422 entries in the current source tree).
+- **Code Layout:** `noah/` (`core.py`, `companions.py`, `ui_ux.py`, `helix/` — NeMo Helix Guardrails/Compass/Evals/Hardener/Switchyard/Prompt Master, `brains/`, `actions/` — action registry, `i18n/`, `mind/`, `ui/` + `web3d/`, `remote/`, `speaches_client.py`, `supervisor.py` + `supervisor_worker.py`), `android/`, `relay/`, `scripts/`, `tests/`.
 
 </details>
 
@@ -298,6 +324,8 @@ If you wish to use the code or builds in commercial products, SaaS services, ret
 
 </details>
 
+> These are public contact details for reaching the author directly. Diagnostics in the app remain local by default. Do not post logs or tokens in public reports.
+
 ---
 
 ## 📄 License & Third-Party Components
@@ -307,4 +335,6 @@ free for personal non-commercial use, including the right for private individual
 
 Included and optionally fetched open-source components (`Three.js`, `@pixiv/three-vrm`, `PySide6`/Qt, embedded Python, etc.) are listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and [`noah/ui/web3d/vendor/LICENSES.txt`](noah/ui/web3d/vendor/LICENSES.txt).
 
-> **⚠️ Disclaimer:** Noah can access files, actions, and system tools on your PC. Critical operations require confirmation, and outbound network requests are governed by Guardian's allowlist and DLP filter. Running large local models on CPU only (without a GPU) may produce slower responses.
+> **⚠️ Disclaimer:** Noah can access files, actions, and system tools on your PC. Some actions require confirmation. Network rules and DLP reduce risk but do not guarantee safety. Running large local models on CPU only (without a GPU) may produce slower responses.
+
+> **Development status and liability.** Noah is still under development and is provided “as is.” The developer does not guarantee the preservation of user data, absolute security, or full functionality of all features. To the extent permitted by applicable law, the developer is not liable for loss or corruption of data or for the consequences of failures when using the software. Back up important files before installing or updating Noah or using it to work with those files.

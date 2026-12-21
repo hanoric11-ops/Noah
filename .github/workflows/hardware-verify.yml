@@ -6,6 +6,10 @@ name: Noah Hardware Verify (self-hosted PC)
 on:
   workflow_dispatch:
     inputs:
+      upload_reports:
+        description: "Загрузить локальные логи и скриншоты в Actions (могут содержать личные данные)"
+        type: boolean
+        default: false
       setup_prismml:
         description: "Скачать и проверить бинарник PrismML llama-server (cuda-12.4 / vulkan / cpu)"
         required: false
@@ -132,11 +136,15 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE" 2>/dev/null || true
           if [ ! -d .git ]; then git init -q .; fi
-          URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          URL="https://github.com/${GITHUB_REPOSITORY}.git"
           if git remote get-url origin >/dev/null 2>&1; then git remote set-url origin "$URL"; else git remote add origin "$URL"; fi
-          git fetch --depth 1 origin "$GITHUB_SHA" || git fetch --depth 1 origin "$GITHUB_REF"
-          if [ "$CLEAN" = "true" ]; then git clean -ffdx; fi
-          git checkout --force FETCH_HEAD
+          auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\r\n')
+          printf '::add-mask::%s\n' "$auth"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git fetch --depth 1 origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git clean -ffdx
+          git checkout --detach --force "$GITHUB_SHA"
 
       - name: Restore local config after diagnostic checkout (Windows)
         if: always() && runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.run_studio_diagnostics
@@ -455,7 +463,7 @@ jobs:
 
       - name: Upload hardware screenshots & logs
         uses: ./.github/actions/upload-artifact
-        if: always()
+        if: always() && inputs.upload_reports
         continue-on-error: true
         with:
           name: "noah-hardware-verify-${{ github.run_number }}"

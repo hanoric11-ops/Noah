@@ -1,6 +1,6 @@
 Noah Personal Non-Commercial License
 
-Copyright (c) 2026 Noah (@hanoric1, hanoric11@gmail.com)
+Copyright (c) 2026 Noah (@hanoric1)
 Official repository: https://github.com/hanoric11-ops/Noah
 All rights reserved.
 
@@ -19,7 +19,7 @@ All rights reserved.
   1) сохранение настоящего текста LICENSE, всех уведомлений об авторских правах,
      файла THIRD_PARTY_NOTICES.md и каталога LICENSES/ в неизменном виде;
   2) сохранение явного видимого упоминания оригинального проекта «Ной» (Noah) и
-     его автора (`Copyright (c) 2026 Noah (@hanoric1, hanoric11@gmail.com)`,
+     его автора (`Copyright (c) 2026 Noah (@hanoric1)`,
      ссылка `https://github.com/hanoric11-ops/Noah`) в описании/README, разделе
      «О программе» (или эквивалентных титрах/документации) и в затронутых
      материалах производного проекта;
@@ -45,8 +45,7 @@ All rights reserved.
 3. Коммерческое использование и сотрудничество
 Для получения коммерческой лицензии, использования в бизнесе, внедрения в
 организациях, партнёрства или индивидуальных доработок свяжитесь с автором:
-  - Telegram: https://t.me/hanoric1 (@hanoric1)
-  - Email:    hanoric11@gmail.com
+  - GitHub: https://github.com/hanoric11-ops/Noah
 
 4. Сторонние компоненты
 Отдельные сторонние библиотеки, файлы и материалы, включённые в состав
@@ -74,7 +73,7 @@ purposes, PROVIDED THAT:
   1. All copyright notices, this LICENSE file, THIRD_PARTY_NOTICES.md, and
      LICENSES/ are preserved intact;
   2. Explicit visible attribution/mention of the original Noah project and
-     author (`Copyright (c) 2026 Noah (@hanoric1, hanoric11@gmail.com)`,
+     author (`Copyright (c) 2026 Noah (@hanoric1)`,
      `https://github.com/hanoric11-ops/Noah`) is preserved in the README,
      About/credits notices, and distributed derivative documentation/files; and
   3. Any modifications are clearly marked as modified versions rather than the
@@ -87,8 +86,7 @@ Removing or hiding copyright notices, third-party notices, or attribution to
 Noah / @hanoric1 is strictly prohibited.
 
 For commercial licensing, enterprise use, or collaboration, contact:
-  - Telegram: @hanoric1 (https://t.me/hanoric1)
-  - Email:    hanoric11@gmail.com
+  - GitHub: https://github.com/hanoric11-ops/Noah
 
 Third-party open-source components included in this distribution remain
 governed by their respective licenses as detailed in THIRD_PARTY_NOTICES.md.
