@@ -67,3 +67,13 @@ def test_bundled_speaker_fixture_is_reproducible_without_third_party_recordings(
     generate(path)
     tracked = Path(__file__).resolve().parents[1] / 'assets' / 'sound_samples' / 'tone_440hz.wav'
     assert path.read_bytes() == tracked.read_bytes()
+
+
+def test_config_privacy_check_reports_categories_without_echoing_values():
+    from scripts.prepare_release import _config_privacy_fields
+
+    data = {'gmail': {'user_email': 'me', 'refresh_token': ''},
+            'profiles': [{'user_city': 'PRIVATE_FIXTURE'}],
+            'paths': ['C:/PRIVATE_FIXTURE', 'relative/data'],
+            'some': {'client_secret': 'SECRET_FIXTURE'}}
+    assert _config_privacy_fields(data) == {'user_city', 'machine_path', 'client_secret'}

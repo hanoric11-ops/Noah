@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import re
+import re
 import subprocess
 import sys
 import zipfile
@@ -43,6 +44,7 @@ _PACK_ROOT_FILES = (
     "THIRD_PARTY_NOTICES.md",
     "README.md",
     "README.en.md",
+    "SECURITY.md",
     "requirements.txt",
     "run_noah.py",
     "check_voice.py",
@@ -61,6 +63,7 @@ _PACK_ROOT_FILES = (
 _PACK_DIRS = ("noah", "docs", "assets", "scripts", "relay", "LICENSES")
 _SKIP_DIR_NAMES = {"__pycache__", ".git", ".venv", ".pytest_cache", "ci_artifacts", "data", "logs", "build", "dist", "runtime"}
 _SKIP_SUFFIXES = {".pyc", ".pyo", ".pyd"}
+_SKIP_SOURCE_RELEASE_PATHS = {"docs/REPOSITORY_SECURITY.md"}
 _SKIP_DEV_SCRIPTS = {
     "ci_runner.py",
     "verify_hardware.py",
@@ -95,19 +98,58 @@ def _tracked_paths() -> set[str]:
     return set(out.stdout.decode("utf-8").split("\0")) - {""}
 
 
+_CONFIG_PRIVATE_KEYS = frozenset({
+    "access_token", "refresh_token", "bot_token", "token", "api_key", "client_secret",
+    "client_key", "device_key", "private_key", "password", "app_password", "secret",
+    "user_name", "user_city", "user_email", "sender_contact", "developer_email",
+    "chat_id", "channel_id",
+})
+_MACHINE_PATH = re.compile(r"^(?:[A-Za-z]:[/\\]|/home/|/Users/|\\\\)")
+
+
+def _config_privacy_fields(value: object) -> set[str]:
+    """Return finding categories only; do not echo data from a user configuration."""
+    findings: set[str] = set()
+    if isinstance(value, dict):
+        for key, child in value.items():
+            label = key.lower()
+            if label in _CONFIG_PRIVATE_KEYS and child and not (label == "user_email" and child == "me"):
+                findings.add(label)
+            findings.update(_config_privacy_fields(child))
+    elif isinstance(value, list):
+        for child in value:
+            findings.update(_config_privacy_fields(child))
+    elif isinstance(value, str) and _MACHINE_PATH.match(value):
+        findings.add("machine_path")
+    return findings
+
+
+def _indexed_config_check() -> list[str]:
+    result = subprocess.run(["git", "show", ":config.json"], cwd=ROOT, capture_output=True,
+                            check=True, timeout=30)
+    config = json.loads(result.stdout)
+    if not isinstance(config, dict):
+        return ["отслеживаемый config.json не является JSON-объектом"]
+    fields = sorted(_config_privacy_fields(config))
+    return ["личные данные в проиндексированном config.json (категории): " + ", ".join(fields)] if fields else []
+
+
 def _check_tree() -> list[str]:
     """Проверка: личные следы не коммитятся, версия согласована."""
     problems: list[str] = []
     try:
-        for path in sorted(_tracked_paths()):
+        tracked = _tracked_paths()
+        for path in sorted(tracked):
             f = Path(path)
             if (f.name in _FORBIDDEN or f.suffix.lower() in {".pfx", ".p12", ".key"}
                     or (f.name.startswith(".env.") and f.name not in {".env.example", ".env.sample"})):
                 problems.append(f"личный или секретный файл в git: {path}")
             if path.startswith(("data/", "logs/")) and f.suffix.lower() in {".db", ".sqlite", ".sqlite3", ".log"}:
                 problems.append(f"runtime-файл в git: {path}")
-    except (OSError, UnicodeError, subprocess.SubprocessError):
-        problems.append("невозможно проверить список файлов Git")
+        if "config.json" in tracked:
+            problems.extend(_indexed_config_check())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        problems.append("невозможно проверить индекс Git или нейтральность config.json")
 
     for required in ("LICENSE", "THIRD_PARTY_NOTICES.md", "LICENSES/MIT.txt",
                      "LICENSES/LGPL-3.0.txt", "noah/ui/web3d/vendor/LICENSES.txt"):
@@ -316,7 +358,7 @@ def pack_portable_release(out_dir: Path | None = None) -> tuple[Path, Path, int]
                     if fn in _FORBIDDEN or fp.suffix.lower() in _SKIP_SUFFIXES:
                         continue
                     rel = fp.relative_to(ROOT).as_posix()
-                    if rel not in tracked or fp.is_symlink() or not fp.is_file():
+                    if rel in _SKIP_SOURCE_RELEASE_PATHS or rel not in tracked or fp.is_symlink() or not fp.is_file():
                         continue
                     if dname == "scripts" and fn in _SKIP_DEV_SCRIPTS:
                         continue

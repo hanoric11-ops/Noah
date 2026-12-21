@@ -57,3 +57,13 @@ managed_api.json.pending
 managed_api.json*.tmp
 
 relay/.https-api-relay.env
+
+# Local credential files and manual build environments.
+.venv-build/
+.env
+.env.*
+!.env.example
+!.env.sample
+*.key
+*.p12
+*.pfx
