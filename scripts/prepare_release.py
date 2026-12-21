@@ -152,7 +152,7 @@ def _check_tree() -> list[str]:
         problems.append("невозможно проверить индекс Git или нейтральность config.json")
 
     for required in ("LICENSE", "THIRD_PARTY_NOTICES.md", "LICENSES/MIT.txt",
-                     "LICENSES/LGPL-3.0.txt", "noah/ui/web3d/vendor/LICENSES.txt"):
+                     "LICENSES/LGPL-3.0.txt", "LICENSES/CC0-1.0.txt", "noah/ui/web3d/vendor/LICENSES.txt"):
         resource = ROOT / required
         if not resource.is_file() or resource.is_symlink():
             problems.append(f"отсутствует лицензионный документ: {required}")
