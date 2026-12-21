@@ -25,6 +25,7 @@ class Recommendation:
     fit: str
     score: float
     ollama_name: str | None = None
+    estimated_tps: float | None = None
 
 
 # Preserve OS paths used for discovery and GPU utilities, not credentials,
@@ -99,9 +100,14 @@ def _parse(output: bytes) -> tuple[Recommendation, ...]:
         ollama = row.get('ollama_name')
         if ollama is not None and (not isinstance(ollama, str) or not 0 < len(ollama.strip()) <= 256):
             raise ValueError('invalid llmfit Ollama tag')
+        speed = row.get("estimated_tps")
+        try:
+            speed = _number(speed, 0, 100000) if speed is not None else None
+        except ValueError:
+            speed = None
         recommendations.append(Recommendation(name, quant, context,
                                                _number(row.get('memory_required_gb'), 0.001, 1_000_000),
-                                               fit, _number(row.get('score'), 0, 100), ollama))
+                                               fit, _number(row.get('score'), 0, 100), ollama, speed))
     return tuple(recommendations)
 
 
@@ -169,6 +175,7 @@ class RecommendationReport:
     status: str
     rows: tuple[RecommendationRow, ...] = ()
     endpoint: str | None = None
+    server_model_ids: tuple[str, ...] = ()
 
 
 def recommendation_report(engine: str, estimates: Iterable[Recommendation] | None,
@@ -212,13 +219,14 @@ def inspect_local_models(executable: str, engine: str, base_url: str,
     estimates = recommend(executable)
     inventory = None
     endpoint = base_url
-    if estimates:
+    if estimates is not None:
         try:
             endpoint, inventory = discover_local_endpoint(engine, base_url, current_model)
         except (OSError, ValueError):
             pass
     report = replace(recommendation_report(engine, estimates, inventory),
-                     endpoint=endpoint if inventory is not None else None)
+                     endpoint=endpoint if inventory is not None else None,
+                     server_model_ids=tuple(inventory or ()))
     # Check only the first unambiguous installed result. Avoid a burst of
     # provider requests and never send a prompt or change the server settings.
     for index, row in enumerate(report.rows):
@@ -233,18 +241,30 @@ def inspect_local_models(executable: str, engine: str, base_url: str,
     return report
 
 
-def manual_probe_target(engine: str, report: RecommendationReport) -> tuple[str, str] | None:
+def selectable_model_ids(engine: str, report: RecommendationReport) -> tuple[str, ...]:
     from noah.brains.local_model_probe import loopback_completion_url
 
     if not report.endpoint or not loopback_completion_url(report.endpoint, engine):
-        return None
-    for row in report.rows:
-        if row.status != 'matched' or not row.installed_model_id:
-            continue
-        if engine == 'ollama' and row.installed_model_id.lower().endswith(('-cloud', ':cloud')):
-            continue
-        return report.endpoint, row.installed_model_id
-    return None
+        return ()
+    return tuple(dict.fromkeys(row.installed_model_id for row in report.rows
+                               if row.status == 'matched' and row.installed_model_id
+                               and not row.installed_model_id.lower().endswith(('-cloud', ':cloud'))))
+
+
+def installed_choice_ids(engine: str, report: RecommendationReport) -> tuple[str, ...]:
+    from noah.brains.local_model_probe import loopback_completion_url
+
+    if not report.endpoint or not loopback_completion_url(report.endpoint, engine):
+        return ()
+    return tuple(dict.fromkeys((*selectable_model_ids(engine, report), *(
+        model for model in report.server_model_ids if model and model == model.strip()
+        and model.lower() not in ('auto', 'noah-local') and model.isprintable()
+        and not model.lower().endswith(('-cloud', ':cloud'))))))
+
+
+def manual_probe_target(engine: str, report: RecommendationReport) -> tuple[str, str] | None:
+    models = selectable_model_ids(engine, report)
+    return (report.endpoint, models[0]) if models else None
 
 
 def report_text(report: RecommendationReport) -> str:
@@ -263,12 +283,20 @@ def report_text(report: RecommendationReport) -> str:
         'no_engine_id': 'Нет ID для этого движка',
     }
     sections = ['Оценки llmfit, не результаты замера. Текущая модель не изменена.']
+    sections.append('Выбрать здесь можно модель из каталога локального сервера. '
+                    'Остальные модели: Настройки → локальный мозг → Модель → Обновить список.')
+    if report.server_model_ids:
+        sections.append(f'В каталоге сервера: {len(report.server_model_ids)}. Для моделей без точного совпадения скорость не сопоставлена.')
     for row in report.rows:
         estimate = row.estimate
         identity = f' ({row.installed_model_id})' if row.installed_model_id else ''
         context = f'{estimate.context:,}'.replace(',', ' ')
         lines = [estimate.catalog_name, f'{labels[row.status]}{identity}',
                  f'Оценка: {estimate.quantization} · {context} токенов · ≈ {estimate.memory_gb:g} ГБ памяти']
+        if estimate.estimated_tps is not None and estimate.estimated_tps > 0:
+            lines.append(f'Расчётная скорость: ≈ {estimate.estimated_tps:.1f} ток/с (не замер).')
+        else:
+            lines.append('Расчётная скорость: нет данных.')
         if row.model_context_limit is not None:
             lines.append(f'Предел установленной модели: {row.model_context_limit} токенов.')
         if row.running_context is not None:

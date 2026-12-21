@@ -65,8 +65,8 @@ class _PanelProviderSettingsMixin:
     def _show_local_recommendations(self) -> None:
         from concurrent.futures import Future
         from PySide6.QtCore import Qt, QTimer
-        from PySide6.QtWidgets import QFileDialog
-        from noah.brains.llmfit import inspect_local_models, manual_probe_target, report_text
+        from PySide6.QtWidgets import QFileDialog, QInputDialog
+        from noah.brains.llmfit import inspect_local_models, installed_choice_ids, report_text, selectable_model_ids
 
         executable, _ = QFileDialog.getOpenFileName(
             self, "Выберите доверенный исполняемый файл llmfit 1.1.26")
@@ -111,14 +111,30 @@ class _PanelProviderSettingsMixin:
             dialog.setText(report_text(report) if report is not None else
                            "Не удалось получить рекомендации. Текущая модель не изменена.")
             dialog.setStandardButtons(QMessageBox.StandardButton.Close)
-            target = manual_probe_target(selected[0], report) if report is not None else None
-            probe_btn = None
-            if target:
+            candidates = installed_choice_ids(selected[0], report) if report is not None else ()
+            probe_models = selectable_model_ids(selected[0], report) if report is not None else ()
+            probe_btn = select_btn = None
+            if candidates:
+                select_btn = dialog.addButton("Выбрать установленную модель…", QMessageBox.ButtonRole.ActionRole)
+            if probe_models:
                 probe_btn = dialog.addButton("Проверить запуск", QMessageBox.ButtonRole.ActionRole)
-                probe_btn.setToolTip(target[1])
             dialog.exec()
-            if target and probe_btn is not None and dialog.clickedButton() is probe_btn and selection() == selected:
-                self._run_recommended_model_probe(*target, selection, selected)
+            clicked = dialog.clickedButton()
+            if clicked is None or selection() != selected or clicked not in (select_btn, probe_btn):
+                return
+            models = candidates if clicked is select_btn else probe_models
+            chosen = models[0]
+            if len(models) > 1 or clicked is select_btn:
+                chosen, accepted = QInputDialog.getItem(self, "Локальные модели", "Точный ID модели:",
+                                                       list(models), 0, False)
+                if not accepted or chosen not in models or selection() != selected:
+                    return
+            if clicked is probe_btn:
+                self._run_recommended_model_probe(report.endpoint, chosen, selection, selected)
+                return
+            self.ed_base_url.setText(report.endpoint)
+            self.cb_model.setCurrentText(chosen)
+            self._schedule_settings_save()
 
         threading.Thread(target=fetch, daemon=True).start()
         QTimer.singleShot(100, self, finish)
