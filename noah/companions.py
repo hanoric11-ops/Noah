@@ -360,7 +360,7 @@ def detect_sillytavern(port: int = SILLYTAVERN_DEFAULT_PORT) -> dict[str, Any]:
         "npm_available": bool(shutil.which("npm")),
         "port": int(port or SILLYTAVERN_DEFAULT_PORT),
         "url": url,
-        "running": bool(_tracked_pid("sillytavern")) or _http_alive(url),
+        "running": bool(_tracked_pid("sillytavern")) or _sillytavern_port_in_use(int(port or SILLYTAVERN_DEFAULT_PORT)),
         "tracked_pid": _tracked_pid("sillytavern"),
         "characters_count": char_count,
     }
@@ -381,8 +381,151 @@ def sillytavern_bridge_config(remote_port: int = 8800, llama_port: int = 8080) -
         "primary_endpoint_noah": f"http://127.0.0.1:{remote_port}/v1",
         "direct_llamacpp_endpoint": f"http://127.0.0.1:{llama_port}/v1",
         "tts_endpoint_noah": f"http://127.0.0.1:{remote_port}/v1/audio/speech",
-        "auth_note": "Для RemoteServer используйте Bearer-токен из Настроек -> Мобильный пульт (при необходимости).",
+        "auth_note": "Для ролевого стола используйте прямой локальный llama.cpp. Не передавайте токен мобильного пульта.",
     }
+
+
+
+def _sillytavern_port_in_use(port: int) -> bool:
+    import socket
+
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+            return True
+    except (OSError, OverflowError):
+        return False
+
+
+def sillytavern_table_status() -> dict[str, Any]:
+    """Check HTTP reachability only for the one-card table started by Noah."""
+    import http.client
+
+    with _LOCK:
+        tracked = dict(_PROCS.get("sillytavern") or {})
+    proc = tracked.get("proc")
+    if not tracked.get("isolated_table") or proc is None:
+        return {"ok": False, "state": "not_tracked"}
+    code = proc.poll()
+    if code is not None:
+        return {"ok": False, "state": "exited", "exit_code": code}
+    port = tracked["port"]
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+    result = {"pid": proc.pid, "url": f"http://127.0.0.1:{port}"}
+    try:
+        connection.request("GET", "/", headers={"Accept": "text/html"})
+        status = connection.getresponse().status
+        code = proc.poll()
+        if code is not None:
+            return {"ok": False, "state": "exited", "exit_code": code}
+        return {**result, "ok": 200 <= status < 300,
+                "state": "http_ready" if 200 <= status < 300 else "http_not_ready",
+                "http_status": status, "inference_verified": False}
+    except (OSError, http.client.HTTPException):
+        return {**result, "ok": False, "state": "http_unavailable"}
+    finally:
+        connection.close()
+
+
+def probe_sillytavern_model() -> dict[str, Any]:
+    """Validate the configured loopback llama.cpp model without inference or secrets."""
+    import http.client
+    from urllib.parse import urlsplit
+    from noah.config import load
+
+    connection = None
+    try:
+        local = ((load() or {}).get("brains") or {}).get("local") or {}
+        if local.get("enabled") is False or local.get("provider", "llamacpp") != "llamacpp":
+            raise ValueError
+        base = urlsplit(str(local.get("base_url") or "http://127.0.0.1:8080/v1"))
+        if (base.scheme != "http" or base.hostname not in ("127.0.0.1", "localhost", "::1")
+                or base.username is not None or base.password is not None or base.query or base.fragment
+                or base.path.rstrip("/") not in ("", "/v1") or base.port == 0):
+            raise ValueError
+        host = "::1" if base.hostname == "::1" else "127.0.0.1"
+        port = base.port or 80
+        connection = http.client.HTTPConnection(host, port, timeout=3)
+        connection.request("GET", "/v1/models", headers={"Accept": "application/json"})
+        response = connection.getresponse()
+        if response.status != 200:
+            return {"ok": False, "error": f"Локальный каталог моделей вернул HTTP {response.status}."}
+        data = response.read(65537)
+        if len(data) > 65536:
+            raise ValueError
+        rows = json.loads(data).get("data")
+        if not isinstance(rows, list):
+            raise ValueError
+        models = sorted({row["id"] for row in rows if isinstance(row, dict)
+                         and isinstance(row.get("id"), str) and 0 < len(row["id"]) <= 250
+                         and row["id"].isprintable()})
+        chosen = str(local.get("model") or "auto")
+        if chosen.lower() == "auto" and len(models) == 1:
+            chosen = models[0]
+        if chosen not in models:
+            return {"ok": False, "error": "Выберите точную модель из локального каталога llama.cpp.",
+                    "models": models}
+        address = f"[{host}]" if ':' in host else host
+        return {"ok": True, "endpoint": f"http://{address}:{port}/v1", "model": chosen,
+                "verified": "catalog_only"}
+    except (OSError, ValueError, TypeError, AttributeError, http.client.HTTPException):
+        return {"ok": False, "error": "Локальный llama.cpp недоступен или его адрес/ответ не подходит для ролевого стола."}
+    finally:
+        if connection is not None:
+            connection.close()
+
+
+def start_sillytavern_table(persona_slug: str, port: int = SILLYTAVERN_DEFAULT_PORT) -> dict[str, Any]:
+    """Start an isolated local data root with exactly one selected character card."""
+    import base64
+    import tempfile
+    from noah import personas
+    from noah.actions.registry import runtime_authorized
+
+    if not runtime_authorized("sillytavern_table"):
+        return {"ok": False, "error": "Запуск нового ролевого стола требует подтверждения."}
+    if not re.fullmatch(r"[A-Za-z0-9_а-яА-ЯёЁ-]{1,80}", persona_slug or "") or type(port) is not int or not 1024 <= port <= 65535:
+        return {"ok": False, "error": "Укажите ID карточки и локальный порт от 1024 до 65535."}
+    card = personas.get(persona_slug)
+    if not card:
+        return {"ok": False, "error": "Выбранная карточка не найдена."}
+    model = probe_sillytavern_model()
+    if not model["ok"]:
+        return model
+    st = detect_sillytavern(port=port)
+    node = shutil.which("node")
+    if not st["installed"] or not node:
+        return {"ok": False, "error": "Нужна уже установленная SillyTavern и Node.js; автозагрузки не выполнялись."}
+    with _LOCK:
+        tracked = _PROCS.get("sillytavern") or {}
+        current = tracked.get("proc")
+        if (current is not None and current.poll() is None) or st["running"]:
+            return {"ok": False, "error": "SillyTavern уже запущен или порт занят; существующая сессия не изменена."}
+        workspace = None
+        try:
+            from PIL import Image, PngImagePlugin
+            roots = _companions_dir() / "sillytavern_tables"
+            roots.mkdir(parents=True, exist_ok=True)
+            workspace = Path(tempfile.mkdtemp(prefix="table-", dir=roots))
+            cards = workspace / "default-user" / "characters"
+            cards.mkdir(parents=True)
+            fields = ("name", "description", "personality", "scenario", "first_mes", "mes_example")
+            data = {key: str(card.get(key) or "")[:8000] for key in fields}
+            data["name"] = data["name"] or persona_slug
+            payload = {"spec": "chara_card_v2", "spec_version": "2.0", "data": data}
+            meta = PngImagePlugin.PngInfo()
+            meta.add_text("chara", base64.b64encode(json.dumps(payload, ensure_ascii=False).encode()).decode())
+            Image.new("RGB", (64, 64), (52, 64, 91)).save(cards / "noah-character.png", pnginfo=meta)
+            proc = subprocess.Popen([node, "server.js", "--port", str(port), "--listen=false",
+                                     "--browserLaunchEnabled=false", "--dataRoot", str(workspace)],
+                                    cwd=st["install_dir"], shell=False)
+            _PROCS["sillytavern"] = {"proc": proc, "started_at": time.time(), "port": port, "isolated_table": True}
+        except (OSError, ImportError, ValueError):
+            if workspace is not None:
+                shutil.rmtree(workspace, ignore_errors=True)
+            return {"ok": False, "error": "Не удалось подготовить или запустить ролевой стол."}
+    return {"ok": True, "state": "starting", "url": st["url"], "pid": proc.pid,
+            "data_root": str(workspace), "character": data["name"], **model,
+            "next": "Когда интерфейс откроется, выберите карточку и укажите локальные endpoint и model. Токен мобильного пульта не нужен."}
 
 
 def install_sillytavern(target_dir: str = "", dry_run: bool = False) -> dict[str, Any]:

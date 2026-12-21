@@ -203,7 +203,7 @@ def test_panel_contracts_for_studio_appgen_avatar_tools_mind_pro_and_log():
     from tests.panel_source import panel_implementation_source
     ptxt = panel_implementation_source()
     assert 'if p and p.startswith(("http://", "https://")):' in ptxt
-    assert 'if action in ("start", "stop", "logs", "autofix", "style", "branch", "files") and not slug:' in ptxt
+    assert 'if action in ("start", "stop", "logs", "autofix", "style", "branch", "files", "revision_diff", "preview") and not slug:' in ptxt
     assert 'if msg.get("action") == "stop" and hasattr(self, "appgen_open_url_btn"):' in ptxt
     assert 'if act in ("rag_query", "rag_add_folder", "rag_remove"):' in ptxt
     assert "self._active_wf_name" in ptxt

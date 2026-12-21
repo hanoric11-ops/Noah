@@ -301,4 +301,4 @@ def test_panel_support_contract_and_frozen_guards(monkeypatch: pytest.MonkeyPatc
 
     appgen_src = (ROOT / "noah" / "actions" / "appgen.py").read_text(encoding="utf-8")
     assert "ThreadingHTTPServer" in appgen_src
-    assert 'if getattr(sys, "frozen", False):' in appgen_src
+    assert 'getattr(sys, "frozen", False)' in appgen_src

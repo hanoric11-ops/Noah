@@ -24,6 +24,7 @@ def handle_appgen(
             appgen_files,
             appgen_generate,
             appgen_logs,
+            appgen_revision_diff,
             appgen_start,
             appgen_stop,
             appgen_style,
@@ -73,13 +74,20 @@ def handle_appgen(
             if os.path.isfile(idx_file):
                 extra["entry_file"] = idx_file
             extra["apps"] = _collect_apps()
-        elif act in ("files", "start", "stop", "logs", "autofix", "branch", "style") and not slug:
+        elif act in ("files", "start", "preview", "stop", "logs", "autofix", "branch", "style", "revision_diff") and not slug:
             res_ok = False
             msg_out = "Выберите приложение из списка или введите его имя."
         elif act == "files":
             msg_out = appgen_files(slug)
-        elif act == "start":
-            res = appgen_start(slug)
+        elif act == "revision_diff":
+            version = message.get("version", 0)
+            if type(version) is not int or version < 0:
+                res_ok = False
+                msg_out = "Укажите неотрицательный номер ревизии (0 — последняя)."
+            else:
+                msg_out = appgen_revision_diff(slug, version)
+        elif act in ("start", "preview"):
+            res = appgen_start(slug, static_only=act == "preview")
             res_ok = bool(res.get("ok", True))
             msg_out = str(res.get("message") or "")
             extra["url"] = res.get("url", "")

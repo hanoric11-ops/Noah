@@ -222,7 +222,7 @@ def test_evolution_background_first_and_core_activity(tmp_path, monkeypatch):
 def test_yandex_imap_smtp_mail_and_preserved_keys(tmp_path, monkeypatch):
     import noah.config as cfgmod
     import noah.actions.email_imap as em
-    from noah.actions import REGISTRY
+    from noah.actions import REGISTRY, execute
 
     # 1. Дефолты сохраняют VirusTotal + Telegram/Discord/Gmail и содержат Yandex IMAP/SMTP
     assert cfgmod.DEFAULTS["security"]["virustotal"]["api_key"] == ""
@@ -234,7 +234,7 @@ def test_yandex_imap_smtp_mail_and_preserved_keys(tmp_path, monkeypatch):
     assert "mail" in REGISTRY
 
     # 2. Чтение и статус через mock IMAP4_SSL (пароль не светится!)
-    monkeypatch.setattr("noah.config.load", lambda: {
+    monkeypatch.setattr("noah.config.load", lambda **kwargs: {
         "email": {
             "enabled": True,
             "preset": "yandex",
@@ -277,13 +277,16 @@ def test_yandex_imap_smtp_mail_and_preserved_keys(tmp_path, monkeypatch):
     assert "app-secret-password" not in st
 
     # 3. DLP блокирует утечку карты и разрешает обычное письмо через mock SMTP_SSL
-    dlp_res = em.mail("send", to="a@b.ru", subject="Тест", text="Карта 4276 3800 1234 5678")
+    dlp_res = execute("mail", {"action": "send", "to": "a@b.ru", "subject": "Тест",
+                               "text": "Карта 4276 3800 1234 5678"}, confirmed=True)
     assert "заблокирована" in dlp_res.lower() or "dlp" in dlp_res.lower()
 
     sent_msgs = []
 
     class _FakeSMTP:
-        def __init__(self, host, port, timeout=None):
+        def __init__(self, host, port, timeout=None, context=None):
+            import ssl
+            assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
             self.host, self.port = host, port
 
         def __enter__(self):
@@ -299,7 +302,8 @@ def test_yandex_imap_smtp_mail_and_preserved_keys(tmp_path, monkeypatch):
             sent_msgs.append(msg)
 
     monkeypatch.setattr(em.smtplib, "SMTP_SSL", _FakeSMTP)
-    ok_send = em.mail("send", to="friend@example.com", subject="Привет", text="Всё отлично!")
+    ok_send = execute("mail", {"action": "send", "to": "friend@example.com", "subject": "Привет",
+                               "text": "Всё отлично!"}, confirmed=True)
     assert "отправлено" in ok_send.lower()
     assert len(sent_msgs) == 1
 
@@ -310,12 +314,12 @@ def test_yandex_imap_smtp_mail_and_preserved_keys(tmp_path, monkeypatch):
     assert "Привет, это текст письма." in body
 
     # 5. Выключенная почта блокирует статус, список, чтение и отправку
-    monkeypatch.setattr("noah.config.load", lambda: {
+    monkeypatch.setattr("noah.config.load", lambda **kwargs: {
         "email": {"enabled": False, "address": "user@yandex.ru", "password": "pw"}
     })
     for act in ("status", "list", "read", "send"):
         kwargs = {"msg_id": "1"} if act == "read" else ({"to": "a@b.ru", "subject": "S", "text": "T"} if act == "send" else {})
-        dis_res = em.mail(act, **kwargs)
+        dis_res = execute("mail", {"action": act, **kwargs}, confirmed=act == "send")
         assert "выключена" in dis_res.lower()
 
 

@@ -153,3 +153,70 @@ def test_dlman_incomplete_read_retries_with_range(tmp_path: Path, monkeypatch):
     out = dlman.download("test:inc", "https://example.test/inc.gguf", dst, min_size=64)
     assert out.read_bytes() == payload
 
+
+
+def test_required_scan_happens_before_release(tmp_path, monkeypatch):
+    set_data_dir_override(str(tmp_path))
+    try:
+        out = tmp_path / 'project.zip'
+        monkeypatch.setattr(dlman, 'urlopen', lambda *a, **k: _FakeResp(b'fixture'))
+        def blocked(path):
+            assert path.name == 'project.zip.part'
+            assert path.read_bytes() == b'fixture'
+            assert not out.exists()
+            raise RuntimeError('scan rejected')
+        monkeypatch.setattr('noah.web_read_safety.require_local_scan', blocked)
+        with pytest.raises(RuntimeError, match='scan rejected'):
+            dlman.download('test:scan', 'https://example.test/project.zip', out,
+                           scan_required=True, public_read=True)
+        assert not out.exists()
+        assert not out.with_suffix('.zip.part').exists()
+    finally:
+        set_data_dir_override(None)
+
+
+def test_public_download_rejects_oversize_header_without_opening_output(tmp_path, monkeypatch):
+    set_data_dir_override(str(tmp_path))
+    try:
+        out = tmp_path / 'too-large.zip'
+        response = _FakeResp(b'fixture', headers={'Content-Length': str(257 * (1 << 20))})
+        monkeypatch.setattr(dlman, 'urlopen', lambda *a, **k: response)
+        with pytest.raises(RuntimeError, match='256 МиБ'):
+            dlman.download('test:large', 'https://example.test/project.zip', out,
+                           public_read=True, scan_required=True)
+        assert not out.exists()
+        assert not out.with_suffix('.zip.part').exists()
+    finally:
+        set_data_dir_override(None)
+
+
+def test_expected_digest_checked_before_scan_and_release(tmp_path, monkeypatch):
+    import hashlib
+    set_data_dir_override(str(tmp_path))
+    try:
+        payload = b'fixture archive bytes'
+        digest = hashlib.sha256(payload).hexdigest()
+        dst = tmp_path / 'payload.zip'
+        calls = []
+        monkeypatch.setattr(dlman, 'urlopen', lambda *a, **k: _FakeResp(payload))
+        monkeypatch.setattr('noah.web_read_safety.require_local_scan', lambda part: calls.append(part.read_bytes()))
+        opts = {'scan_required': True, 'public_read': True, 'max_retries': 1}
+        with pytest.raises(RuntimeError, match='SHA-256 не совпала'):
+            dlman.download('test:digest', 'https://example.test/payload.zip', dst, expected_sha256='0' * 64, **opts)
+        assert not dst.exists() and not dst.with_suffix('.zip.part').exists() and not calls
+        assert dlman.download('test:digest', 'https://example.test/payload.zip', dst,
+                              expected_sha256=digest.upper(), **opts).read_bytes() == payload
+        assert calls == [payload]
+        dst.write_bytes(b'changed on disk')
+        with pytest.raises(RuntimeError, match='SHA-256 не совпала'):
+            dlman.download('test:digest', 'https://example.test/payload.zip', dst, expected_sha256=digest, **opts)
+        assert calls == [payload]
+    finally:
+        set_data_dir_override(None)
+
+
+def test_digest_validation_precedes_local_side_effects(tmp_path):
+    dst = tmp_path / 'not_created' / 'out.zip'
+    with pytest.raises(ValueError, match='64'):
+        dlman.download('test:invalid-digest', 'https://example.test/out.zip', dst, expected_sha256='invalid')
+    assert not dst.parent.exists()

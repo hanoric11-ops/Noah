@@ -118,6 +118,11 @@ def test_all_registry_actions_reachable_in_select_tools_for_query():
         "бэкап откат резерв",
         "игра майнкрафт сейв",
         "документ word excel офис терминал powershell команда",
+        "Найди аналог Photoshop",
+        "Ной, установи 7-Zip",
+        "Проверь, установлен ли VLC, и открой VLC",
+        "Скачай файл и проверь сайт на фишинг",
+        "Прочитай страницу https://example.test",
     ]
     reachable: set[str] = set()
     for pq in probe_queries:
@@ -205,7 +210,7 @@ def test_installers_and_messengers_respect_guard_outbound_url(tmp_path, monkeypa
 
     blocked_calls: list[tuple[str, str]] = []
 
-    def _deny(url: str, *, service: str = "", auto_adapt: bool = True, lang=None):
+    def _deny(url: str, *, service: str = "", auto_adapt: bool = True, lang=None, exact_only=False):
         blocked_calls.append((url, service))
         return False, f"BLOCKED:{service}"
 

@@ -650,7 +650,7 @@ def _safe_app_file(app_dir: str, rel_path: str) -> str | None:
         return None
     base = os.path.realpath(app_dir)
     full = os.path.realpath(os.path.join(base, rel))
-    if full != base and not full.startswith(base + os.sep):
+    if full != os.path.abspath(os.path.join(base, rel)) or not full.startswith(base + os.sep):
         return None
     return full
 
@@ -663,25 +663,30 @@ def _list_app_files(app_dir: str) -> list[str]:
             if fn.startswith("."):
                 continue
             rel = os.path.relpath(os.path.join(root, fn), app_dir).replace("\\", "/")
-            if any(rel.lower().endswith(ext) for ext in _ALLOWED_EXTS):
+            safe = _safe_app_file(app_dir, rel)
+            if safe is not None and os.path.isfile(safe):
                 out.append(rel)
     return out
 
 
 def _history_versions(app_dir: str) -> list[int]:
     hdir = os.path.join(app_dir, ".history")
-    if not os.path.isdir(hdir):
+    if not os.path.isdir(hdir) or os.path.realpath(hdir) != os.path.join(os.path.realpath(app_dir), ".history"):
         return []
     vers: list[int] = []
     for name in os.listdir(hdir):
-        if name.startswith("v") and name[1:].isdigit() and os.path.isdir(os.path.join(hdir, name)):
+        candidate = os.path.join(hdir, name)
+        if (name.startswith("v") and name[1:].isdigit() and os.path.isdir(candidate)
+                and os.path.realpath(candidate) == os.path.join(os.path.realpath(hdir), name)):
             vers.append(int(name[1:]))
     return sorted(vers)
 
 
-def _snapshot(app_dir: str, note: str = "") -> int:
+def _snapshot(app_dir: str, note: str = "", *, prune: bool = True) -> int:
     """Сохранить снимок текущих файлов приложения в .history/vN."""
     hdir = os.path.join(app_dir, ".history")
+    if os.path.realpath(hdir) != os.path.join(os.path.realpath(app_dir), ".history"):
+        raise ValueError("Неподдерживаемый путь к истории приложения")
     os.makedirs(hdir, exist_ok=True)
     vers = _history_versions(app_dir)
     next_v = (vers[-1] + 1) if vers else 1
@@ -693,6 +698,8 @@ def _snapshot(app_dir: str, note: str = "") -> int:
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.copy2(src, dst)
     log_path = os.path.join(hdir, "log.json")
+    if os.path.realpath(log_path) != os.path.join(os.path.realpath(hdir), "log.json"):
+        return next_v
     try:
         entries = json.loads(open(log_path, encoding="utf-8").read())
         if not isinstance(entries, list):
@@ -702,11 +709,15 @@ def _snapshot(app_dir: str, note: str = "") -> int:
     entries.append({"version": next_v, "ts": int(time.time()), "note": str(note or "")[:160]})
     with open(log_path, "w", encoding="utf-8") as f:
         json.dump(entries[-_MAX_HISTORY:], f, ensure_ascii=False, indent=2)
-    # Ограничить глубину истории
-    all_v = _history_versions(app_dir)
-    for old_v in all_v[:-_MAX_HISTORY]:
-        shutil.rmtree(os.path.join(hdir, f"v{old_v}"), ignore_errors=True)
+    if prune:
+        _prune_history(app_dir)
     return next_v
+
+
+def _prune_history(app_dir: str) -> None:
+    hdir = os.path.join(app_dir, ".history")
+    for old_v in _history_versions(app_dir)[:-_MAX_HISTORY]:
+        shutil.rmtree(os.path.join(hdir, f"v{old_v}"), ignore_errors=True)
 
 
 def appgen_files(slug: str) -> str:
@@ -793,17 +804,99 @@ def appgen_rollback(slug: str, version: int = 0) -> str:
     if target_v not in vers:
         return f"Генератор: ревизия v{target_v} не найдена (есть: {', '.join(f'v{v}' for v in vers)})."
     vdir = os.path.join(app_dir, ".history", f"v{target_v}")
-    _snapshot(app_dir, note=f"before rollback to v{target_v}")
-    restored: list[str] = []
-    for root, _dirs, files in os.walk(vdir):
-        for fn in files:
-            src = os.path.join(root, fn)
-            rel = os.path.relpath(src, vdir)
-            dst = os.path.join(app_dir, rel)
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            shutil.copy2(src, dst)
-            restored.append(rel.replace("\\", "/"))
+    try:
+        source = _revision_files(Path(vdir).resolve())
+        targets = {rel: _safe_app_file(app_dir, rel) for rel in source}
+        if any(not path or (os.path.lexists(path) and not os.path.isfile(path)) for path in targets.values()):
+            return "Генератор: откат не начат — недопустимый путь файла."
+    except (OSError, RuntimeError, ValueError):
+        return "Генератор: откат не начат — недопустимый снимок."
+    _snapshot(app_dir, note=f"before rollback to v{target_v}", prune=False)
+    restored = []
+    for rel, src in source.items():
+        dst = targets[rel]
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copy2(src, dst)
+        restored.append(rel)
+    _prune_history(app_dir)
     return f"Генератор: приложение '{slug}' откачено к v{target_v} (файлов: {len(restored)})."
+
+
+_REVISION_FILES_LIMIT = 512
+_REVISION_BYTES_LIMIT = 16 * (1 << 20)
+
+
+def _revision_files(root: Path) -> dict[str, Path]:
+    files: dict[str, Path] = {}
+    for folder, dirs, names in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "__pycache__"
+                         and not (Path(folder) / d).is_symlink())
+        for name in names:
+            if name.startswith(".") or not name.lower().endswith(_ALLOWED_EXTS):
+                continue
+            path = Path(folder) / name
+            relative = path.relative_to(root).as_posix()
+            if path.is_symlink() or path.resolve() != root / relative or not path.is_file():
+                raise ValueError("Снимок содержит неподдерживаемый путь.")
+            files[relative] = path
+            if len(files) > _REVISION_FILES_LIMIT:
+                raise ValueError("Превышен лимит файлов для сравнения.")
+    return files
+
+
+def _same_revision_bytes(left: Path, right: Path, remaining: int) -> tuple[bool, int]:
+    with left.open("rb") as a, right.open("rb") as b:
+        checked = 0
+        while True:
+            block_size = min(64 * 1024, max(1, (remaining - checked) // 2))
+            block_a, block_b = a.read(block_size), b.read(block_size)
+            checked += len(block_a) + len(block_b)
+            if checked > remaining:
+                raise ValueError("Превышен лимит чтения для сравнения.")
+            if block_a != block_b:
+                return False, checked
+            if not block_a:
+                return True, checked
+
+
+def appgen_revision_diff(slug: str, version: int = 0) -> str:
+    """List changes compared with a snapshot, without copying or exposing content."""
+    apps_root = (Path(app_data_dir()) / "apps").resolve()
+    app = apps_root / _slug(slug)
+    history = app / ".history"
+    if not app.is_dir():
+        return "Генератор: проект не найден."
+    try:
+        if app.resolve() != app or history.resolve() != history:
+            return "Генератор: путь к истории не поддерживается."
+        versions = _history_versions(str(app))
+        if not versions:
+            return "Генератор: сохранённых ревизий нет."
+        chosen = version if version > 0 else versions[-1]
+        old_root = history / f"v{chosen}"
+        if chosen not in versions or old_root.resolve() != old_root:
+            return f"Генератор: сохранённая ревизия v{chosen} недоступна."
+        old, current = _revision_files(old_root), _revision_files(app)
+        added, missing = sorted(current.keys() - old.keys()), sorted(old.keys() - current.keys())
+        remaining = _REVISION_BYTES_LIMIT
+        changed = []
+        for name in sorted(old.keys() & current.keys()):
+            if old[name].stat().st_size != current[name].stat().st_size:
+                changed.append(name)
+                continue
+            same, consumed = _same_revision_bytes(old[name], current[name], remaining)
+            remaining -= consumed
+            if not same:
+                changed.append(name)
+    except (OSError, RuntimeError, ValueError) as exc:
+        note = str(exc) if isinstance(exc, ValueError) else "не удалось прочитать файлы."
+        return f"Генератор: сравнение не завершено — {note}"
+    rows = [f"Текущие файлы проекта «{app.name}» относительно v{chosen}:"]
+    for label, names in (("Добавлены", added), ("Изменены", changed), ("Отсутствуют сейчас", missing)):
+        listed = ", ".join(repr(name) for name in names[:12]) or "—"
+        rows.append(f"{label} ({len(names)}): {listed}" + (" …" if len(names) > 12 else ""))
+    rows.append("При откате восстанавливаются файлы снимка; файлы, добавленные позже, не удаляются.")
+    return "\n".join(rows)
 
 
 class _DomInspector(HTMLParser):
@@ -996,34 +1089,14 @@ def appgen_open(slug: str, kind: str = "", port: int = 0) -> str:
         return f"Генератор: приложение '{slug}' не найдено в {_apps_dir()}."
     k = (kind or _app_kind(path)).lower()
     try:
-        if k == "web":
-            import webbrowser
-            url = "file://" + os.path.join(path, "index.html").replace("\\", "/")
-            webbrowser.open(url)
-            return f"Генератор: открыто приложение '{slug}' в браузере."
-        if k == "fullstack":
-            import shutil as _sh
-            import subprocess
-            import sys
-            chosen_port = int(port) if int(port or 0) > 0 else _pick_free_port(8000)
-            if getattr(sys, "frozen", False):
-                py_exe = _sh.which("python") or _sh.which("py") or _sh.which("python3")
-                if not py_exe:
-                    import functools
-                    import http.server
-                    import threading
-                    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=path)
-                    srv = http.server.ThreadingHTTPServer(("127.0.0.1", chosen_port), handler)
-                    threading.Thread(target=srv.serve_forever, daemon=True, name=f"appgen-{slug}").start()
-                    return (f"Генератор: запущен встроенный сервер '{slug}' (full-stack): "
-                            f"http://127.0.0.1:{chosen_port}")
-            else:
-                py_exe = sys.executable
-            subprocess.Popen([py_exe, "-m", "http.server", str(chosen_port),
-                              "--directory", path],
-                             cwd=path, shell=False)
-            return (f"Генератор: запущено приложение '{slug}' (full-stack) "
-                    f"в новом окне: http://127.0.0.1:{chosen_port}")
+        if k in ("web", "fullstack"):
+            preview = appgen_start(slug, port=port, static_only=True)
+            if not preview.get("ok"):
+                return f"Генератор: {preview['message']}"
+            if k == "web":
+                import webbrowser
+                webbrowser.open(preview["url"])
+            return f"Генератор: запущено локальное статическое превью '{slug}': {preview['url']}"
         if k == "python":
             import shutil as _sh
             import subprocess
@@ -1093,7 +1166,7 @@ def _appgen_open_confirm_details(args: dict) -> list[str]:
     kind = str(args.get("kind") or "автоопределение")
     return [
         f"План: открыть/запустить приложение «{slug}» (тип: {kind}).",
-        "Для Python/full-stack будет запущен локальный процесс; web откроется в браузере.",
+        "Для Python будет запущен локальный процесс. Для web/full-stack — только локальное статическое превью.",
     ]
 
 
@@ -1107,7 +1180,7 @@ def _appgen_rollback_confirm_details(args: dict) -> list[str]:
     target = f"v{version}" if version > 0 else "последняя сохранённая"
     return [
         f"План: восстановить файлы проекта «{slug}» из ревизии {target}.",
-        "Текущие файлы проекта будут заменены содержимым выбранной ревизии.",
+        "Файлы снимка будут заменены содержимым выбранной ревизии; добавленные позже не удаляются.",
     ]
 
 
@@ -1199,6 +1272,17 @@ register(Action(
     func=appgen_rollback,
     details_fn=_appgen_rollback_confirm_details,
 ))
+
+register(Action(
+    name="appgen_revision_diff",
+    description="Сравнить файлы приложения с сохранённой ревизией: что добавлено, изменено или отсутствует. Не изменяет файлы.",
+    parameters={"type": "object", "properties": {
+        "slug": {"type": "string"}, "version": {"type": "integer", "default": 0, "minimum": 0},
+    }, "required": ["slug"]},
+    risk="safe",
+    func=appgen_revision_diff,
+))
+
 
 register(Action(
     name="appgen_inspect",
@@ -1402,21 +1486,63 @@ class _EmbeddedHttpRunner:
         import http.server
         import threading
 
+        from urllib.parse import unquote, urlsplit
+        root = Path(app_dir).resolve(strict=True)
+
         class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+            _assets = frozenset({".html", ".css", ".js", ".mjs", ".svg", ".png", ".jpg", ".jpeg",
+                                 ".gif", ".webp", ".ico", ".woff", ".woff2", ".ttf"})
+
             def log_message(self, format, *args):  # noqa: A002
                 try:
                     logs.append(format % args)
                 except Exception:
                     pass
 
-        handler = functools.partial(_QuietHandler, directory=app_dir)
+            def end_headers(self):
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("Content-Security-Policy", "default-src 'self'; connect-src 'none'; "
+                                 "object-src 'none'; frame-src 'none'; frame-ancestors 'none'; "
+                                 "base-uri 'none'; form-action 'none'; style-src 'self' 'unsafe-inline'")
+                super().end_headers()
+
+            def list_directory(self, path):
+                self.send_error(404)
+                return None
+
+            def send_head(self):
+                active_port = self.server.server_address[1]
+                if self.headers.get("Host", "").casefold() not in {
+                    f"127.0.0.1:{active_port}", f"localhost:{active_port}",
+                }:
+                    self.send_error(403)
+                    return None
+                try:
+                    rel = unquote(urlsplit(self.path).path)
+                    if any(c in rel for c in "\\\x00") or any(part.startswith(".") for part in rel.split("/")):
+                        raise ValueError
+                    target = Path(self.translate_path(self.path))
+                    selected = target / "index.html" if target.is_dir() else target
+                    resolved = selected.resolve(strict=True)
+                    if (not resolved.is_relative_to(root) or selected != resolved
+                            or resolved.suffix.lower() not in self._assets or not resolved.is_file()):
+                        raise ValueError
+                except (OSError, RuntimeError, ValueError):
+                    self.send_error(404)
+                    return None
+                return super().send_head()
+
+        handler = functools.partial(_QuietHandler, directory=str(root))
         self._srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
+        self.port = self._srv.server_address[1]
         self._stopped = False
         self.pid = os.getpid()
         self.returncode = None
         self._thread = threading.Thread(target=self._srv.serve_forever, daemon=True, name="noah-appgen-httpd")
         self._thread.start()
-        logs.append(f"Встроенный HTTP-сервер запущен на http://127.0.0.1:{port} ({app_dir})")
+        logs.append(f"Встроенный HTTP-сервер запущен на http://127.0.0.1:{self.port} ({app_dir})")
 
     def poll(self):
         return 0 if self._stopped else None
@@ -1443,7 +1569,7 @@ class _EmbeddedHttpRunner:
         self.terminate()
 
 
-def appgen_start(slug: str, port: int = 0) -> dict:
+def appgen_start(slug: str, port: int = 0, *, static_only: bool = False) -> dict:
     """Запустить приложение в управляемом режиме с захватом логов stdout/stderr."""
     import collections
     import subprocess
@@ -1453,8 +1579,12 @@ def appgen_start(slug: str, port: int = 0) -> dict:
     app_dir = _path(slug)
     if not os.path.isdir(app_dir):
         return {"ok": False, "message": f"Приложение '{slug}' не найдено."}
+    k = _app_kind(app_dir)
+    static = k == "web" or (static_only and k == "fullstack")
     existing = _APP_PROCS.get(slug)
     if existing and existing.get("proc") and existing["proc"].poll() is None:
+        if bool(existing.get("static")) != static:
+            return {"ok": False, "message": "Приложение уже открыто в другом режиме. Сначала остановите его."}
         return {
             "ok": True,
             "slug": slug,
@@ -1463,38 +1593,27 @@ def appgen_start(slug: str, port: int = 0) -> dict:
             "pid": existing["proc"].pid,
             "message": f"Приложение '{slug}' уже работает: {existing.get('url') or 'PID ' + str(existing['proc'].pid)}",
         }
-    k = _app_kind(app_dir)
-    chosen_port = int(port) if int(port or 0) > 0 else _pick_free_port(8000)
+    chosen_port = int(port or 0)
+    if not 0 <= chosen_port <= 65535:
+        return {"ok": False, "message": "Недопустимый порт приложения."}
     is_frozen = bool(getattr(sys, "frozen", False))
-    py_exe = (
-        (shutil.which("python") or shutil.which("py") or shutil.which("python3") or "")
-        if is_frozen else sys.executable
-    )
     logs: collections.deque[str] = collections.deque(maxlen=200)
 
-    if k == "web" and not py_exe:
+    if static:
         try:
             proc = _EmbeddedHttpRunner(app_dir, chosen_port, logs)
-            url = f"http://127.0.0.1:{chosen_port}"
-            _APP_PROCS[slug] = {
-                "proc": proc,
-                "port": chosen_port,
-                "url": url,
-                "kind": k,
-                "logs": logs,
-                "started_at": time.time(),
-            }
-            return {
-                "ok": True,
-                "slug": slug,
-                "kind": k,
-                "port": chosen_port,
-                "url": url,
-                "pid": proc.pid,
-                "message": f"Приложение '{slug}' ({k}) запущено: {url}",
-            }
-        except Exception as exc:
-            return {"ok": False, "message": f"Не удалось поднять HTTP-сервер для '{slug}': {exc}"}
+            url = f"http://127.0.0.1:{proc.port}"
+            _APP_PROCS[slug] = {"proc": proc, "port": proc.port, "url": url, "kind": k,
+                                "static": True, "logs": logs, "started_at": time.time()}
+            return {"ok": True, "slug": slug, "kind": k, "port": proc.port, "url": url, "pid": proc.pid,
+                    "message": f"Локальное статическое превью '{slug}': {url}"}
+        except OSError as exc:
+            return {"ok": False, "message": f"Не удалось поднять превью для '{slug}': {exc}"}
+    if static_only:
+        return {"ok": False, "message": "В этом проекте нет статической веб-страницы."}
+    chosen_port = chosen_port or _pick_free_port(8000)
+    py_exe = ((shutil.which("python") or shutil.which("py") or shutil.which("python3") or "")
+              if is_frozen else sys.executable)
 
     if not py_exe:
         return {
@@ -1504,9 +1623,6 @@ def appgen_start(slug: str, port: int = 0) -> dict:
 
     if k == "fullstack":
         cmd = [py_exe, "-u", os.path.join(app_dir, "server.py"), str(chosen_port)]
-        url = f"http://127.0.0.1:{chosen_port}"
-    elif k == "web":
-        cmd = [py_exe, "-u", "-m", "http.server", str(chosen_port), "--directory", app_dir]
         url = f"http://127.0.0.1:{chosen_port}"
     elif k == "python":
         cmd = [py_exe, "-u", os.path.join(app_dir, "main.py")]

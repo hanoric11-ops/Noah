@@ -156,6 +156,7 @@ def run_chat_turn(
             _on_delta=_on_delta,
             _trace_tools=_trace_tools,
             journal_log=journal_log,
+            user_query=query_user,
         )
         if _tool_result.cancelled_response is not None:
             return _tool_result.cancelled_response

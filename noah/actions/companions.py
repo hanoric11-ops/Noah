@@ -45,6 +45,8 @@ def sillytavern(
     act = str(action or "status").strip().lower()
     if act == "status":
         return json.dumps(cmp.detect_sillytavern(port=port), ensure_ascii=False, indent=2)
+    if act == "table_status":
+        return json.dumps(cmp.sillytavern_table_status(), ensure_ascii=False, indent=2)
     if act == "bridge_config":
         return json.dumps(cmp.sillytavern_bridge_config(remote_port=remote_port, llama_port=llama_port), ensure_ascii=False, indent=2)
     if act == "install":
@@ -55,7 +57,7 @@ def sillytavern(
         return json.dumps(cmp.stop_sillytavern(), ensure_ascii=False, indent=2)
     if act == "sync_cards":
         return json.dumps(cmp.sync_sillytavern_cards(direction=direction, st_dir=target_dir), ensure_ascii=False, indent=2)
-    return f"Неизвестное действие sillytavern: «{act}» (доступно: status, bridge_config, install, start, stop, sync_cards)."
+    return f"Неизвестное действие sillytavern: «{act}» (доступно: status, table_status, bridge_config, install, start, stop, sync_cards)."
 
 
 def ouroboros(
@@ -144,7 +146,7 @@ register(Action(
     parameters={
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["status", "bridge_config", "install", "start", "stop", "sync_cards"], "default": "status"},
+            "action": {"type": "string", "enum": ["status", "table_status", "bridge_config", "install", "start", "stop", "sync_cards"], "default": "status"},
             "port": {"type": "integer", "default": 8000},
             "target_dir": {"type": "string", "default": ""},
             "direction": {"type": "string", "enum": ["both", "to_sillytavern", "from_sillytavern"], "default": "both"},
@@ -154,7 +156,7 @@ register(Action(
         },
         "required": ["action"],
     },
-    risk=_safe_with_dry(("status", "bridge_config")),
+    risk=_safe_with_dry(("status", "table_status", "bridge_config")),
     func=sillytavern,
     details_fn=lambda a: [f"SillyTavern: {a.get('action', 'status')}"],
 ))
@@ -197,3 +199,17 @@ register(Action(
     func=winhance,
     details_fn=lambda a: [f"Winhance: {a.get('action', 'status')}"],
 ))
+
+
+register(Action(name="sillytavern_probe_model", description="Проверить точную локальную модель llama.cpp для SillyTavern, без генерации и передачи секретов.",
+                parameters={"type": "object", "properties": {}, "required": []}, risk="safe",
+                func=lambda: json.dumps(cmp.probe_sillytavern_model(), ensure_ascii=False)))
+register(Action(name="sillytavern_table", description="Запустить локальный ролевой стол SillyTavern с одной выбранной карточкой в отдельной папке.",
+                parameters={"type": "object", "properties": {"persona_slug": {"type": "string"},
+                            "port": {"type": "integer", "minimum": 1024, "maximum": 65535}},
+                            "required": ["persona_slug"]}, risk="confirm",
+                func=lambda **kw: json.dumps(cmp.start_sillytavern_table(**kw), ensure_ascii=False),
+                details_fn=lambda a: [f"Копировать только карточку: {a.get('persona_slug', '')}",
+                                      "Новый локальный стол; журнал и память Ноя не копируются."],
+                risk_policy=lambda _args, _cfg: "confirm", policy_locked=True,
+                enforce_authorization=True, rememberable=False))

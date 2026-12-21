@@ -620,71 +620,185 @@ def _format_comfy_error(data) -> str:
     return str(data.get("error") or data)[:400]
 
 
-def _download_comfy_output(cfg: dict, fn: str, sub: str = "", ftype: str = "output") -> str:
-    """Скачать готовый файл из ComfyUI (/view) в data/studio/ для локальной галереи."""
+def _download_comfy_output(cfg: dict, fn: str, sub: str = "", ftype: str = "output",
+                           *, prompt_id: str) -> str:
+    """Write a bounded output atomically in a per-job directory, never execute it."""
     import os
-    if requests is None or not fn:
+    from pathlib import Path
+    from tempfile import NamedTemporaryFile
+
+    if not _valid_prompt_id(prompt_id) or not _valid_comfy_output(fn, sub, ftype):
         return ""
+    temp = None
     try:
-        r = requests.get(
-            cfg["comfy"] + "/view",
-            params={"filename": fn, "subfolder": sub or "", "type": ftype or "output"},
-            timeout=min(cfg["timeout"], 30),
-        )
-        if not getattr(r, "ok", False) or not getattr(r, "content", b""):
+        root = Path(_history_dir()).resolve() / "comfy_outputs"
+        directory = root / prompt_id
+        directory.mkdir(parents=True, exist_ok=True)
+        if root.is_symlink() or directory.resolve() != directory:
             return ""
-        dest_dir = os.path.join(_history_dir(), sub) if sub else _history_dir()
-        os.makedirs(dest_dir, exist_ok=True)
-        dest = os.path.join(dest_dir, os.path.basename(fn))
-        with open(dest, "wb") as fh:
-            fh.write(r.content)
-        return dest
-    except Exception:
+        dest = directory / fn
+        if dest.is_file() and not dest.is_symlink() and dest.stat().st_size:
+            return str(dest)
+        with requests.get(cfg["comfy"] + "/view",
+                          params={"filename": fn, "subfolder": sub, "type": ftype},
+                          timeout=min(cfg["timeout"], 30), allow_redirects=False,
+                          stream=True) as response:
+            if response.status_code != 200:
+                return ""
+            total = 0
+            with NamedTemporaryFile(dir=directory, delete=False) as handle:
+                temp = handle.name
+                for chunk in response.iter_content(chunk_size=256 * 1024):
+                    total += len(chunk)
+                    if total > 256 * (1 << 20):
+                        return ""
+                    handle.write(chunk)
+            if not total:
+                return ""
+            os.replace(temp, dest)
+            return str(dest)
+    except (OSError, ValueError, ImportError):
         return ""
+    finally:
+        if temp is not None:
+            try:
+                os.unlink(temp)
+            except OSError:
+                pass
+
+
+def _valid_prompt_id(prompt_id) -> bool:
+    import re
+    return isinstance(prompt_id, str) and bool(re.fullmatch(r"[A-Za-z0-9_-]{1,100}", prompt_id))
+
+
+def _valid_comfy_output(fn, sub, ftype) -> bool:
+    from pathlib import PurePosixPath, PureWindowsPath
+    import re
+    if (ftype != "output" or not isinstance(fn, str) or not isinstance(sub, str)
+            or len(fn) > 180 or len(sub) > 250 or PureWindowsPath(fn).is_reserved()
+            or re.search(r'[<>:"/\\|?*\x00-\x1f]', fn) or fn.startswith('.')):
+        return False
+    if sub and any(not re.fullmatch(r"[\w .-]+", piece) or piece in {".", ".."}
+                   for piece in sub.split("/")):
+        return False
+    return PurePosixPath(fn).suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm", ".mov"}
+
+
+def _comfy_job_path(prompt_id: str):
+    from pathlib import Path
+    return Path(_history_dir()) / "comfy_jobs" / f"{prompt_id}.json"
+
+
+def _save_comfy_job(prompt_id: str, job: dict) -> bool:
+    import os
+    from tempfile import NamedTemporaryFile
+    path = _comfy_job_path(prompt_id)
+    tmp = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as handle:
+            tmp = handle.name
+            json.dump(job, handle, ensure_ascii=False)
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        return False
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def _comfy_result(cfg: dict, prompt_id: str, job: dict) -> str | None:
+    ok, history = _api(cfg, "GET", f"/history/{prompt_id}")
+    if not ok or not isinstance(history, dict):
+        return f"Студия: не удалось проверить задание {prompt_id}. Повторно генерация не отправлялась."
+    row = history.get(prompt_id)
+    if not isinstance(row, dict):
+        return None
+    status = row.get("status")
+    if isinstance(status, dict) and status.get("status_str") == "error":
+        return f"Студия: ComfyUI сообщил об ошибке задания {prompt_id}."
+    outputs = row.get("outputs")
+    if not isinstance(outputs, dict):
+        return None
+    for node in outputs.values():
+        if not isinstance(node, dict):
+            continue
+        for key in ("images", "gifs", "videos"):
+            items = node.get(key)
+            for item in items if isinstance(items, list) else []:
+                if not isinstance(item, dict):
+                    continue
+                fn, sub, ftype = item.get("filename"), item.get("subfolder", ""), item.get("type", "output")
+                if not _valid_comfy_output(fn, sub, ftype):
+                    continue
+                local = _download_comfy_output(cfg, fn, sub, ftype, prompt_id=prompt_id)
+                if not local:
+                    return f"Студия: {job['label']} готово на сервере (prompt_id={prompt_id}), но файл не сохранён локально."
+                if not job.get("recorded") and _save_comfy_job(prompt_id, {**job, "recorded": True}):
+                    _record_gen(job["label"], job["prompt"], prompt_id, fn, f"comfy_outputs/{prompt_id}")
+                return f"Студия: {job['label']} готово (prompt_id={prompt_id}). Файл: {local}"
+    return f"Студия: задание {prompt_id} в истории, но поддерживаемый результат не найден."
+
+
+def studio_collect_result(prompt_id: str) -> str:
+    """Recover media for an earlier Noah submission without enqueueing a render."""
+    if not _valid_prompt_id(prompt_id):
+        return "Студия: неверный ID задания."
+    cfg = _cfg()
+    try:
+        job = json.loads(_comfy_job_path(prompt_id).read_text(encoding="utf-8"))
+        if (not isinstance(job, dict) or job.get("base") != cfg["comfy"]
+                or not isinstance(job.get("label"), str) or not isinstance(job.get("prompt"), str)):
+            raise ValueError
+    except (OSError, ValueError):
+        return "Студия: Ной не нашёл сохранённое задание для текущего сервера ComfyUI."
+    result = _comfy_result(cfg, prompt_id, job)
+    if result is not None:
+        return result
+    ok, queue = _api(cfg, "GET", "/queue")
+    if ok and isinstance(queue, dict):
+        for key, state in (("queue_running", "выполняется"), ("queue_pending", "ожидает в очереди")):
+            entries = queue.get(key)
+            if isinstance(entries, list) and any(isinstance(item, list) and len(item) > 1
+                                                 and item[1] == prompt_id for item in entries):
+                return f"Студия: задание {prompt_id} {state}. Генерация повторно не запускалась."
+    return f"Студия: состояние задания {prompt_id} не подтверждено. Генерация повторно не запускалась."
 
 
 def _run_workflow(cfg: dict, workflow: dict, label: str,
                   wait_rounds: int = 30, wait_sec: int = 3) -> str:
-    """Запустить workflow в ComfyUI и дождаться результата (общая логика).
-
-    POST /prompt → polling /history/{prompt_id}. Возвращает человекочитаемый
-    отчёт. `label` — что генерается (для отчёта). При успехе — запись
-    в историю генерации (studio_history) и скачивание в локальную галерею.
-    """
-    import time as _time
-    # промпт из workflow (CLIPTextEncode, узел "2")
-    prompt_text = (workflow.get("2", {}).get("inputs", {}).get("text", "")
-                   if isinstance(workflow.get("2"), dict) else "")
+    """Submit once and persist the prompt ID before polling."""
+    import time
     ok, data = _api(cfg, "POST", "/prompt", json={"prompt": workflow})
     if not ok:
-        return f"Студия: ComfyUI отклонил workflow — {_format_comfy_error(data)}."
-    prompt_id = data.get("prompt_id") or "?"
+        return f"Студия: результат отправки не подтверждён — {_format_comfy_error(data)}. Автоповтора не было."
+    prompt_id = data.get("prompt_id") if isinstance(data, dict) else None
+    if not _valid_prompt_id(prompt_id):
+        return "Студия: сервер не вернул корректный ID; повторно запрос не отправлялся."
+    node = workflow.get("2")
+    prompt = (node.get("inputs") or {}).get("text", "") if isinstance(node, dict) else ""
+    job = {"base": cfg["comfy"], "label": label, "prompt": str(prompt)[:200]}
+    saved = _save_comfy_job(prompt_id, job)
     for _ in range(wait_rounds):
-        _time.sleep(wait_sec)
-        ok2, hist = _api(cfg, "GET", f"/history/{prompt_id}")
-        if ok2 and hist.get(prompt_id):
-            outputs = (hist[prompt_id].get("outputs") or {})
-            files = []
-            for _node, o in outputs.items():
-                if not isinstance(o, dict):
-                    continue
-                for key in ("images", "gifs", "videos"):
-                    for item in (o.get(key) or []):
-                        if isinstance(item, dict) and item.get("filename"):
-                            files.append((
-                                str(item.get("filename")),
-                                str(item.get("subfolder") or ""),
-                                str(item.get("type") or "output"),
-                            ))
-            if files:
-                fn, sub, ftype = files[0]
-                local_file = _download_comfy_output(cfg, fn, sub, ftype)
-                _record_gen(label, prompt_text, prompt_id, fn, sub)
-                where = local_file or f"{fn} (подпапка {sub or 'root'})"
-                return f"Студия: {label} готово (prompt_id={prompt_id}). Файл: {where}"
-            return f"Студия: выполнение {prompt_id} завершено, но файл не найден."
-    return (f"Студия: генерация {prompt_id} не завершилась за "
-            f"{wait_rounds * wait_sec} с — проверьте /queue в ComfyUI.")
+        time.sleep(wait_sec)
+        result = _comfy_result(cfg, prompt_id, job)
+        if result is not None:
+            return result
+    recovery = ("проверьте результат по этому ID, не отправляя ещё одну генерацию"
+                if saved else "ID не сохранился локально; проверьте задание в ComfyUI")
+    return f"Студия: ожидание задания {prompt_id} истекло — {recovery}."
+
+
+register(Action(name="studio_collect_result",
+                description="Проверить ранее отправленное Ноем задание ComfyUI по prompt_id и забрать готовый файл без повторной генерации.",
+                parameters={"type": "object", "properties": {"prompt_id": {"type": "string"}},
+                            "required": ["prompt_id"]},
+                risk="safe", func=studio_collect_result))
 
 
 def studio_history(limit: int = 20) -> str:

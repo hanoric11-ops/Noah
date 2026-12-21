@@ -61,7 +61,7 @@ def send_telegram_file(
     as_photo: bool = False,
 ) -> tuple[bool, str]:
     """Отправить документ или фото в Telegram через Bot API (с DLP-контролем)."""
-    from noah.supervisor import inspect_outgoing_text
+    from noah.trusted_service_http import check_service_base, outbound_text_block_reason
     from noah.tg_config import tg_cfg
 
     ok_p, p, err = _is_safe_outbound_file(file_path)
@@ -70,8 +70,8 @@ def send_telegram_file(
 
     cap = str(caption or "").strip()[:1000]
     if cap:
-        dlp_ok, why = inspect_outgoing_text(cap)
-        if not dlp_ok:
+        why = outbound_text_block_reason(cap)
+        if why:
             return False, f"DLP заблокировал подпись к файлу: {why}"
 
     cfg = tg_cfg()
@@ -80,6 +80,10 @@ def send_telegram_file(
     target = str(chat_id or cfg.get("chat_id") or "").strip()
     if not target:
         return False, "Telegram: не задан chat_id."
+
+    allowed, reason = check_service_base(cfg["base"], "Telegram Bot API")
+    if not allowed:
+        return False, reason
 
     endpoint = "sendPhoto" if as_photo else "sendDocument"
     field = "photo" if as_photo else "document"
@@ -92,13 +96,16 @@ def send_telegram_file(
                 data={"chat_id": target, **({"caption": cap} if cap else {})},
                 files={field: (p.name, fh)},
                 timeout=max(15, int(cfg.get("timeout") or 30)),
+                allow_redirects=False,
             )
+        if 300 <= resp.status_code < 400:
+            return False, "Telegram: перенаправление при отправке файла отклонено."
         data = resp.json() if resp.content else {}
-        if resp.ok and data.get("ok"):
+        if resp.ok and isinstance(data, dict) and data.get("ok") is True:
             return True, f"Файл «{p.name}» отправлен в Telegram."
-        return False, f"Telegram {endpoint}: {data.get('description') or resp.status_code}"
+        return False, f"Telegram {endpoint}: отправка не подтверждена (HTTP {resp.status_code})."
     except Exception as exc:
-        return False, f"Ошибка отправки в Telegram: {type(exc).__name__}: {exc}"
+        return False, f"Ошибка отправки в Telegram: {type(exc).__name__}."
 
 
 def download_telegram_attachment(msg: dict[str, Any], *, cfg: dict[str, Any] | None = None, api: Any = None) -> dict[str, Any]:

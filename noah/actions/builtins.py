@@ -33,6 +33,7 @@ from . import code_action as _code_action  # noqa: E402,F401  (Code-as-action)
 from . import mcp as _mcp  # noqa: E402,F401  (MCP-слой)
 from . import agents as _agents  # noqa: E402,F401  (планировщик и пул под-агентов)
 from . import cli_hands as _cli_hands  # noqa: E402,F401  (CLI-адаптер)
+from . import software as _software  # noqa: E402,F401
 from . import gui_agent as _gui_agent  # noqa: E402,F401  (экранный GUI-агент)
 from . import skill_forge as _skill_forge  # noqa: E402,F401  (создание пользовательских навыков)
 from . import voice_studio as _voice_studio  # noqa: E402,F401  (эмоции, диалоги, Qwen3-TTS)

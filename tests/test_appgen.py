@@ -132,26 +132,35 @@ def test_path_traversal_blocked(tmp_path, monkeypatch):
     assert not os.path.exists(os.path.join(str(tmp_path), "..", "evil"))
 
 
-def test_appgen_open_fullstack_dev_server(tmp_path, monkeypatch):
-    """full-stack приложение запускается через http.server в окне процесса."""
-    from noah.paths import set_data_dir_override
-    set_data_dir_override(str(tmp_path))
-    execute("appgen_generate", {"name": "Склад", "description": "база", "kind": "fullstack"})
-    calls = []
-
+def test_appgen_open_fullstack_is_static_loopback_only(tmp_path, monkeypatch):
     import subprocess
+    from urllib.error import HTTPError
+    from urllib.request import Request, urlopen
 
-    class _FakePopen:
-        def __init__(self, *a, **k):
-            calls.append((a, k))
-
-    monkeypatch.setattr(subprocess, "Popen", _FakePopen)
-    out = execute("appgen_open", {"slug": "склад", "kind": "fullstack"})
-    assert calls
-    args = calls[0][0][0]
-    assert args[1:3] == ["-m", "http.server"]
-    assert int(args[3]) >= 8000
-    assert "запущено" in out and f"http://127.0.0.1:{args[3]}" in out
+    monkeypatch.setattr(appgen_mod, 'app_data_dir', lambda: tmp_path)
+    execute('appgen_generate', {'name': 'Склад', 'description': 'база', 'kind': 'fullstack'})
+    monkeypatch.setattr(subprocess, 'Popen', lambda *a, **kw: pytest.fail('static preview cannot spawn generated code'))
+    app = tmp_path / 'apps' / 'склад'
+    (app / '.history').mkdir()
+    (app / '.history' / 'index.html').write_text('history not a public asset')
+    (app / 'assets').mkdir()
+    try:
+        out = execute('appgen_open', {'slug': 'склад', 'kind': 'fullstack'})
+        assert 'локальное статическое превью' in out
+        url = out.split()[-1]
+        with urlopen(url + '/', timeout=2) as resp:
+            assert resp.status == 200 and 'Склад' in resp.read().decode('utf-8')
+            assert "connect-src 'none'" in resp.headers['Content-Security-Policy']
+        for path in ('/.history/index.html', '/%2ehistory/index.html', '/server.py', '/assets/'):
+            with pytest.raises(HTTPError) as err:
+                urlopen(url + path, timeout=2)
+            assert err.value.code == 404
+        with pytest.raises(HTTPError) as err:
+            urlopen(Request(url + '/', headers={'Host': 'not-local.example'}), timeout=2)
+        assert err.value.code == 403
+        assert not appgen_mod.appgen_start('склад')['ok']
+    finally:
+        appgen_mod.appgen_stop('склад')
 
 
 def test_fullstack_app_generate(tmp_path, monkeypatch):
@@ -309,3 +318,80 @@ def test_appgen_onlook_inspect_and_style(tmp_path):
     css_light = open(os.path.join(str(tmp_path), "apps", "лендинг", "style.css"), encoding="utf-8").read()
     assert "--btn-fg:#ffffff" in css_light
 
+
+
+def test_revision_diff_reports_file_changes_without_exposing_contents(tmp_path, monkeypatch):
+    monkeypatch.setattr(appgen_mod, 'app_data_dir', lambda: tmp_path)
+    app = tmp_path / 'apps' / 'fixture'
+    history = app / '.history' / 'v2'
+    history.mkdir(parents=True)
+    (app / 'changed.txt').write_text('CURRENT', encoding='utf-8')
+    (history / 'changed.txt').write_text('PRIVATE', encoding='utf-8')
+    (history / 'missing.txt').write_text('past', encoding='utf-8')
+    (app / 'added.txt').write_text('new', encoding='utf-8')
+    (app / 'same.css').write_text('body {}', encoding='utf-8')
+    (history / 'same.css').write_text('body {}', encoding='utf-8')
+    result = execute('appgen_revision_diff', {'slug': 'fixture'})
+    for name in ('changed.txt', 'missing.txt', 'added.txt'):
+        assert name in result
+    assert 'PRIVATE' not in result and 'CURRENT' not in result and 'same.css' not in result
+    assert 'не удаляются' in result
+    assert (app / 'changed.txt').read_text() == 'CURRENT'
+    assert not (app / 'missing.txt').exists()
+    monkeypatch.setattr(appgen_mod, '_REVISION_BYTES_LIMIT', 5)
+    assert 'лимит чтения' in execute('appgen_revision_diff', {'slug': 'fixture'})
+
+
+def test_oldest_retained_revision_restores_before_history_is_pruned(tmp_path, monkeypatch):
+    monkeypatch.setattr(appgen_mod, 'app_data_dir', lambda: tmp_path)
+    monkeypatch.setattr(appgen_mod, '_MAX_HISTORY', 2)
+    app = tmp_path / 'apps' / 'fixture'
+    app.mkdir(parents=True)
+    target = app / 'state.txt'
+    for state in ('first', 'second'):
+        target.write_text(state)
+        appgen_mod._snapshot(str(app))
+    target.write_text('current')
+    result = appgen_mod.appgen_rollback('fixture', 1)
+    assert 'файлов: 1' in result
+    assert target.read_text() == 'first'
+    assert (app / '.history' / 'v3' / 'state.txt').read_text() == 'current'
+    assert not (app / '.history' / 'v1').exists()
+
+
+def test_appgen_revision_diff_is_available_on_panel_bus(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from noah.core_handlers.appgen import handle_appgen
+    monkeypatch.setattr(appgen_mod, 'app_data_dir', lambda: tmp_path)
+    app = tmp_path / 'apps' / 'fixture'
+    app.mkdir(parents=True)
+    asset = app / 'index.html'
+    asset.write_text('<p>Before</p>')
+    appgen_mod._snapshot(str(app))
+    asset.write_text('<p>After</p>')
+    sent = []
+    bus = SimpleNamespace(send=sent.append)
+    handle_appgen(None, bus, {'action': 'revision_diff', 'slug': 'fixture'}, 'appgen.action')
+    assert sent[-1]['type'] == 'appgen.result' and sent[-1]['ok']
+    assert 'Изменены (1)' in sent[-1]['message'] and 'index.html' in sent[-1]['message']
+    handle_appgen(None, bus, {'action': 'revision_diff', 'slug': 'fixture', 'version': True}, 'appgen.action')
+    assert not sent[-1]['ok']
+
+
+def test_appgen_panel_preview_bus_starts_loopback_without_backend(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from urllib.request import urlopen
+    from noah.core_handlers.appgen import handle_appgen
+    monkeypatch.setattr(appgen_mod, 'app_data_dir', lambda: tmp_path)
+    execute('appgen_generate', {'name': 'widget', 'kind': 'fullstack'})
+    sent = []
+    bus = SimpleNamespace(send=sent.append)
+    try:
+        handle_appgen(None, bus, {'action': 'preview', 'slug': 'widget'}, 'appgen.action')
+        result = sent[-1]
+        assert result['ok'] and result['url'].startswith('http://127.0.0.1:')
+        with urlopen(result['url'], timeout=2) as resp:
+            assert '<title>widget</title>' in resp.read().decode('utf-8')
+        assert not appgen_mod.appgen_start('widget')['ok']
+    finally:
+        appgen_mod.appgen_stop('widget')

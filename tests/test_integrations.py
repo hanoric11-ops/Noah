@@ -52,7 +52,8 @@ def test_status_and_read_are_safe():
         assert A.REGISTRY[name].risk_for({"action": "messages" if name == "discord" else "updates" if name == "telegram" else "list"}) == "safe"
 
 
-def test_no_token_honest_message():
+def test_no_token_honest_message(monkeypatch):
+    monkeypatch.setattr("noah.config.load", lambda **kwargs: {})
     # без токена в конфиге — честный пропуск, не ошибка
     for name, act in (("telegram", "status"), ("discord", "status"), ("gmail", "status")):
         out = execute(name, {"action": act})
@@ -75,7 +76,8 @@ def test_integration_hosts_in_whitelist():
         assert needed in hosts, f"хост {needed} не в whitelist"
 
 
-def test_send_without_token_does_not_call_network():
+def test_send_without_token_does_not_call_network(monkeypatch):
+    monkeypatch.setattr("noah.config.load", lambda **kwargs: {})
     # даже с секретом в тексте — отсутствие токена даёт честный пропуск
-    out = execute("telegram", {"action": "send", "text": "карта 4111 1111 1111 1111"})
+    out = execute("telegram", {"action": "send", "text": "карта 4111 1111 1111 1111"}, confirmed=True)
     assert "не задан" in out or "токен" in out.lower()

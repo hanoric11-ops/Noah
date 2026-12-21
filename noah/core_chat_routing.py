@@ -1,6 +1,7 @@
 """Task classification, tool selection, and agent-pool chat routing."""
 from __future__ import annotations
 
+import re
 from typing import Any
 
 
@@ -69,6 +70,64 @@ def _is_generic_code_question(text: str) -> bool:
     return normalized in _GENERIC_CODE_QUESTIONS
 
 
+_SOFTWARE_SEARCH = re.compile(
+    r"\b(?:найди|подбери|посоветуй|сравни|find|recommend|compare)\b.{0,60}"
+    r"\b(?:аналог\w*|замену|программ\w*|архиватор\w*|фоторедактор\w*|видеоплеер\w*|медиаплеер\w*|alternative\w*|replacement|software)\b"
+)
+_SOFTWARE_INSTALL = re.compile(
+    r"(?:^|[.!?,;]\s*|\bи\s+)(?:ной[, ]+|пожалуйста[, ]+|please\s+)*"
+    r"(?:установи|поставь|install)\s+\S"
+)
+_SOFTWARE_NEGATION = re.compile(
+    r"\b(?:не\s+(?:устанавливай|установи|ставь|поставь)|без установки|"
+    r"do not install|don't install|without installing)\b"
+)
+
+# Match catalog names, not generic commands such as «открой файл».
+_SOFTWARE_TARGET = (r"(?P<package>7zip\.7zip|7[- ]?zip|videolan\.vlc|vlc|gimp(?:\.gimp\.3)?|"
+                    r"kde\.krita|krita)(?![\w-]|\.[\w])")
+_SOFTWARE_EXACT_INSTALL = re.compile(
+    r"(?:^|[.!?,;]\s*|\bи\s+|\band\s+)(?:ной[, ]+|пожалуйста[, ]+|please\s+)*"
+    r"(?:установи|поставь|install)\s+(?:программу\s+)?" + _SOFTWARE_TARGET
+)
+_CATALOG_PACKAGE_IDS = {
+    "7-zip": "7zip.7zip", "7 zip": "7zip.7zip", "7zip": "7zip.7zip", "7zip.7zip": "7zip.7zip",
+    "vlc": "VideoLAN.VLC", "videolan.vlc": "VideoLAN.VLC", "gimp": "GIMP.GIMP.3", "gimp.gimp.3": "GIMP.GIMP.3",
+    "krita": "KDE.Krita", "kde.krita": "KDE.Krita",
+}
+_SOFTWARE_OPEN = re.compile(
+    r"(?:^|[.!?,;]\s*|\bи\s+|\band\s+)(?:ной[, ]+|пожалуйста[, ]+|please\s+)*"
+    r"(?:открой|запусти|open|launch)\s+(?:программу\s+)?" + _SOFTWARE_TARGET
+)
+_SOFTWARE_CHECK = re.compile(
+    r"\b(?:проверь(?:,?\s+(?:установлен[ао]?\s+ли|наличие))?|(?:установлен[ао]?|стоит)\s+ли|check(?:\s+if)?|is)\s+"
+    + _SOFTWARE_TARGET
+)
+_SOFTWARE_OPEN_NEGATION = re.compile(
+    r"\b(?:не\s+(?:открывай|запускай|открой|запусти)|без запуска|do not (?:open|launch)|don't (?:open|launch))\b"
+)
+
+
+def explicit_software_target(query: str, action: str) -> str | None:
+    """Bind a chat install/open to a catalog ID named by the current user."""
+    text = str(query or "").strip().lower().replace("ё", "е")
+    if action == "install_software":
+        pattern, negation = _SOFTWARE_EXACT_INSTALL, _SOFTWARE_NEGATION
+    elif action == "open_software":
+        pattern, negation = _SOFTWARE_OPEN, _SOFTWARE_OPEN_NEGATION
+    else:
+        return None
+    if negation.search(text):
+        return None
+    hits = list(pattern.finditer(text))
+    if len(hits) != 1:
+        return None
+    # «Установи GIMP или Krita» is a choice, not a selected program.
+    if re.match(r"\s*(?:,\s*)?(?:и|или|and|or)\s+" + _SOFTWARE_TARGET, text[hits[0].end():]):
+        return None
+    return _CATALOG_PACKAGE_IDS[hits[0].group("package")]
+
+
 def select_tools_for_query(
     tools: list[dict] | None,
     query: str,
@@ -101,9 +160,34 @@ def select_tools_for_query(
     filtered = tools if is_game else [
         t for t in tools if (t.get("function") or {}).get("name") not in game_tools
     ]
+    install_requested = bool(_SOFTWARE_INSTALL.search(low.strip())) and not _SOFTWARE_NEGATION.search(low)
+    compares_catalog = bool(re.search(r"\b(?:сравни|compare)\s+" + _SOFTWARE_TARGET, low))
+    search_requested = install_requested or compares_catalog or bool(_SOFTWARE_SEARCH.search(low))
+    software_tools = set()
+    if search_requested:
+        software_tools.add("find_software")
+    if install_requested:
+        software_tools.add("install_software")
+    if _SOFTWARE_CHECK.search(low):
+        software_tools.add("check_software")
+    if _SOFTWARE_OPEN.search(low.strip()) and not _SOFTWARE_OPEN_NEGATION.search(low):
+        software_tools.add("open_software")
+    filtered = [t for t in filtered if (t.get("function") or {}).get("name")
+                not in {"find_software", "install_software", "check_software", "open_software"} - software_tools]
     if len(filtered) <= 22:
         return filtered
-    keep = set(base_tools)
+    keep = set(base_tools) | software_tools
+    if any(term in low for term in ("прочитай страницу", "прочитай сайт", "прочитай по ссылке", "read page",
+                                    "read the page", "summarize the page", "https://")):
+        keep.add("read_public_page")
+    if any(term in low for term in ("фишинг", "проверь сайт", "проверь ссылку", "скрытые команды", "check website")):
+        keep.update({"check_url", "inspect_web_page"})
+    if any(term in low for term in ("скачай", "загрузи файл по ссылке", "download")):
+        keep.add("download_checked")
+    if "prompt_id" in low or "задание comfyui" in low:
+        keep.add("studio_collect_result")
+    if any(term in low for term in ("ролевой стол", "днд", "d&d", "sillytavern")):
+        keep.update({"sillytavern", "sillytavern_probe_model", "sillytavern_table"})
     if has_attachments:
         keep.update({"office", "analyze_code", "files"})
     # Офисные документы и shell подключаем только по явному намерению, чтобы
@@ -161,7 +245,7 @@ def select_tools_for_query(
             "code", "script", "function", "bug", "error", "refactor",
         ))
     ):
-        keep.update({"analyze_code", "bug_hunters", "code_review_gate", "code_action", "code_agent", "sandbox_run", "sandbox_python", "sandbox_list", "sandbox_files", "sandbox_status", "sandbox_verify_patch", "check_url", "reverse_audit", "codebase_security_audit", "supervisor_guard_status", "supervisor_adapt_whitelist", "list_skills", "skill_forge", "mcp_bridge", "cli_hands", "sci_packages", "archmap_status", "archmap_generate", "helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_harden_audit", "vault_secrets"})
+        keep.update({"analyze_code", "bug_hunters", "code_review_gate", "code_action", "code_agent", "sandbox_run", "sandbox_python", "sandbox_list", "sandbox_files", "sandbox_status", "sandbox_verify_patch", "check_url", "inspect_web_page", "reverse_audit", "codebase_security_audit", "supervisor_guard_status", "supervisor_adapt_whitelist", "list_skills", "skill_forge", "mcp_bridge", "cli_hands", "sci_packages", "archmap_status", "archmap_generate", "helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_harden_audit", "vault_secrets"})
     if any(k in low for k in ("helix", "хеликс", "немо", "nemo", "compass", "компас", "eval", "оцен", "метрик", "harden", "редтим", "redteam", "war-game", "джейлбрейк", "jailbreak", "инъекц", "промпт", "prompt", "pii", "утечк", "секрет", "сейф", "env", ".env", "парол", "токен", "ключ", "vault", "аноним", "обезлич", "трейс", "trace", "синтез", "датасет", "switchyard", "гардрейл", "guardrail", "bleu", "f1")):
         keep.update({"helix_status", "helix_pii_scan", "helix_guardrail_check", "helix_compass_analyze", "helix_eval_run", "helix_harden_audit", "helix_prompt_master", "helix_synth_dataset", "vault_secrets"})
     if app_build_request or (
@@ -175,15 +259,15 @@ def select_tools_for_query(
             "slop", "unslop", "красив",
         ))
     ):
-        keep.update({"ui_ux_design", "design_unslop", "appgen_generate", "appgen_list", "appgen_status", "appgen_autofix", "appgen_branch", "appgen_files", "appgen_inspect", "appgen_iterate", "appgen_logs", "appgen_open", "appgen_payment_snippet", "appgen_rollback", "appgen_stop", "appgen_style"})
+        keep.update({"ui_ux_design", "design_unslop", "appgen_generate", "appgen_list", "appgen_status", "appgen_autofix", "appgen_branch", "appgen_files", "appgen_inspect", "appgen_iterate", "appgen_logs", "appgen_open", "appgen_payment_snippet", "appgen_revision_diff", "appgen_rollback", "appgen_stop", "appgen_style"})
     if creative_output_request or _is_studio_operation(low) or any(k in low for k in ("картинк", "рису", "изображ", "фото", "видео", "ролик", "музык", "книг", "рассказ", "галере", "истори", "стил", "голос", "озвуч", "moneyprinter", "tts", "клон", "трек", "плеер", "песн", "диктов", "draw", "image", "picture", "video", "music", "song")):
-        keep.update({"studio_generate_image", "studio_text", "studio_video", "studio_movie", "studio_status", "studio_book", "studio_engine", "studio_gallery", "studio_history", "studio_style_list", "studio_style_delete", "studio_style_save", "voice_studio", "music_now_playing", "music_control", "music_search_play", "voice_dictation", "app_volume_mixer"})
+        keep.update({"studio_generate_image", "studio_text", "studio_video", "studio_movie", "studio_status", "studio_book", "studio_engine", "studio_gallery", "studio_history", "studio_collect_result", "studio_style_list", "studio_style_delete", "studio_style_save", "voice_studio", "music_now_playing", "music_control", "music_search_play", "voice_dictation", "app_volume_mixer"})
     if any(k in low for k in ("аватар", "3d", "vrm", "glb", "gltf", "stl", "obj", "cad", "чертёж", "чертеж", "фланец", "шестерн", "болт", "корпус", "кружк", "печат", "спрайт", "рендер", "персонаж", "личност", "роль", "персон", "импорт")):
         keep.update({"avatar_list", "avatar_select", "avatar_add_file", "avatar_add_folder", "avatar_remove", "avatar_render", "cad_model_3d", "persona_list", "persona_set", "persona_off", "persona_import", "persona_delete"})
     if any(k in low for k in ("компан", "system_informer", "system informer", "informer", "sillytavern", "таверн", "ouroboros", "ороборос", "ураборос", "winhance", "винханс", "твик", "утилита windows", "настроен", "парк", "отлож")):
-        keep.update({"system_informer", "sillytavern", "ouroboros", "winhance", "companion_life_status", "companion_mood", "park_resume"})
+        keep.update({"system_informer", "sillytavern", "sillytavern_probe_model", "sillytavern_table", "ouroboros", "winhance", "companion_life_status", "companion_mood", "park_resume"})
     if any(k in low for k in ("чист", "диск", "место", "дубликат", "мусор", "хвост", "удален", "краш", "сбо", "дамп", "crash", "ваканс", "работ", "резюме", "hh", "n8n", "браузер", "browser", "playwright", "хромиум", "chromium", "воркфлоу", "сценари", "цепочк", "триггер", "автомат", "канбан", "kanban", "доск", "clean", "disk")):
-        keep.update({"cleanup_status", "cleanup_report", "cleanup_disk_top", "cleanup_duplicates", "cleanup_temp", "cleanup_leftovers_scan", "cleanup_leftovers_clean", "cleanup_crash", "job_search", "n8n", "workflow_builder", "workflow_kanban", "browser_search", "browser_status", "browser_install"})
+        keep.update({"cleanup_status", "cleanup_report", "cleanup_disk_top", "cleanup_duplicates", "cleanup_temp", "cleanup_leftovers_scan", "cleanup_leftovers_clean", "cleanup_crash", "job_search", "n8n", "n8n_run_configured", "workflow_builder", "workflow_kanban", "browser_search", "browser_status", "browser_install"})
     if any(k in low for k in ("модел", "оллам", "ollama", "gguf", "llamacpp", "llama.cpp", "мозг", "brain", "vram", "видеопамят", "квантов", "quant", "дообуч", "обучен", "finetune", "маршрут", "роут", "движок", "нейросет", "выгруз", "освобод", "мастер")):
         keep.update({"models_status", "models_recommend", "models_install", "models_select", "models_quant_plan", "models_quantize", "models_remove", "models_set_route", "models_setup_engine", "models_wizard", "brain_info", "brain_ipw", "brain_route", "brain_adaptive_status", "brain_finetune_check", "brain_finetune_plan", "brain_finetune_prepare", "brain_finetune_run", "brain_release_vram", "cores_status", "cores_health", "cores_control"})
     if any(k in low for k in ("rag", "раг", "папк", "документ", "индекс", "цитат", "разум", "память", "запомн", "иде", "саморазвит", "самоанализ", "граф", "связ", "сущност", "дайджест", "итог", "обо мне", "помни", "факт", "привыч")):
