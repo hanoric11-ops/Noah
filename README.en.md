@@ -58,9 +58,26 @@ Noah can use local models and local data. External services are optional and req
 
 ---
 
+## 🆕 What changed in these sources
+
+**422 bundled `SKILL.md` entries · 187 registered actions · 73 UI icons.** Counted with `python scripts/prepare_release.py --check`; these are source-tree counts, not the contents of the published v1.0 installer. A skill is a catalog entry, not an installed external tool.
+
+<details open>
+<summary><b>Changes since the branch's starting snapshot</b></summary>
+
+- **Local models:** the picker reads the Ollama/llama.cpp catalog and can find an installed `llmfit` 1.1.26. It shows hardware fit and estimated tokens/s; without llmfit, installed models remain selectable. Choosing a model, downloading weights and measuring real speed are separate steps.
+- **Windows software and public web:** WinGet search, comparison and installed-state checks; install and open require confirmation. Added bounded public HTTPS reading and a download action that requires a successful local ClamAV scan before releasing the file; a scanned file is not guaranteed safe.
+- **Studio, apps and companions:** AppGen revision comparison and rollback, loopback preview; ComfyUI job/result recovery; named local n8n webhook after confirmation; SillyTavern status and local model selection/probe. External services must be running and configured separately.
+- **Jobs and memory:** HH/Habr import, duplicate handling and local vacancy comparison; PDF citations and optional local OCR; reproducible memory/RAG fixtures. Tests with synthetic data don't establish quality on live services.
+- **Distribution:** private build settings are excluded from default release configs. Added artifact inventory, installer smoke checks and pinned third-party sources. See [the integration review](NOAH_INTEGRATION_REVIEW.md), [third-party notices](THIRD_PARTY_NOTICES.md) and [the release checklist](docs/RELEASE_CHECKLIST.md).
+
+</details>
+
+---
+
 ## 🎯 Feature Overview
 
-Click any section below to inspect every real module and capability included in Noah:
+Expand a section to see the main modules. Availability depends on the platform, configuration and any external engines installed.
 
 <details>
 <summary><b>🌍 Multilingual Support (`i18n`) & Per-Profile Language</b> — 7 UI/speech languages & `Speaches` server</summary>
@@ -241,16 +258,73 @@ For an installer, install Inno Setup 6 and add `--require-installer`. See [the r
 
 - **Configuration & API keys:** [`docs/API_KEYS.md`](docs/API_KEYS.md) — local/cloud models, `Speaches`, messengers, mail, `VirusTotal`, and `Platega` (user data lives in `data/` or `NOAH_DATA_DIR`).
 - **3D Avatars:** [`docs/AVATARS.md`](docs/AVATARS.md) — loading and configuring custom VRM/GLB/FBX models.
-- **Skill Catalog:** [`docs/skills/MANIFEST.md`](docs/skills/MANIFEST.md) — directory of bundled `SKILL.md` skills.
+- **Skill Catalog:** [`docs/skills/MANIFEST.md`](docs/skills/MANIFEST.md) — reference for the bundled `SKILL.md` catalog (422 entries in the current source tree).
 - **Code Layout:** `noah/` (`core.py`, `companions.py`, `ui_ux.py`, `helix/` — NeMo Helix Guardrails/Compass/Evals/Hardener/Switchyard/Prompt Master, `brains/`, `actions/` — action registry, `i18n/`, `mind/`, `ui/` + `web3d/`, `remote/`, `speaches_client.py`, `supervisor.py` + `supervisor_worker.py`), `android/`, `relay/`, `scripts/`, `tests/`.
 
 </details>
 
 ---
 
+<div align="center">
+
 ## 💎 Support the Project & Contact the Author
 
-Use the [project repository](https://github.com/hanoric11-ops/Noah) for project contact; do not post private reports in issues. The app keeps support drafts local unless a maintainer configures `NOAH_SUPPORT_EMAIL` and a delivery channel. Automatic error reports and logs are off by default. See [SECURITY.md](SECURITY.md) and [the release checklist](docs/RELEASE_CHECKLIST.md).
+Noah is developed as an independent open-source project — free for personal non-commercial use.
+**Your support helps test new local models, improve voice quality, and grow the mobile companion!**
+
+<br/>
+
+<p align="center">
+  <a href="https://pay.cloudtips.ru/p/063b57c">
+    <img src="assets/readme/btn_cloudtips_en.svg" alt="Support via CloudTips" width="370"/>
+  </a>
+  &nbsp;&nbsp;
+  <a href="https://boosty.to/hanoric1/donate">
+    <img src="assets/readme/btn_boosty_en.svg" alt="Support on Boosty" width="370"/>
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://t.me/hanoric1">
+    <img src="assets/readme/btn_telegram_en.svg" alt="Message in Telegram @hanoric1" width="370"/>
+  </a>
+  &nbsp;&nbsp;
+  <a href="mailto:hanoric11@gmail.com">
+    <img src="assets/readme/btn_email_en.svg" alt="Email hanoric11@gmail.com" width="370"/>
+  </a>
+</p>
+
+<p align="center">
+  <a href="mailto:hanoric11@gmail.com?subject=Noah%20%E2%80%94%20Commercial%20License">
+    <img src="assets/readme/btn_license_en.svg" alt="Commercial License & Partnership (Email)" width="340"/>
+  </a>
+</p>
+
+</div>
+
+<details>
+<summary><b>✨ How Donations Help Noah Grow</b></summary>
+
+- **New local models & performance tuning:** validating quantizations for mainstream GPUs (4–8 GB VRAM) and optimizing CPU speed.
+- **Voice, multilingual (`i18n`) & 3D avatar upgrades:** new emotion presets, pronunciation fixes, and smoother animations.
+- **Android client & release builds:** automated hardware testing, mobile remote enhancements, and Windows installer polish.
+- Thank you to everyone supporting Noah with donations, GitHub stars, or feedback!
+
+</details>
+
+<details>
+<summary><b>💼 Commercial Licensing, Integration & Partnerships</b></summary>
+
+For personal, home, and research use, **Noah is completely free** ([`LICENSE`](LICENSE)).
+If you wish to use the code or builds in commercial products, SaaS services, retail, or enterprise deployments, please reach out:
+
+- 💬 **Fastest reply on Telegram:** [open chat with `@hanoric1`](https://t.me/hanoric1)
+- 📧 **Official licensing email:** [send licensing inquiry](mailto:hanoric11@gmail.com?subject=Noah%20%E2%80%94%20Commercial%20License)
+- 🤝 **Suggestions, ideas & bug reports:** [email `hanoric11@gmail.com`](mailto:hanoric11@gmail.com?subject=Noah%20%E2%80%94%20Feedback)
+
+</details>
+
+> These are public contact details for reaching the author directly. Diagnostics in the app remain local by default; see [SECURITY.md](SECURITY.md) for reporting sensitive issues.
 
 ---
 
