@@ -44,7 +44,6 @@ _PACK_ROOT_FILES = (
     "THIRD_PARTY_NOTICES.md",
     "README.md",
     "README.en.md",
-    "SECURITY.md",
     "requirements.txt",
     "run_noah.py",
     "check_voice.py",

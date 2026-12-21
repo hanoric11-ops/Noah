@@ -227,7 +227,9 @@ jobs:
 
       - name: Сборка portable-пакета (prepare_release --pack)
         shell: bash
-        run: python scripts/prepare_release.py --pack
+        run: |
+          python scripts/prepare_release.py --pack
+          python scripts/verify_source_release.py data/release/Noah-v*-portable.zip
 
       - name: Inventory candidate artifacts and build environment
         shell: bash

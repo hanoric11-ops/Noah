@@ -324,7 +324,7 @@ If you wish to use the code or builds in commercial products, SaaS services, ret
 
 </details>
 
-> These are public contact details for reaching the author directly. Diagnostics in the app remain local by default; see [SECURITY.md](SECURITY.md) for reporting sensitive issues.
+> These are public contact details for reaching the author directly. Diagnostics in the app remain local by default. Do not post logs or tokens in public reports.
 
 ---
 
