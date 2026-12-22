@@ -297,6 +297,9 @@ QPushButton#auroraCategory:checked { background: #40304f; color: @TEXT0@; }
 QPushButton#auroraCategory:hover, QPushButton#auroraCategory:focus { border-color: @ACCENT_LIGHT@; }
 QGroupBox[auroraSettingTarget="true"] { border-color: @ACCENT_LIGHT@; }
 
+QFrame#auroraArtifact { background: rgba(43, 32, 56, 0.85); border: none; border-radius: 19px; }
+QTextBrowser#auroraArtifactView { background: rgba(18, 12, 25, 0.68); border: none;
+    border-radius: 11px; padding: 8px; }
 QTextBrowser#auroraTranscript { background: transparent; border: none; padding: 0; }
 
 /* Shared glass composer, used on landing and in the dialog. */

@@ -15,7 +15,6 @@ from noah.ui.theme import (
     BG1,
     BG2,
     BG3,
-    BORDER,
     BORDER_STRONG,
     ERR_RED,
     OK_GREEN,
@@ -936,29 +935,62 @@ class _PanelNavigationHomeMixin:
         chat_split.addWidget(self.chat_view)
 
         self.artifact_panel = QFrame()
-        self.artifact_panel.setObjectName("card")
+        self.artifact_panel.setObjectName("auroraArtifact")
         self.artifact_panel.setMinimumWidth(220)
         apv = QVBoxLayout(self.artifact_panel)
         apv.setContentsMargins(10, 10, 10, 10)
         apv.setSpacing(6)
         ap_head = QHBoxLayout()
-        ap_head.addWidget(self._card_title("Артефакт ответа", "chat.artifact_title"))
-        ap_head.addStretch(1)
-        b_art_open = QPushButton("В браузер")
-        b_art_open.setObjectName("ghost")
-        b_art_open.setCursor(Qt.PointingHandCursor)
-        b_art_open.clicked.connect(self._open_artifact_in_browser)
-        self._reg_i18n(b_art_open, "chat.artifact_browser", "text")
-        ap_head.addWidget(b_art_open)
+        title = self._card_title("Артефакт ответа", "chat.artifact_title")
+        title.setWordWrap(True)
+        ap_head.addWidget(title, 1)
+        key = "aurora.artifact_close"
+        close_art = QPushButton()
+        close_art.setObjectName("auroraSmallClose")
+        close_art.setFixedSize(28, 28)
+        icon = _qicon("close")
+        if icon is not None:
+            close_art.setIcon(icon)
+        else:
+            close_art.setText("×")
+        close_art.setAccessibleName(self._aurora_text(key))
+        close_art.setToolTip(self._aurora_text(key))
+        self._reg_i18n(close_art, key, "accessible")
+        self._reg_i18n(close_art, key, "tooltip")
+        close_art.clicked.connect(self._close_aurora_artifact_panel)
+        ap_head.addWidget(close_art)
         apv.addLayout(ap_head)
+        actions = FlowLayout(spacing=6, center_rows=True)
+        self._aurora_artifact_actions = []
+        for key, icon_name, action in (
+            ("aurora.artifact_copy", "copy", self._copy_aurora_artifact),
+            ("chat.artifact_browser", "globe", self._open_artifact_in_browser),
+        ):
+            button = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
+            button.setObjectName("auroraChatControl")
+            button.setCursor(Qt.PointingHandCursor)
+            icon = _qicon(icon_name)
+            if icon is not None:
+                button.setIcon(icon)
+            button.clicked.connect(action)
+            actions.addWidget(button)
+            self._aurora_artifact_actions.append(button)
+        apv.addLayout(actions)
+        key = "aurora.artifact_empty"
+        empty_art = self._reg_i18n(QLabel(self._aurora_text(key)), key)
+        empty_art.setObjectName("pageSub")
+        empty_art.setWordWrap(True)
+        empty_art.setAlignment(Qt.AlignCenter)
+        self._aurora_artifact_empty = empty_art
+        apv.addWidget(empty_art, 1)
         self.artifact_view = QTextBrowser()
         self.artifact_view.setOpenExternalLinks(False)
         self.artifact_view.setOpenLinks(False)
-        self.artifact_view.setStyleSheet(
-            f"background:#120c19; border:1px solid {BORDER}; border-radius:10px; padding:8px;")
+        self.artifact_view.setObjectName("auroraArtifactView")
         apv.addWidget(self.artifact_view, 1)
         self.artifact_panel.setVisible(False)
         self._last_artifact_raw = ""
+        self._sync_aurora_artifact_actions()
         self._last_user_prompt = ""
         chat_split.addWidget(self.artifact_panel)
         chat_split.setSizes([720, 320])

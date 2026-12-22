@@ -275,6 +275,7 @@ class _PanelChatRenderMixin:
             self.artifact_view.clear()
         if hasattr(self, "artifact_panel") and self.artifact_panel is not None:
             self.artifact_panel.setVisible(False)
+        self._sync_aurora_artifact_actions()
 
     def _relayout_chat_split(self) -> None:
         sp = getattr(self, "chat_split", None)
@@ -298,17 +299,31 @@ class _PanelChatRenderMixin:
                 sp.setSizes([320, 220])
             else:
                 sp.setSizes([720, 320])
-            if getattr(self, "_chat_records", None):
-                self._rebuild_chat_bubbles()
-                self._flush_chat()
 
     def _toggle_artifact_panel(self) -> None:
         if hasattr(self, "artifact_panel"):
-            self.artifact_panel.setVisible(not self.artifact_panel.isVisible())
+            self.artifact_panel.setVisible(self.artifact_panel.isHidden())
             self._relayout_chat_split()
-            if getattr(self, "_chat_records", None):
-                self._rebuild_chat_bubbles()
-                self._flush_chat()
+
+    def _close_aurora_artifact_panel(self) -> None:
+        self.artifact_panel.hide()
+        self.artifact_toggle_btn.setFocus(Qt.ShortcutFocusReason)
+
+    def _sync_aurora_artifact_actions(self) -> None:
+        empty = getattr(self, "_aurora_artifact_empty", None)
+        if empty is None:
+            return
+        available = bool(self._last_artifact_raw)
+        empty.setVisible(not available)
+        self.artifact_view.setVisible(available)
+        for button in self._aurora_artifact_actions:
+            button.setEnabled(available)
+
+    def _copy_aurora_artifact(self) -> None:
+        raw = self._last_artifact_raw
+        if raw:
+            QApplication.clipboard().setText(raw)
+            self._toast(APP_NAME, self._aurora_text("aurora.artifact_copied"), 2600)
 
     def _aurora_export_records(self):
         for record in getattr(self, "_chat_records", ()):
@@ -374,16 +389,17 @@ class _PanelChatRenderMixin:
         m = re.search(r"```([a-zA-Z0-9_+#.-]*)[ \t]*\r?\n([\s\S]*?)```", raw)
         art = ""
         if m:
-            art = m.group(2).strip()
+            art = m.group(2).rstrip("\r\n")
         elif re.search(r"<svg[\s>][\s\S]*?</svg>|<!doctype\s+html|<html[\s>][\s\S]*?</html>", raw, re.I):
             art = raw
-        if not art:
+        if not art.strip():
             return
         self._last_artifact_raw = art
         if "<html" in art.lower() or "<svg" in art.lower():
             self.artifact_view.setHtml(art)
         else:
             self.artifact_view.setPlainText(art)
+        self._sync_aurora_artifact_actions()
         self.artifact_panel.setVisible(True)
         self._relayout_chat_split()
 

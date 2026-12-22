@@ -1639,3 +1639,35 @@ def test_aurora_attachment_review_keeps_draft_when_a_file_disappears(panel, tmp_
         p.input.clear()
         p._clear_attachments()
         p._clear_chat()
+
+
+def test_aurora_artifact_preview_copies_source_and_keeps_transcript_selection(panel):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QTextCursor
+    from PySide6.QtWidgets import QApplication
+
+    p, app = panel
+    p.show()
+    p._focus_aurora_chat()
+    p._clear_chat()
+    p._append_bubble("assistant", "Keep this selected text.")
+    p._toggle_artifact_panel()
+    app.processEvents()
+    assert p._aurora_artifact_empty.isVisible()
+    assert all(not button.isEnabled() for button in p._aurora_artifact_actions)
+    cursor = p.chat_view.document().find("selected text")
+    assert not cursor.isNull()
+    p.chat_view.setTextCursor(QTextCursor(cursor))
+    p._update_artifact_from_text("```python\n    print('hello')\n```")
+    assert p.artifact_view.isVisible() and not p._aurora_artifact_empty.isVisible()
+    assert p.artifact_view.toPlainText() == "    print('hello')"
+    p._aurora_artifact_actions[0].click()
+    assert QApplication.clipboard().text() == "    print('hello')"
+    p._close_aurora_artifact_panel()
+    assert p.artifact_panel.isHidden()
+    assert p.chat_view.textCursor().selectedText() == "selected text"
+    p._toggle_artifact_panel()
+    assert p.chat_view.textCursor().selectedText() == "selected text"
+    assert p.chat_split.orientation() in (Qt.Horizontal, Qt.Vertical)
+    p._clear_chat()
+    assert not p._last_artifact_raw and all(not button.isEnabled() for button in p._aurora_artifact_actions)
