@@ -67,6 +67,7 @@ class _PanelSettingsMixin:
         # основное, второстепенное — за «Подробно». Чтобы раздел не
         # захлёстнул пользователя кучей полей.
         self._settings_extra: list = []
+        self._settings_revealed = None
         header = QHBoxLayout()
         key = "nav.settings"
         title = self._reg_i18n(QLabel(self._aurora_text(key)), key)
@@ -397,6 +398,14 @@ class _PanelSettingsMixin:
                     keywords = " ".join(text for target, text in aliases.items()
                                         if target is group or group.isAncestorOf(target))
                     self._settings_search_sections.append((tab, group, keywords))
+        self._settings_starters = self._build_settings_starters((
+            ("aurora.settings_name", "users", self.ed_user_name),
+            ("aurora.settings_look", "sparkle", self.cb_aurora_motion),
+            ("aurora.settings_audio", "mic", gb_voice),
+            ("aurora.settings_privacy", "shield", self._privacy_pause_btn),
+        ))
+        v.addWidget(self._settings_starters)
+        self._settings_tabs.currentChanged.connect(self._dismiss_settings_reveal)
         self._settings_highlight = None
         self._settings_highlight_timer = QTimer(w)
         self._settings_highlight_timer.setSingleShot(True)
@@ -437,6 +446,40 @@ class _PanelSettingsMixin:
         self.cb_settings_simple.toggled.connect(self._schedule_settings_save)
         return w
 
+    def _build_settings_starters(self, actions) -> QWidget:
+        panel = QWidget()
+        column = QVBoxLayout(panel)
+        column.setContentsMargins(0, 0, 0, 0)
+        key = "aurora.settings_starters"
+        title = self._reg_i18n(QLabel(self._aurora_text(key)), key)
+        title.setObjectName("groupTitle")
+        column.addWidget(title)
+        row = FlowLayout(spacing=8, center_rows=True)
+        self._settings_starter_buttons = {}
+        for key, icon_name, target in actions:
+            for index, (_tab, group, _) in enumerate(self._settings_search_sections):
+                if target is not group and not group.isAncestorOf(target):
+                    continue
+                button = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
+                button.setObjectName("auroraStarter")
+                button.setCursor(Qt.PointingHandCursor)
+                icon = _qicon(icon_name)
+                if icon is not None:
+                    button.setIcon(icon)
+                button.clicked.connect(lambda _checked=False, match=index: self._open_settings_section(match))
+                row.addWidget(button)
+                self._settings_starter_buttons[key] = button
+                break
+        column.addLayout(row)
+        return panel
+
+    def _dismiss_settings_reveal(self, *_args) -> None:
+        target = self._settings_revealed
+        if target is not None:
+            self._settings_revealed = None
+            target.setVisible(not self.cb_settings_simple.isChecked())
+            self._fit_active_settings_tab()
+
     def _focus_settings_search(self) -> None:
         self._settings_search.setFocus(Qt.ShortcutFocusReason)
         self._settings_search.selectAll()
@@ -454,6 +497,7 @@ class _PanelSettingsMixin:
     def _find_settings_sections(self, query: str) -> None:
         results = self._settings_matches
         results.clear()
+        self._settings_starters.setVisible(not query.strip())
         self._settings_result_count.setVisible(bool(query.strip()))
         if not query.strip():
             results.hide()
@@ -487,10 +531,16 @@ class _PanelSettingsMixin:
         index = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
         if index is None:
             return
+        self._open_settings_section(index)
+
+    def _open_settings_section(self, index: int) -> None:
         tab, target, _ = self._settings_search_sections[index]
-        if target in self._settings_extra:
-            self.cb_settings_simple.setChecked(False)
+        self._dismiss_settings_reveal()
         self._settings_tabs.setCurrentIndex(tab)
+        if target in self._settings_extra and self.cb_settings_simple.isChecked():
+            self._settings_revealed = target
+            target.show()
+            self._fit_active_settings_tab()
         self._settings_search.clear()
         scroll = self._settings_tabs.widget(tab)
         self._clear_settings_highlight()

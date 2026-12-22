@@ -99,6 +99,7 @@ class _PanelBusRuntimeMixin:
 
     def _toggle_settings_simple(self, checked: bool) -> None:
         """v0.35.0 (чекап): простой режим — только основное."""
+        self._settings_revealed = None
         for _w in getattr(self, "_settings_extra", []):
             _w.setVisible(not bool(checked))
         self._fit_active_settings_tab()

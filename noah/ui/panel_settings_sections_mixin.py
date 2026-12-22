@@ -1,7 +1,7 @@
 """Settings UI section builders extracted from the settings page."""
 from __future__ import annotations
 
-from noah.ui.panel_helpers import FlowLayout, _no_wheel
+from noah.ui.panel_helpers import FlowLayout, _no_wheel, _qicon
 from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QPushButton, QLabel, QCheckBox, QComboBox, QFormLayout, QGroupBox, QSizePolicy, QSlider
 from PySide6.QtCore import Qt
 from . import avatar_lib as alib
@@ -511,13 +511,16 @@ class _PanelSettingsSectionsMixin:
         self._reg_i18n(btn_teach_go, "settings.btn.teach_start", "text")
         _isl_btns.addWidget(btn_teach_go)
 
-        btn_mob_open = QPushButton("📱 Открыть мобильный пульт (LAN / QR)")
+        btn_mob_open = QPushButton("Открыть мобильный пульт (LAN / QR)")
         btn_mob_open.setObjectName("ghost")
         btn_mob_open.setCursor(Qt.PointingHandCursor)
         btn_mob_open.clicked.connect(self._open_mobile_remote_clicked)
         self._reg_i18n(btn_mob_open, "settings.btn.mobile_open", "text")
         _isl_btns.addWidget(btn_mob_open)
-        btn_api_key = QPushButton("🔑 Создать API-ключ Noah для приложений")
+        btn_api_key = QPushButton("Создать API-ключ Noah для приложений")
+        key_icon = _qicon("lock")
+        if key_icon is not None:
+            btn_api_key.setIcon(key_icon)
         btn_api_key.setObjectName("ghost")
         btn_api_key.setCursor(Qt.PointingHandCursor)
         btn_api_key.clicked.connect(self._create_noah_external_api_key)

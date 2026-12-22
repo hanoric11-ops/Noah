@@ -378,7 +378,7 @@ def _settings_restart_phase(phase):
                 assert not p._settings_search.text(), query
                 assert tabs.currentIndex() == expected_tab, query
                 app.processEvents()
-            assert not p.cb_settings_simple.isChecked()
+            assert p.cb_settings_simple.isChecked()
             p._settings_search.setText("noah-no-such-setting")
             assert p._settings_matches.count() == 1
             p._settings_search.returnPressed.emit()
@@ -386,12 +386,12 @@ def _settings_restart_phase(phase):
             p._settings_search.clear()
             QTest.qWait(850)
         else:
-            assert not p.cb_settings_simple.isChecked()
+            assert p.cb_settings_simple.isChecked()
             assert p.sl_aurora_artwork.value() == 67
             assert p._aurora_backdrop._scene_strength == .67
         cfg = config.load()
         assert cfg["ui"]["aurora_artwork"] == 67
-        assert cfg["ui"]["settings_simple"] is False
+        assert cfg["ui"]["settings_simple"] is True
         assert cfg["user_name"] == expected[0]
         assert cfg["ui"]["island_minimal"] is expected[1]
         assert cfg["voice"]["wake_word"] == expected[2]
@@ -1411,3 +1411,35 @@ def test_aurora_tools_starters_open_real_routes_and_do_not_duplicate_search_resu
         assert p.stack.currentIndex() == page
         p._aurora_section_back.click()
         p._reset_aurora_tools_search()
+
+
+def test_aurora_settings_shortcuts_and_search_keep_simple_mode(panel):
+    p, app = panel
+    p.show()
+    p._switch_page(p.PAGE_SETTINGS)
+    p.cb_settings_simple.setChecked(True)
+    app.processEvents()
+    assert set(p._settings_starter_buttons) == {
+        "aurora.settings_name", "aurora.settings_look", "aurora.settings_audio", "aurora.settings_privacy",
+    }
+    for name, index in (("name", 0), ("look", 1), ("audio", 2), ("privacy", 4)):
+        button = p._settings_starter_buttons[f"aurora.settings_{name}"]
+        assert button.isVisible()
+        button.click()
+        assert p._settings_tabs.currentIndex() == index
+        assert p._settings_highlight.isVisible()
+        assert p.cb_settings_simple.isChecked()
+    search = p._settings_search
+    search.setText("backup")
+    assert p._settings_starters.isHidden()
+    p._open_settings_match()
+    extra = p._settings_revealed
+    assert extra in p._settings_extra and extra.isVisible()
+    assert p._settings_starters.isVisible() and p.cb_settings_simple.isChecked()
+    p._settings_tabs.setCurrentIndex(1)
+    assert extra.isHidden() and p._settings_revealed is None
+    search.setText("backup")
+    p._open_settings_match()
+    assert extra.isVisible()
+    p._switch_page(p.PAGE_CHAT)
+    assert extra.isHidden() and p._settings_revealed is None
