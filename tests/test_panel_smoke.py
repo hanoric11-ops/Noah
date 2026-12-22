@@ -836,6 +836,49 @@ def test_aurora_recent_tools_are_unique_and_do_not_affect_search(panel):
     assert p._aurora_recent_pages[0] == pages[4]
 
 
+def test_aurora_history_keyboard_and_selection_survive_refresh(panel):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    p, app = panel
+    p.show()
+    p._focus_aurora_history()
+    search = p._aurora_history_search
+    items = [{"session": "a", "title": "Résumé du voyage"},
+             {"session": "b", "title": "Résumé de Noël"},
+             {"session": "c", "title": "Отчёт"}]
+    p._fill_sessions(items, "a")
+    search.setText("resume")
+    app.processEvents()
+    QTest.keyClick(search, Qt.Key_Up)
+    assert p.sessions_list.hasFocus()
+    assert p.sessions_list.currentItem().data(Qt.UserRole) == "b"
+    p._fill_sessions(items[::-1], "a")
+    assert p.sessions_list.currentItem().data(Qt.UserRole) == "b"
+    search.setText("отчет")
+    search.setFocus()
+    QTest.keyClick(search, Qt.Key_Down)
+    assert p.sessions_list.currentItem().data(Qt.UserRole) == "c"
+    search.clear()
+
+
+def test_aurora_saved_history_batches_render_and_rejects_stale_sessions(panel, monkeypatch):
+    p, _ = panel
+    p._current_session = "active"
+    original = p._flush_chat
+    flushes = []
+    def record_flush(**kwargs):
+        flushes.append(kwargs)
+        original(**kwargs)
+    monkeypatch.setattr(p, "_flush_chat", record_flush)
+    rows = [{"role": "user", "content": f"Message {n}"} for n in range(80)]
+    p._handle_bus_memory_history({"session": "old", "items": rows}, "memory.history")
+    assert not flushes
+    p._handle_bus_memory_history({"session": "active", "items": rows}, "memory.history")
+    assert flushes == [{"follow_new_message": True}]
+    assert len(p._chat_records) == 80 and "Message 79" in p.chat_view.toPlainText()
+
+
 def test_aurora_empty_chat_is_not_a_model_reply(panel):
     p, app = panel
     p.show()

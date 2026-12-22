@@ -1,6 +1,7 @@
 """ Panelshellcontrolsmixin feature mixin."""
 from __future__ import annotations
 
+from noah.ui.settings_search import catalog_search_text
 from noah.ui.theme import ACCENT, ACCENT_LIGHT
 from noah import APP_NAME, RESOURCE_DIR, __version__
 from noah.ui.panel_helpers import sphere_pixmap, FlowLayout, _qicon
@@ -486,14 +487,14 @@ class _PanelShellControlsMixin:
             matches[0].click()
 
     def _filter_aurora_tools(self, query: str) -> None:
-        words = query.casefold().split()
+        words = catalog_search_text(query).split()
         count = 0
         category = self._aurora_tools_categories.checkedId()
         for index, (group, heading, buttons) in enumerate(self._aurora_tool_groups, start=1):
             in_category = category in (0, index)
             visible = False
             for button in buttons:
-                label = f"{heading.text()} {button.text()}".casefold()
+                label = catalog_search_text(f"{heading.text()} {button.text()}")
                 match = in_category and all(word in label for word in words)
                 button.setVisible(match)
                 visible |= match

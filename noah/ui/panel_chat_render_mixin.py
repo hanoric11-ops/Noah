@@ -140,7 +140,8 @@ class _PanelChatRenderMixin:
             log.debug("chat anchor click error: %s", exc)
 
     def _append_bubble(self, who: str, text: str, brain: str = "", ts: float | None = None,
-                       trace: dict | None = None, cards: list[dict] | None = None) -> None:
+                       trace: dict | None = None, cards: list[dict] | None = None, *,
+                       flush: bool = True) -> None:
         if not hasattr(self, "_chat_records"):
             self._chat_records = []
         trace_id = f"tr-{len(self._chat_records) + 1}-{int((ts or time.time()) * 100) % 100000}" if trace else ""
@@ -157,7 +158,8 @@ class _PanelChatRenderMixin:
         self._bubbles.append(
             self._bubble_html(who, text, brain, ts, trace=trace, trace_id=trace_id, cards=cards)
         )
-        self._flush_chat(follow_new_message=who == "user")
+        if flush:
+            self._flush_chat(follow_new_message=who == "user")
 
     def _flush_chat(self, *, follow_new_message: bool = False) -> None:
         parts = list(self._bubbles)

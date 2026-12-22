@@ -655,6 +655,10 @@ class _PanelNavigationHomeMixin:
         escape = QShortcut(Qt.Key_Escape, search)
         escape.setContext(Qt.WidgetShortcut)
         escape.activated.connect(self._leave_aurora_history_search)
+        for key, last in ((Qt.Key_Down, False), (Qt.Key_Up, True)):
+            jump = QShortcut(key, search)
+            jump.setContext(Qt.WidgetShortcut)
+            jump.activated.connect(lambda end=last: self._focus_aurora_history_result(last=end))
         # v0.19.0: правый клик по диалогу — меню «Удалить диалог»
         self.sessions_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.sessions_list.customContextMenuRequested.connect(self._session_menu)

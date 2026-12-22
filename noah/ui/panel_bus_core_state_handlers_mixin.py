@@ -17,6 +17,9 @@ class _PanelBusCoreStateHandlersMixin:
         self._boot_tick("sessions")
 
     def _handle_bus_memory_history(self, msg: dict, mtype: str) -> None:
+        session = str(msg.get("session") or "")
+        if session and session != self._current_session:
+            return
         self._render_history(msg.get("items") or [])
 
     def _handle_bus_stats(self, msg: dict, mtype: str) -> None:
