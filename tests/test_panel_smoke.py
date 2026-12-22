@@ -941,12 +941,19 @@ def test_aurora_chat_find_and_response_controls(panel):
 
 
 def test_aurora_compact_chat_restores_geometry_after_scale_change(panel, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QIcon, QPixmap
+
     p, _app = panel
     button = p._aurora_transcript_trigger
-    if button.icon().isNull():
-        from PySide6.QtWidgets import QStyle
-        button.setIcon(button.style().standardIcon(QStyle.SP_FileDialogDetailedView))
+    original = button.icon()
+    square = QPixmap(12, 12)
+    square.fill(Qt.transparent)
+    button.setIcon(QIcon(square))
     try:
+        # Reapply the starting layout after injecting a renderer-independent
+        # icon, then let the ordinary scale-change detection do the reflow.
+        p._reflow_aurora_chat_actions(600, translated=True)
         for scale in (100, 125, 100):
             with monkeypatch.context() as mp:
                 mp.setattr(p, "_ui_scale", scale)
@@ -956,6 +963,7 @@ def test_aurora_compact_chat_restores_geometry_after_scale_change(panel, monkeyp
                 assert button.minimumWidth() == button.maximumWidth() == round(40 * scale / 100)
                 assert p.chat_model_cb.maximumWidth() == round(182 * scale / 100)
     finally:
+        button.setIcon(original)
         p._reflow_aurora_chat_actions(p._chat_panel.width(), translated=True)
 
 
