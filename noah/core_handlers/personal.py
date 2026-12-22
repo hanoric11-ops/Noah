@@ -17,7 +17,7 @@ def handle_personal(
     if msg_type == "personal.list":
         _kind = str(message.get("kind", "") or "")
         items = core._personal_list(_kind)
-        scope = {"profile": getattr(core, "_profile", "default")} if _kind in {"contacts", "projects"} else {}
+        scope = {"profile": getattr(core, "_profile", "default")} if _kind in {"contacts", "projects", "prefs"} else {}
         bus.send({"type": "personal.list", "kind": _kind, "items": items, **scope})
         return
 
@@ -105,7 +105,7 @@ def handle_personal(
         if _k in ("prefs", "contacts", "skills", "projects"):
             bus.send({"type": "personal.list", "kind": _k,
                       "items": core._personal_list(_k),
-                      **({"profile": profile} if scoped else {})})
+                      **({"profile": profile} if scoped or _k == "prefs" else {})})
         if msg_type == "skills.run" and core._reminders is not None:
             profile = getattr(core._reminders, "profile", None)
             profile_tag = {"profile": profile} if isinstance(profile, str) and profile else {}

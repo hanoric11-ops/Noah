@@ -304,6 +304,8 @@ class _PanelAvatarSetupMixin(_PanelAvatarProvisioningMixin):
                     wdg.setText(val)
             except Exception:
                 pass
+        if hasattr(self, "_mem_fact_topic"):
+            self._mem_refresh_facts_locale()
         if hasattr(self, "_reminder_tabs"):
             self._refresh_reminder_language()
         if hasattr(self, "fs_navigation_notice"):

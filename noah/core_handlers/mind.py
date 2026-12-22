@@ -7,6 +7,7 @@ from typing import Any
 def handle_mind(core: Any, bus: Any, message: dict) -> None:
     """Handle one feature message without importing the UI or core module."""
     msg_type = str(message.get("type", ""))
+    profile = getattr(core, "_profile", "default")
     # ---- v0.33.13: панель «Разум» — память/идеи/модули ----
     if msg_type == "mind.status":
         if core._mind is None:
@@ -25,7 +26,7 @@ def handle_mind(core: Any, bus: Any, message: dict) -> None:
         kind = str(message.get("kind", "") or "").lower()
         if core._mind is None:
             bus.send({"type": "mind.list", "kind": kind, "ok": False,
-                      "items": [], "message": "Разум недоступен"})
+                      "items": [], "profile": profile, "message": "Разум недоступен"})
         else:
             _r = core._mind.mind_action("status")
             _items = []
@@ -41,13 +42,22 @@ def handle_mind(core: Any, bus: Any, message: dict) -> None:
             elif kind == "modules":
                 _items = core._mind.modules.list_modules()
             bus.send({"type": "mind.list", "kind": kind, "ok": True,
-                      "items": _items, "summary": _r})
+                      "items": _items, "summary": _r, "profile": profile})
         return
     if msg_type == "mind.action":
         action = str(message.get("action", "") or "").lower()
+        expected = message.get("expected_profile")
+        meta = {"profile": profile}
+        if isinstance(message.get("rid"), str):
+            meta["rid"] = message["rid"]
+        if expected and expected != profile:
+            bus.send({"type": "mind.result", "action": action, "ok": False,
+                      "result": {"message": "Активный профиль изменился."},
+                      **{**meta, "profile": expected}})
+            return
         if core._mind is None:
             bus.send({"type": "mind.result", "action": action, "ok": False,
-                      "message": "Разум недоступен"})
+                      "message": "Разум недоступен", **meta})
         elif action in ("graph_snapshot", "graph_sync"):
             from noah.knowledge_graph_view import (
                 collect_graph_snapshot,
@@ -75,11 +85,12 @@ def handle_mind(core: Any, bus: Any, message: dict) -> None:
                 "action": action,
                 "ok": True,
                 "result": {"status": "ok", "snapshot": snap},
+                **meta,
             })
         else:
             # передаём аргументы Разума (без action/type/origin/kind)
             kw = {k: v for k, v in message.items()
-                  if k not in ("type", "origin", "action")}
+                  if k not in ("type", "origin", "action", "expected_profile", "rid")}
             if action == "daily_digest":
                 try:
                     from noah.home_widgets import HomeWidgetsStore
@@ -112,15 +123,15 @@ def handle_mind(core: Any, bus: Any, message: dict) -> None:
                     bus.send({"type": "mind.status", "ok": True, "data": _st})
                     bus.send({"type": "mind.list", "kind": "notes", "ok": True,
                               "items": core._mind.knowledge.notes(limit=100),
-                              "summary": _st})
+                              "summary": _st, "profile": profile})
                     bus.send({"type": "mind.list", "kind": "ideas", "ok": True,
                               "items": core._mind.evolution.ideas(limit=50),
-                              "summary": _st})
+                              "summary": _st, "profile": profile})
                     bus.send({"type": "mind.list", "kind": "modules", "ok": True,
                               "items": core._mind.modules.list_modules(),
-                              "summary": _st})
+                              "summary": _st, "profile": profile})
                 except Exception:
                     pass
             bus.send({"type": "mind.result", "action": action,
-                      "ok": _r.get("status") == "ok", "result": _r})
+                      "ok": _r.get("status") == "ok", "result": _r, **meta})
         return

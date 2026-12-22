@@ -2509,3 +2509,69 @@ def test_aurora_project_repair_workflow(panel, monkeypatch, tmp_path):
     finally:
         QApplication.clipboard().clear()
         p._reset_projects_for_profile()
+
+
+def test_aurora_memory_workbench(panel, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication, QMessageBox, QInputDialog
+    from noah.i18n import tr
+
+    p, app = panel
+    sent = []
+    monkeypatch.setattr(p.bus, "send", sent.append)
+    locale = p._ui_lang
+    p._switch_page(p.PAGE_MEMORY)
+    p._reset_memory_for_profile()
+    text = "Réunion à Helsinki\n<b>plain text</b> " + ("long note " * 70)
+    facts = [{"id": 71, "topic": "work", "content": text},
+             {"id": 72, "topic": "", "content": "a separate note"}]
+    try:
+        p._mem_fill_facts(facts)
+        p._mem_fact_query.setText("reunion work")
+        assert p.mem_facts_list.count() == 1
+        p.mem_facts_list.setCurrentRow(0)
+        assert p.mem_facts_list.currentItem().data(Qt.UserRole) == 71
+        assert p._mem_fact_preview.toPlainText() == text
+        p._mem_fact_copy.click()
+        assert QApplication.clipboard().text() == text
+        p._mem_fill_facts(facts)
+        assert p.mem_facts_list.currentItem().data(Qt.UserRole) == 71
+        p._mem_fact_topic.setCurrentIndex(p._mem_fact_topic.findData(""))
+        assert p.mem_facts_list.count() == 0 and not p.btn_mem_fact_edit.isEnabled()
+        p._apply_ui_language("es")
+        assert p._mem_fact_topic.itemText(0) == tr("memory.workbench_topics", "es")
+        assert p._mem_digest_period.itemText(1) == tr("memory.workbench_three", "es")
+        assert p._mem_fact_count.text() == tr("memory.workbench_no_match", "es")
+        p._mem_fact_topic.setCurrentIndex(0)
+        p.mem_facts_list.setCurrentRow(0)
+        monkeypatch.setattr(QInputDialog, "getMultiLineText", lambda *a: ("A first line\nA second line", True))
+        p.btn_mem_fact_edit.click()
+        assert sent[-1]["content"] == "A first line\nA second line"
+        assert sent[-1]["expected_profile"] == p._profile_v
+        monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.No)
+        p.btn_mem_fact_del.click()
+        assert sent[-1]["action"] == "edit"
+        monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
+        p.btn_mem_fact_del.click()
+        assert sent[-1]["action"] == "forget" and sent[-1]["id"] == 71
+        p._mem_digest_period.setCurrentIndex(1)
+        p.btn_mem_digest.click()
+        request = sent[-1]
+        assert request["hours"] == 72 and not p.btn_mem_digest.isEnabled()
+        reply = {"action": "daily_digest", "ok": True,
+                 "result": {"markdown": "<b>digest</b>\nFull text"}, "profile": p._profile_v}
+        p._handle_bus_mind_result({**reply, "rid": "stale"}, "mind.result")
+        assert not p.mem_digest_lab.toPlainText() and not p.btn_mem_digest.isEnabled()
+        p._handle_bus_mind_result({**reply, "rid": request["rid"]}, "mind.result")
+        assert p.btn_mem_digest.isEnabled()
+        p._mem_digest_copy.click()
+        assert QApplication.clipboard().text() == "<b>digest</b>\nFull text"
+        p._reset_memory_for_profile()
+        p._handle_bus_mind_list({"kind": "notes", "items": facts, "profile": "other", "ok": True}, "mind.list")
+        assert p.mem_facts_list.count() == 0 and not p._mem_fact_query.text()
+        assert not p._mem_digest_copy.isEnabled()
+    finally:
+        QApplication.clipboard().clear()
+        p._reset_memory_for_profile()
+        p._mem_digest_period.setCurrentIndex(0)
+        p._apply_ui_language(locale)
