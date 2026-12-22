@@ -43,12 +43,26 @@ def files_action(
         if action == "files.rescan":
             index.rescan(rebuild=True)
             return {"status": index.status(), "items": []}
-        if action == "files.search":
+        if action in ("files.search", "files.smart_search"):
             query = str(message.get("query", "") or "")
             current_dir = str(message.get("current_dir", "") or "").strip()
-            if current_dir and hasattr(index, "scan_folder"):
-                index.scan_folder(current_dir, max_depth=2, limit_files=400)
-            files = index.search(query, limit=50)
+            only_folder = message.get("scope") == "folder"
+            smart = action == "files.smart_search" and not only_folder
+            # An incomplete scoped request must not become a global search.
+            invalid_folder = only_folder and (not current_dir or not Path(current_dir).is_absolute())
+            outside_index = (only_folder and not invalid_folder and hasattr(index, "folder_overlaps_search_roots")
+                             and not index.folder_overlaps_search_roots(current_dir))
+            if invalid_folder or outside_index:
+                files = []
+            else:
+                if current_dir and hasattr(index, "scan_folder"):
+                    index.scan_folder(current_dir, max_depth=2, limit_files=400)
+                if only_folder:
+                    files = index.search(query, limit=50, folder=current_dir)
+                elif smart and hasattr(index, "smart_search"):
+                    files = index.smart_search(query, limit=50)
+                else:
+                    files = index.search(query, limit=50)
             return {
                 "items": [
                     {
@@ -60,31 +74,9 @@ def files_action(
                     for item in files
                 ],
                 "status": index.status(),
-                "smart": False,
-            }
-        if action == "files.smart_search":
-            query = str(message.get("query", "") or "")
-            current_dir = str(message.get("current_dir", "") or "").strip()
-            if current_dir and hasattr(index, "scan_folder"):
-                index.scan_folder(current_dir, max_depth=2, limit_files=400)
-            files = (
-                index.smart_search(query, limit=50)
-                if hasattr(index, "smart_search")
-                else index.search(query, limit=50)
-            )
-            return {
-                "items": [
-                    {
-                        "path": item["path"],
-                        "name": item.get("name", ""),
-                        "dir": item.get("dir", ""),
-                        "size": item.get("size", 0),
-                    }
-                    for item in files
-                ],
-                "status": index.status(),
-                "smart": True,
-                "smart_query": query,
+                "smart": smart,
+                **({"smart_query": query} if smart else {}),
+                **({"folder_outside_index": True} if outside_index else {}),
             }
         if action == "files.open":
             path = str(message.get("path", "") or "")

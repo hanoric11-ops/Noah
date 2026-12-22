@@ -297,6 +297,14 @@ class _PanelFilesMixin:
         self._files_find_button.clicked.connect(self._files_search_clicked)
         search_row.addWidget(self._files_find_button)
         lv.addLayout(search_row)
+        key = "aurora.files_scope"
+        self._files_scope = self._reg_i18n(QCheckBox(self._aurora_text(key)), key)
+        self._files_scope.setObjectName("auroraFileScope")
+        self._files_scope.setEnabled(False)
+        self._files_scope.setCursor(Qt.PointingHandCursor)
+        self._files_scope.toggled.connect(lambda _checked: self._files_query_edited(self.files_search.text()))
+        self._sync_files_scope()
+        lv.addWidget(self._files_scope)
         find = QShortcut(QKeySequence.StandardKey.Find, w)
         find.setContext(Qt.WidgetWithChildrenShortcut)
         find.activated.connect(self._focus_files_search)
@@ -525,9 +533,13 @@ class _PanelFilesMixin:
             return False
         self._set_fs_notice(None)
         if root != self._fs_root_dir:
+            scoped = self._files_scope.isChecked()
             idx = self.fs_model.setRootPath(root)
             self.fs_tree.setRootIndex(idx)
             self._fs_root_dir = root
+            self._sync_files_scope()
+            if scoped and root:
+                self._files_query_edited(self.files_search.text())
             if expand and idx.isValid():
                 self.fs_tree.expand(idx)
                 self.fs_tree.scrollTo(idx, QTreeView.PositionAtTop)
@@ -538,6 +550,16 @@ class _PanelFilesMixin:
         self._fs_restore_address()
         self._sync_fs_navigation()
         return True
+
+    def _sync_files_scope(self) -> None:
+        available = bool(self._fs_root_dir)
+        if not available:
+            self._files_scope.setChecked(False)
+        self._files_scope.setEnabled(available)
+        hint = "aurora.files_scope_hint" if available else "aurora.files_scope_drives"
+        description = self._aurora_text(hint)
+        self._files_scope.setToolTip(description)
+        self._files_scope.setAccessibleDescription(description)
 
     def _sync_fs_navigation(self) -> None:
         back, forward, up = self._fs_nav_buttons
@@ -637,6 +659,7 @@ class _PanelFilesMixin:
         self.fs_model.refresh_headers()
         self._reflow_explorer_places()
         self._refresh_fs_notice()
+        self._sync_files_scope()
         self._set_files_search_state(self._files_search_state)
         if self._files_feedback:
             key, values = self._files_feedback
@@ -675,7 +698,8 @@ class _PanelFilesMixin:
         title, hint = {
             "idle": ("idle", "idle_hint"),
             "busy": ("searching", "searching_hint"),
-            "empty": ("no_matches", "empty"),
+            "empty": ("no_matches", "scope_empty" if self._files_scope.isChecked() else "empty"),
+            "outside": ("scope_outside", "scope_outside_hint"),
             "error": ("search_error", "search_error_hint"),
             "timeout": ("search_timeout", "search_timeout_hint"),
         }[state]
@@ -748,7 +772,7 @@ class _PanelFilesMixin:
         self._request_aurora_files_search("files.search")
 
     def _files_smart_clicked(self) -> None:
-        if self._files_smart_button.isHidden():
+        if self._files_smart_button.isHidden() or self._files_scope.isChecked():
             return
         answer = QMessageBox.question(self, self._aurora_text("aurora.files_smart"),
                                       self._aurora_text("aurora.files_smart_confirm"),
@@ -769,8 +793,11 @@ class _PanelFilesMixin:
         self._files_results_stack.setCurrentIndex(0)
         self._set_files_search_state("busy")
         self._set_files_feedback(None)
-        self.bus.send({"type": action, "query": query, "request_id": request_id,
-                       "current_dir": self._fs_root_dir})
+        request = {"type": action, "query": query, "request_id": request_id,
+                   "current_dir": self._fs_root_dir}
+        if self._files_scope.isChecked():
+            request["scope"] = "folder"
+        self.bus.send(request)
 
     def _format_file_result(self, item: QListWidgetItem) -> None:
         name = item.data(Qt.UserRole + 2)
@@ -778,7 +805,8 @@ class _PanelFilesMixin:
         item.setText(name if self._files_compact_rows else f"{name}\n{details}")
 
     def _fill_files(self, items: list[dict], status: dict | None = None,
-                    smart: bool = False, smart_query: str = "", request_id: str = "") -> None:
+                    smart: bool = False, smart_query: str = "", request_id: str = "",
+                    folder_outside_index: bool = False) -> None:
         # Opening a file also produces a bus result; it is not a search refresh.
         if status and "opened" in status:
             return
@@ -819,9 +847,11 @@ class _PanelFilesMixin:
             self._set_files_search_state("error")
         elif items:
             self._set_files_feedback("found", count=len(items))
+        elif folder_outside_index and self._files_scope.isChecked():
+            self._set_files_search_state("outside")
         else:
             self._set_files_search_state("empty")
-            self._files_smart_button.setVisible(not smart)
+            self._files_smart_button.setVisible(not smart and not self._files_scope.isChecked())
 
     def _update_files_status(self) -> None:
         st = self._files_status or {}

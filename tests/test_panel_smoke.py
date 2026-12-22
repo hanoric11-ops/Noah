@@ -1974,3 +1974,54 @@ def test_aurora_explorer_refresh_preserves_results_and_stops_polling_after_scan(
     assert p.files_status_label.text() == p._aurora_text('aurora.files_index_error')
     p._handle_bus_files_status({'status': {'files': 5}}, 'files.status')
     p.files_search.clear()
+
+
+def test_aurora_explorer_folder_scope_requires_explicit_search_and_discards_stale_results(panel, tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    p, app = panel
+    p.show()
+    p.activateWindow()
+    p._switch_page(p.PAGE_FILES)
+    app.processEvents()
+    p._fs_goto('')
+    assert not p._files_scope.isEnabled()
+    first = tmp_path / 'work'
+    second = tmp_path / 'notes'
+    first.mkdir()
+    second.mkdir()
+    p._fs_set_root(str(first))
+    assert p._files_scope.isEnabled() and not p._files_scope.isChecked()
+    p.files_search.setText('report')
+    before = len(p.bus.sent)
+    p._files_scope.setFocus()
+    QTest.keyClick(p._files_scope, Qt.Key_Space)
+    assert p._files_scope.isChecked() and len(p.bus.sent) == before
+    p._files_find_button.click()
+    sent = p.bus.sent[-1]
+    assert sent['scope'] == 'folder' and sent['current_dir'] == str(first)
+    p._fs_set_root(str(second))
+    assert p.files_search.text() == 'report' and p._files_find_button.isEnabled()
+    assert p._files_scope.isChecked() and p._files_search_state == 'idle'
+    before = len(p.bus.sent)
+    p._handle_bus_files_results({'items': [{'name': 'stale', 'path': str(first / 'stale')}],
+                                'request_id': sent['request_id']}, 'files.results')
+    assert not p.files_list.count() and len(p.bus.sent) == before
+    p._files_find_button.click()
+    sent = p.bus.sent[-1]
+    assert sent['current_dir'] == str(second)
+    p._handle_bus_files_results({'items': [], 'request_id': sent['request_id']}, 'files.results')
+    assert p._files_smart_button.isHidden()
+    assert p._files_state_hint.text() == p._aurora_text('aurora.files_scope_empty')
+    p._files_find_button.click()
+    sent = p.bus.sent[-1]
+    p._handle_bus_files_results({'items': [], 'request_id': sent['request_id'],
+                                'folder_outside_index': True}, 'files.results')
+    assert p._files_search_state == 'outside' and p._files_smart_button.isHidden()
+    p._fs_goto('')
+    assert not p._files_scope.isChecked() and not p._files_scope.isEnabled()
+    assert p.files_search.text() == 'report'
+    p._files_find_button.click()
+    assert 'scope' not in p.bus.sent[-1] and p.bus.sent[-1]['current_dir'] == ''
+    p.files_search.clear()
