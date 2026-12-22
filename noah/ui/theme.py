@@ -190,6 +190,8 @@ QProgressBar::chunk { border-radius: 6px;
                       background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
                       stop:0 @ACCENT@, stop:1 @ACCENT_2@); }
 
+QTextBrowser#auroraTranscript { background: transparent; border: none; padding: 0; }
+
 /* Shared glass composer, used on landing and in the dialog. */
 QFrame#auroraComposer {
     background: rgba(70, 53, 94, 178);

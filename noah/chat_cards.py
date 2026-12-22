@@ -69,9 +69,7 @@ def render_thought_timeline_html(
     summary = " · ".join(meta_bits) if meta_bits else "трассировка"
 
     header = (
-        f'<div style="margin:6px 0 4px 0; padding:6px 10px; '
-        f'background:rgba(168, 111, 208,0.10); border:1px solid rgba(216, 175, 244,0.28); '
-        f'border-radius:8px; font-size:11px;">'
+        '<div style="margin:6px 0 4px; font-size:11px;">'
         f'<a href="noah://trace/{tid}" style="color:#e4c5fb; text-decoration:none; font-weight:700;">'
         f'{arrow} {verb}</a> '
         f'<span style="color:#b5a4c0;">({html.escape(summary)})</span>'

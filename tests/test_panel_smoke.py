@@ -635,3 +635,26 @@ def test_aurora_keyboard_routes_focus_the_composer(panel):
     shortcuts["Ctrl+2"].activated.emit()
     assert p.stack.currentIndex() == p.PAGE_CHAT
     assert p.focusWidget() is p.input
+
+
+def test_aurora_chat_uses_real_qt_message_cards(panel):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor, QTextTable
+    from PySide6.QtWidgets import QTextBrowser
+    from noah.ui.theme import BG2
+
+    p, _ = panel
+    doc = QTextBrowser()
+    doc.setHtml(p._bubble_html("user", "<local input>") + p._bubble_html("noah", "Answer"))
+    cards = [frame for frame in doc.document().rootFrame().childFrames()
+             if isinstance(frame, QTextTable)]
+    assert len(cards) == 2
+    assert cards[0].format().alignment() & Qt.AlignRight
+    assert cards[1].format().alignment() & Qt.AlignLeft
+    assert cards[0].cellAt(0, 0).format().background().color() == QColor("#392748")
+    assert cards[1].cellAt(0, 0).format().background().color() == QColor(BG2)
+    assert "<local input>" in doc.toPlainText()
+    p._switch_page(p.PAGE_AURORA)
+    assert p._aurora_backdrop._landing
+    p._switch_page(p.PAGE_CHAT)
+    assert not p._aurora_backdrop._landing

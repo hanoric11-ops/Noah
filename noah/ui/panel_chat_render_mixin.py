@@ -5,7 +5,7 @@ import logging
 
 log = logging.getLogger("noah.ui.panel")
 
-from noah.ui.theme import ACCENT, ACCENT_2, ACCENT_TEXT, TEXT2
+from noah.ui.theme import ACCENT_LIGHT, ACCENT_TEXT, BG2, TEXT2
 from noah import APP_NAME, BASE_DIR
 from pathlib import Path
 from PySide6.QtWidgets import QApplication
@@ -32,31 +32,17 @@ class _PanelChatRenderMixin:
                      ts: float | None = None, trace: dict | None = None,
                      trace_id: str = "", cards: list[dict] | None = None) -> str:
         t = self._hhmm(ts)
-        vw = 600
-        if hasattr(self, "chat_view") and self.chat_view is not None:
-            try:
-                vw = int(self.chat_view.viewport().width() or self.chat_view.width() or 600)
-            except Exception:
-                vw = 600
-        side_gap = 12 if vw < 420 else 36
         if who == "user":
-            meta = f'<span style="color:#e9d3f9;font-size:11px;font-weight:700;">Вы · {t}</span>'
-            body = (f'<div style="margin:7px 4px 7px {side_gap}px; padding:12px 16px; '
-                    f'background-color:#392748; '
-                    f'border:1px solid rgba(216, 175, 244,0.40); '
-                    f'border-radius:16px 16px 4px 16px; line-height:1.45;">'
-                    f'<div style="margin-bottom:4px;">{meta}</div>{self._esc(text)}</div>')
+            meta = f"Вы · {t}"
+            align, fill, ink = "right", "#392748", ACCENT_TEXT
+            extras = ""
         elif who == "stream":
-            # живой ответ: текст появляется по мере генерации (v0.8.0)
-            meta = (f'<span style="color:#d8aff4;font-size:11px;font-weight:600;">Ной · {t} · печатает…</span>')
-            body = (f'<div style="margin:7px {side_gap}px 7px 4px; padding:12px 16px; '
-                    f'background-color:#23182f; '
-                    f'border:1px solid rgba(168, 111, 208,0.32); border-left:3px solid {ACCENT}; '
-                    f'border-radius:16px 16px 16px 4px; line-height:1.45;">'
-                    f'<div style="margin-bottom:4px;">{meta}</div>{self._esc(text)}<span style="color:{ACCENT_TEXT};"> ▍</span></div>')
+            meta = f"Ной · {t} · печатает…"
+            align, fill, ink = "left", BG2, ACCENT_LIGHT
+            extras = f'<span style="color:{ACCENT_TEXT};"> ▍</span>'
         else:
-            meta_extra = f" · {html.escape(brain)}" if brain else ""
-            meta = f'<span style="color:{TEXT2};font-size:11px;font-weight:600;">Ной · {t}{meta_extra}</span>'
+            meta = f"Ной · {t}" + (f" · {brain}" if brain else "")
+            align, fill, ink = "left", BG2, TEXT2
             trace_html = ""
             cards_html = ""
             try:
@@ -76,12 +62,16 @@ class _PanelChatRenderMixin:
                     cards_html = render_smart_cards_html(use_cards)
             except Exception:
                 pass
-            body = (f'<div style="margin:7px {side_gap}px 7px 4px; padding:12px 16px; '
-                    f'background-color:#23182f; '
-                    f'border:1px solid rgba(216, 175, 244,0.20); border-left:3px solid {ACCENT_2}; '
-                    f'border-radius:16px 16px 16px 4px; line-height:1.45;">'
-                    f'<div style="margin-bottom:4px;">{meta}</div>{self._esc(text)}{trace_html}{cards_html}</div>')
-        return body
+            extras = trace_html + cards_html
+        # QTextDocument draws cell backgrounds and padding reliably, unlike CSS
+        # background/border-radius on divs (which showed up as metadata stripes).
+        width = "61%" if who == "user" else "83%"
+        return (f'<table align="{align}" width="{width}" cellspacing="0" cellpadding="11" '
+                f'style="margin-top:7px; margin-bottom:7px;">'
+                f'<tr><td bgcolor="{fill}">'
+                f'<p style="margin:0 0 4px; color:{ink}; font-size:11px; font-weight:600;">'
+                f'{html.escape(meta)}</p><p style="margin:0;">{self._esc(text)}</p>{extras}'
+                '</td></tr></table>')
 
     def _rebuild_chat_bubbles(self) -> None:
         self._bubbles = [

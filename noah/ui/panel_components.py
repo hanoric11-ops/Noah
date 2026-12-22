@@ -152,9 +152,25 @@ class _AdaptiveScrollArea(QScrollArea):
 class Backdrop(QWidget):
     """Фон окна: тёмная слива и мягкое фиолетовое сияние Aurora."""
 
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._landing = False
+        self._scene = QPixmap(str(RESOURCE_DIR / "assets" / "aurora" / "scene.jpg"))
+
+    def set_aurora_landing(self, enabled: bool) -> None:
+        if self._landing != enabled:
+            self._landing = enabled
+            self.update()
+
     def paintEvent(self, event) -> None:  # noqa: N802
         p = QPainter(self)
         r = self.rect()
+        if self._landing and not self._scene.isNull():
+            p.fillRect(r, QColor(BG0))
+            p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+            # The scene reaches behind the floating dock, not just the page stack.
+            p.drawPixmap(r.adjusted(0, 52, 0, 0), self._scene)
+            return
         p.fillRect(r, QColor(BG1))
         g1 = QRadialGradient(QPoint(int(r.width() * 0.82), int(r.height() * 0.04)),
                              max(240, int(r.width() * 0.58)))

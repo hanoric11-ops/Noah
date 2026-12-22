@@ -209,6 +209,9 @@ class _PanelNavigationHomeMixin:
             return
         self.stack.setCurrentIndex(idx)
         self._sync_aurora_navigation(idx)
+        backdrop = getattr(self, "_aurora_backdrop", None)
+        if backdrop is not None:
+            backdrop.set_aurora_landing(idx == self.PAGE_AURORA)
         titlebar = getattr(self, "titlebar", None)
         if titlebar is not None:
             titlebar.set_aurora_landing(idx == self.PAGE_AURORA)
@@ -506,11 +509,11 @@ class _PanelNavigationHomeMixin:
     def _chat_page(self) -> QWidget:
         w = QWidget()
         h = QHBoxLayout(w)
-        h.setContentsMargins(0, 0, 0, 0)
-        h.setSpacing(0)
+        h.setContentsMargins(18, 12, 18, 10)
+        h.setSpacing(16)
 
         side = QFrame()
-        side.setObjectName("sidebar")
+        side.setObjectName("card")
         # v0.9.2: история диалогов больше НЕ прячется на узком окне —
         # плавно сжимается до 168 px и возвращается до 260
         side.setMinimumWidth(168)
@@ -558,7 +561,7 @@ class _PanelNavigationHomeMixin:
         chatw.setAcceptDrops(True)
         chatw.installEventFilter(self)
         cv = QVBoxLayout(chatw)
-        cv.setContentsMargins(16, 14, 16, 14)
+        cv.setContentsMargins(0, 0, 0, 0)
         cv.setSpacing(10)
 
         # Open-WebUI UX: верхняя панель выбора модели, безлимита, режима агента, ветки и артефакта
@@ -630,8 +633,8 @@ class _PanelNavigationHomeMixin:
         self.chat_view.anchorClicked.connect(self._on_chat_anchor_clicked)
         self.chat_view.setAcceptDrops(True)
         self.chat_view.installEventFilter(self)
-        self.chat_view.setStyleSheet(
-            f"background:rgba(22, 15, 32,0.84); border:1px solid {BORDER}; border-radius:14px; padding:8px;")
+        self.chat_view.setObjectName("auroraTranscript")
+        self.chat_view.document().setDocumentMargin(6)
         chat_split.addWidget(self.chat_view)
 
         self.artifact_panel = QFrame()

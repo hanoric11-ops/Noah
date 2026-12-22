@@ -188,21 +188,14 @@ class _PanelShellControlsMixin:
         page = QFrame()
         page.setObjectName("auroraHome")
         scene = RESOURCE_DIR / "assets" / "aurora" / "scene.jpg"
-        scene_rule = (f'border-image: url("{scene.as_posix()}") 0 0 0 0 stretch stretch;'
-                      if scene.is_file() else "")
         page.setStyleSheet("""
-            QFrame#auroraHome {
-                background: qradialgradient(cx:0.81, cy:0.44, radius:0.65,
-                  stop:0 #583566, stop:0.31 #30254f, stop:0.72 #1a1529, stop:1 #121019);
-                @SCENE@
-            }
             QLabel#auroraGreeting { color: #f5eaff; font-family: Georgia, serif; font-size: 59px; font-weight: 400; }
             QPushButton#auroraQuick { color: #e9dbfa; background: rgba(22, 15, 33, 150);
                 border: 1px solid #62516e; border-radius: 16px; padding: 7px 13px; }
             QPushButton#auroraQuick:hover, QPushButton#auroraQuick:focus { border-color: #d8aff4; }
             QLineEdit#auroraInput { background: transparent; color: #f5eaff;
                 border: none; padding: 8px 12px; font-size: 17px; }
-        """.replace("@SCENE@", scene_rule))
+        """)
         layout = QVBoxLayout(page)
         layout.setContentsMargins(50, 16, 32, 20)
         layout.addStretch()

@@ -88,7 +88,7 @@ class _PanelHomeSensorsMixin:
                            if step else "")
         if self._boot_pending <= 0:
             self._boot_done = True
-            self._dl_emit("done", note="Готов — данные Ной подняты.")
+            self._dl_emit("done", title="Ной готов", note="Готов — данные Ной подняты.")
             QTimer.singleShot(800, self._maybe_start_autoprovision)
 
     def _boot_force_done(self) -> None:

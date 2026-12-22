@@ -287,6 +287,7 @@ class _PanelLifecycleMixin:
 
     def _build_ui(self) -> None:
         central = Backdrop()
+        self._aurora_backdrop = central
         v = QVBoxLayout(central)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
@@ -313,6 +314,7 @@ class _PanelLifecycleMixin:
         primary_row = self.titlebar.primary_row
         primary_row.insertWidget(primary_row.indexOf(self.titlebar.status_pill), self._side_ears)
         rv_shell.addWidget(self._build_aurora_navigation(), 0, Qt.AlignHCenter)
+        rv_shell.addSpacing(10)
         self._switch_page(self.PAGE_AURORA)
         body.addWidget(right_shell, 1)
         v.addLayout(body, 1)
