@@ -1341,8 +1341,14 @@ def test_aurora_typography_and_controls_fit_across_languages_and_scales(panel, m
                     bar = p._aurora_chat_options_panel
                     export = p._aurora_conversation_menu.parentWidget()
                     assert export.text() == tr("aurora.conversation_export", lang)
-                    assert bar.rect().contains(export.mapTo(bar, QPoint(export.width() - 1, export.height() - 1)))
-                    assert 0 <= bar.height() - export.height() <= round(36 * scale / 100)
+                    # Native font metrics may wrap this row on a narrow window.
+                    # Validate that every control remains fully visible instead
+                    # of assuming a one-row height for Windows and Linux alike.
+                    for control in (export, p.chat_unlimited_cb, p.agent_mode_cb):
+                        assert control.isVisible()
+                        assert bar.rect().contains(control.mapTo(bar, QPoint(0, 0)))
+                        assert bar.rect().contains(control.mapTo(bar, QPoint(control.width() - 1,
+                                                                            control.height() - 1)))
                     assert p.send_btn.width() >= p.send_btn.sizeHint().width()
                     assert p.rect().contains(p.send_btn.mapTo(p, QPoint(p.send_btn.width() - 1, p.send_btn.height() - 1)))
                     assert abs(history.geometry().center().y() - p.chat_model_cb.geometry().center().y()) <= 1
