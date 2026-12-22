@@ -503,6 +503,10 @@ class _PanelBusRuntimeMixin:
                 chat_panel = getattr(self, "_chat_panel", None)
                 if chat_panel is not None:
                     self._reflow_aurora_chat_actions(chat_panel.width())
+                    self._resize_aurora_composer()
+                titlebar = getattr(self, "titlebar", None)
+                if titlebar is not None:
+                    titlebar.set_aurora_landing(titlebar.utility_bar.isHidden())
                 # v0.9.3: минимум окна растёт вместе с масштабом
                 sc = max(0.8, float(new_scale) / 100.0)
                 self.setMinimumSize(int(860 * sc), int(560 * sc))

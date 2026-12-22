@@ -260,6 +260,10 @@ class AuroraTranscript(QTextBrowser):
 
     def add_latest_button(self, text: str) -> QPushButton:
         button = QPushButton("↓", self.viewport())
+        icon = _icons.qicon("chevron-down")
+        if icon is not None:
+            button.setText("")
+            button.setIcon(icon)
         button.setAccessibleName(text)
         button.setToolTip(text)
         button.setMinimumSize(36, 36)
@@ -839,10 +843,22 @@ class TitleBar(QFrame):
         self.help_btn.clicked.connect(panel._toggle_help_mode)
         h.addWidget(self.help_btn)
 
-        for text, cb, name in (("—", panel.showMinimized, "wbtn"),
-                               ("□", panel._toggle_maximize, "wbtn"),
-                               ("✕", panel._on_title_close, "wbtnClose")):
+        for text, icon_name, label, cb, name in (
+            ("—", "window-minimize", "aurora.window_minimize", panel.showMinimized, "wbtn"),
+            ("□", "window-maximize", "aurora.window_maximize", panel._toggle_maximize, "wbtn"),
+            ("✕", "close", "aurora.window_close", panel._on_title_close, "wbtnClose"),
+        ):
             b = QPushButton(text)
+            icon = _icons.qicon(icon_name, 15)
+            if icon is not None:
+                b.setText("")
+                b.setIcon(icon)
+                b.setIconSize(QSize(15, 15))
+            translated = panel._aurora_text(label)
+            b.setAccessibleName(translated)
+            b.setToolTip(translated)
+            panel._reg_i18n(b, label, "accessible")
+            panel._reg_i18n(b, label, "tooltip")
             b.setObjectName(name)
             b.setCursor(Qt.PointingHandCursor)
             b.setFixedSize(36, 30)
@@ -859,7 +875,8 @@ class TitleBar(QFrame):
 
     def set_aurora_landing(self, landing: bool) -> None:
         self.utility_bar.setVisible(not landing)
-        self.setFixedHeight(52 if landing else 80)
+        scale = max(.8, min(1.4, self.panel._ui_scale / 100))
+        self.setFixedHeight(round((52 if landing else 80) * scale))
         self.viewer_btn.setVisible(not landing)
         self.help_btn.setVisible(not landing)
         if landing:

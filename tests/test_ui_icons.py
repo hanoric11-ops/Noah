@@ -109,3 +109,16 @@ def test_no_pixmap_fill_with_bytearray():
 def test_render_failure_returns_none_instead_of_raising():
     """Даже если QtSvg откажет — иконка отдаёт None, панель живёт."""
     _in_qt_process("icons.svg = lambda *a, **k: '<svg><не-разметка'; assert icons.qicon('home') is None")
+
+
+@needs_qt
+def test_aurora_icon_has_a_native_high_dpi_raster():
+    _in_qt_process("""
+from PySide6.QtCore import QSize
+icon = icons.qicon('search', 22)
+one = icon.pixmap(QSize(22, 22), 1.0)
+two = icon.pixmap(QSize(22, 22), 2.0)
+assert one.size() == QSize(22, 22) and one.devicePixelRatio() == 1
+assert two.size() == QSize(44, 44) and two.devicePixelRatio() == 2
+assert two.toImage() == icons.qpixmap('search', 44).toImage()
+""")

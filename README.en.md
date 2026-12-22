@@ -60,7 +60,7 @@ Noah can use local models and local data. External services are optional and req
 
 ## 🆕 What changed in these sources
 
-**422 bundled `SKILL.md` entries · 187 registered actions · 73 UI icons.** Counted with `python scripts/prepare_release.py --check`; these are source-tree counts, not the contents of the published v1.0 installer. A skill is a catalog entry, not an installed external tool.
+**422 bundled `SKILL.md` entries · 187 registered actions · 76 UI icons.** Counted with `python scripts/prepare_release.py --check`; these are source-tree counts, not the contents of the published v1.0 installer. A skill is a catalog entry, not an installed external tool.
 
 <details open>
 <summary><b>Changes since the branch's starting snapshot</b></summary>

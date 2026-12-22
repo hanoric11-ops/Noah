@@ -84,8 +84,8 @@ def _edge_flags(pos: QPoint, w: int, h: int) -> str:
     return e
 
 
-def _qicon(name: str):
-    return _icons.qicon(name)
+def _qicon(name: str, size: int = 22):
+    return _icons.qicon(name, size)
 
 class FlowLayout(QLayout):
     """Раскладка с ПЕРЕНОСОМ строк (v0.9.3).
@@ -98,11 +98,12 @@ class FlowLayout(QLayout):
     перестраиваются по свободному месту окна, ничего не пропадает.
     """
 
-    def __init__(self, parent=None, margin: int = 0, spacing: int = 8, *, combo_padding: int = 68) -> None:
+    def __init__(self, parent=None, margin: int = 0, spacing: int = 8, *, combo_padding: int = 68, center_rows: bool = False) -> None:
         super().__init__(parent)
         self.setContentsMargins(margin, margin, margin, margin)
         self._spacing = spacing
         self._combo_padding = combo_padding
+        self._center_rows = center_rows
         self._items: list = []
 
     # --- служебное -------------------------------------------------------
@@ -135,6 +136,14 @@ class FlowLayout(QLayout):
         x = left
         y = rect.y() + m.top()
         line_h = 0
+        row = []
+
+        def place_row():
+            for item, item_x, width, height in row:
+                offset = (line_h - height) // 2 if self._center_rows else 0
+                item.setGeometry(QRect(QPoint(item_x, y + offset), QSize(width, height)))
+            row.clear()
+
         right = rect.right() - m.right()
         avail = max(40, right - left + 1)
         for it in self._items:
@@ -149,14 +158,18 @@ class FlowLayout(QLayout):
             h = it.heightForWidth(w) if it.hasHeightForWidth() else sh.height()
             nx = x + w
             if nx - 1 > right and x > left:        # не влез — новая строка
+                if apply:
+                    place_row()
                 x = left
                 y += line_h + self._spacing
                 line_h = 0
                 nx = x + w
             if apply:
-                it.setGeometry(QRect(QPoint(x, y), QSize(w, h)))
+                row.append((it, x, w, h))
             x = nx + self._spacing
             line_h = max(line_h, h)
+        if apply:
+            place_row()
         return y + line_h + m.bottom() - rect.y()
 
     def setGeometry(self, rect) -> None:  # noqa: N802
@@ -181,8 +194,7 @@ class FlowLayout(QLayout):
         return QSize(w + m.left() + m.right(), h + m.top() + m.bottom())
 
     def heightForWidth(self, w) -> int:  # noqa: N802
-        m = self.contentsMargins()
-        return self._do_layout(QRect(0, 0, w, 0), False) + m.top() + m.bottom()
+        return self._do_layout(QRect(0, 0, w, 0), False)
 
     def hasHeightForWidth(self) -> bool:  # noqa: N802
         return True

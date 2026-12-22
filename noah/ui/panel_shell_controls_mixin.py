@@ -191,7 +191,6 @@ class _PanelShellControlsMixin:
         page.setObjectName("auroraHome")
         scene = RESOURCE_DIR / "assets" / "aurora" / "scene.jpg"
         page.setStyleSheet("""
-            QLabel#auroraGreeting { color: #f5eaff; font-family: Georgia, serif; font-size: 59px; font-weight: 400; }
             QPushButton#auroraQuick { color: #e9dbfa; background: rgba(22, 15, 33, 150);
                 border: 1px solid rgba(216, 175, 244, 0.20); border-radius: 15px; padding: 7px 13px; }
             QPushButton#auroraQuick:hover, QPushButton#auroraQuick:focus { border-color: #d8aff4; }
@@ -214,7 +213,7 @@ class _PanelShellControlsMixin:
         intro.addWidget(greeting)
         subtitle = self._reg_i18n(QLabel(), "aurora.welcome_hint")
         subtitle.setText(self._aurora_text("aurora.welcome_hint"))
-        subtitle.setStyleSheet("color: #dac9e8; font-size: 15px;")
+        subtitle.setObjectName("auroraWelcomeHint")
         subtitle.setWordWrap(True)
         intro.addWidget(subtitle)
         content.addLayout(intro)
@@ -222,7 +221,7 @@ class _PanelShellControlsMixin:
         self._aurora_composer_slot.setContentsMargins(0, 0, 0, 0)
         content.addLayout(self._aurora_composer_slot)
         shortcuts = QWidget()
-        shortcut_layout = FlowLayout(shortcuts, margin=0, spacing=8)
+        shortcut_layout = FlowLayout(shortcuts, margin=0, spacing=8, center_rows=True)
         for key, icon, callback in (
             ("aurora.open_file", "folder", self._aurora_attach),
             ("aurora.create_task", "clock", self._aurora_task),
@@ -340,7 +339,7 @@ class _PanelShellControlsMixin:
         search.setClearButtonEnabled(True)
         self._aurora_tools_search = search
         layout.addWidget(search)
-        categories = FlowLayout(margin=0, spacing=6)
+        categories = FlowLayout(margin=0, spacing=6, center_rows=True)
         self._aurora_tools_categories = QButtonGroup(page)
         for index, key in enumerate(("aurora.tools_all", *(key for key, _ in self._ALL_GROUPS_SPEC))):
             button = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
@@ -532,13 +531,6 @@ class _PanelShellControlsMixin:
     def _build_aurora_navigation(self) -> QWidget:
         dock = QFrame()
         dock.setObjectName("auroraDock")
-        dock.setStyleSheet("""
-            QFrame#auroraDock { background: #24192f; border: 1px solid rgba(216, 175, 244, 0.22); border-radius: 34px; }
-            QToolButton { background: transparent; color: #d8c8e7; border: 1px solid transparent;
-                          border-radius: 21px; padding: 7px 12px; }
-            QToolButton:checked { background: #40304f; color: #f6e9ff; }
-            QToolButton:hover, QToolButton:focus { border-color: #ad8ac9; }
-        """)
         layout = QHBoxLayout(dock)
         layout.setContentsMargins(14, 7, 14, 7)
         self._aurora_buttons = {}
@@ -550,9 +542,10 @@ class _PanelShellControlsMixin:
             button = self._reg_i18n(QToolButton(), key)
             button.setText(self._aurora_text(key))
             button.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
-            button.setIconSize(QSize(22, 22))
+            icon_px = round(22 * max(.8, min(1.4, self._ui_scale / 100)))
+            button.setIconSize(QSize(icon_px, icon_px))
             button.setCheckable(True)
-            icon_value = _qicon(icon)
+            icon_value = _qicon(icon, 32)
             if icon_value is not None:
                 button.setIcon(icon_value)
             button.clicked.connect(callback)

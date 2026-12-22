@@ -33,11 +33,43 @@ SURFACE_GLASS = (
     "stop:0 rgba(43, 32, 56, 0.82), stop:1 rgba(35, 25, 47, 0.80))"
 )
 
+_BODY_FAMILIES = ("Segoe UI", "Inter", "Noto Sans", "DejaVu Sans", "Liberation Sans")
+_DISPLAY_FAMILIES = ("Georgia", "Noto Serif", "DejaVu Serif", "Liberation Serif")
+# Cyrillic letters used in Russian, Ukrainian and Kazakh, in addition to Latin.
+_UI_GLYPHS = "AaÉñÄЁёЄєІіЇїҐґӘәҒғҚқҢңӨөҰұҮүҺһ"
+
+
+def aurora_font_families() -> tuple[str, str]:
+    """Select installed UI faces with Latin and Cyrillic coverage.
+
+    The stylesheet is also imported by non-GUI processes and Qt-free tests.
+    Do not touch the platform font database unless a GUI application exists.
+    """
+    try:
+        from PySide6.QtGui import QFont, QFontDatabase, QFontMetrics, QGuiApplication
+        if not isinstance(QGuiApplication.instance(), QGuiApplication):
+            return "sans-serif", "serif"
+        installed = {name.casefold(): name for name in QFontDatabase.families()}
+
+        def select(candidates, fallback):
+            for candidate in candidates:
+                family = installed.get(candidate.casefold())
+                if family is not None:
+                    metrics = QFontMetrics(QFont(family))
+                    if all(metrics.inFontUcs4(ord(char)) for char in _UI_GLYPHS):
+                        return family
+            return fallback
+
+        return select(_BODY_FAMILIES, "sans-serif"), select(_DISPLAY_FAMILIES, "serif")
+    except (ImportError, AttributeError, RuntimeError, TypeError):
+        return "sans-serif", "serif"
+
+
 # Шаблон темы 2026: токены @...@ заменяются на значения выше.
 _QSS_TEMPLATE = """
 * { outline: none; }
 QWidget { color: @TEXT0@; font-size: 14px; background: transparent;
-         font-family: 'Segoe UI Variable', 'Segoe UI', 'Inter', 'Noto Sans', 'DejaVu Sans', sans-serif; }
+         font-family: '@BODY_FONT@'; }
 QMainWindow { background: @BG1@; }
 QLabel { background: transparent; }
 
@@ -167,7 +199,7 @@ QSlider::handle:horizontal { width: 16px; height: 16px; margin: -5px 0; border-r
                              background: #ffffff; border: 2px solid @ACCENT@; }
 QLabel#heroTitle { font-size: 25px; font-weight: 800; color: #ffffff; }
 QLabel#heroSub { color: @TEXT1@; font-size: 13px; }
-QLabel#page { font-family: Georgia, serif; font-size: 30px; font-weight: 400; color: @TEXT0@; }
+QLabel#page { font-family: '@DISPLAY_FONT@'; font-size: 30px; font-weight: 400; color: @TEXT0@; }
 QLabel#pageSub { color: @TEXT2@; font-size: 13px; }
 QLabel#statValue { font-size: 25px; font-weight: 800; color: #ffffff; }
 QLabel#statLabel { color: @TEXT2@; font-size: 12px; }
@@ -198,15 +230,42 @@ QPushButton#auroraTool {
     background: rgba(70, 53, 94, 0.45); border: 1px solid transparent;
     border-radius: 17px; color: @TEXT0@; padding: 10px 14px; text-align: left;
 }
-QLabel#auroraToolCount, QPushButton#auroraTool:checked {
+QLabel#auroraToolCount {
     background: rgba(113, 77, 146, 0.48); color: @TEXT0@;
     border-radius: 14px; padding: 6px 12px;
 }
+QPushButton#auroraTool:checked { background: rgba(113, 77, 146, 0.48); color: @TEXT0@; }
+QPushButton#auroraChatControl {
+    background: rgba(43, 32, 56, 0.82); color: @TEXT1@;
+    border: 1px solid transparent; border-radius: 14px;
+    padding: 4px 12px; text-align: center;
+}
+QPushButton#auroraChatControl:checked { background: #49345b; color: @TEXT0@; }
+QPushButton#auroraChatControl:hover { background: #382846; color: @TEXT0@; }
+QPushButton#auroraChatControl:focus { border-color: @ACCENT_LIGHT@; }
+QPushButton#auroraChatControl[auroraCompact="true"] { padding: 0; }
+QPushButton#auroraExport { background: rgba(70, 53, 94, 0.60); color: @TEXT0@;
+    border: 1px solid transparent; border-radius: 13px; padding: 6px 22px 6px 12px; }
+QPushButton#auroraExport:hover { background: #49345b; }
+QPushButton#auroraExport:focus { border-color: @ACCENT_LIGHT@; }
+QPushButton#auroraExport::menu-indicator {
+    subcontrol-origin: padding; subcontrol-position: center right;
+    width: 13px; height: 13px; right: 6px; @CHEVRON_ARROW@
+}
+QFrame#auroraDock { background: #24192f; border: 1px solid @BORDER@; border-radius: 34px; }
+QFrame#auroraDock QToolButton {
+    background: transparent; color: @TEXT1@; border: 1px solid transparent;
+    border-radius: 21px; padding: 7px 12px;
+}
+QFrame#auroraDock QToolButton:checked { background: #40304f; color: @TEXT0@; }
+QFrame#auroraDock QToolButton:hover, QFrame#auroraDock QToolButton:focus { border-color: @ACCENT_LIGHT@; }
 QPushButton#auroraTool:hover, QPushButton#auroraTool:focus {
     border-color: @ACCENT_LIGHT@; background: rgba(70, 53, 94, 0.80);
 }
 
-QLabel#auroraEmptyTitle { color: @TEXT0@; font-family: Georgia, serif; font-size: 28px; }
+QLabel#auroraGreeting { color: @TEXT0@; font-family: '@DISPLAY_FONT@'; font-size: 56px; font-weight: 400; }
+QLabel#auroraWelcomeHint { color: @TEXT1@; font-size: 15px; }
+QLabel#auroraEmptyTitle { color: @TEXT0@; font-family: '@DISPLAY_FONT@'; font-size: 28px; }
 QPushButton#auroraLatest {
     background: #40304f; color: @TEXT0@; border: 1px solid @BORDER_STRONG@;
     border-radius: 18px; padding: 0px; font-size: 18px;
@@ -228,7 +287,7 @@ QTextBrowser#auroraTranscript { background: transparent; border: none; padding: 
 QFrame#auroraComposer {
     background: rgba(70, 53, 94, 178);
     border: 1px solid rgba(216, 175, 244, 0.34);
-    border-radius: 27px;
+    border-radius: 23px;
 }
 QFrame#auroraComposer QLineEdit, QFrame#auroraComposer QLineEdit:focus {
     background: transparent; border: none; color: @TEXT0@; padding: 8px 12px;
@@ -236,6 +295,12 @@ QFrame#auroraComposer QLineEdit, QFrame#auroraComposer QLineEdit:focus {
 QPushButton#auroraSend {
     background: @ACCENT_LIGHT@; color: #422d56; border-radius: 18px; padding: 0 12px;
 }
+QPushButton#auroraSmallClose {
+    background: rgba(70, 53, 94, 0.58); color: @TEXT1@;
+    border: 1px solid transparent; border-radius: 9px; padding: 0;
+}
+QPushButton#auroraSmallClose:hover { background: #49345b; }
+QPushButton#auroraSmallClose:focus { border-color: @ACCENT_LIGHT@; }
 QPushButton#auroraSend:hover { background: @ACCENT_TEXT@; }
 QPushButton#auroraSend:focus { border: 2px solid white; }
 
@@ -377,7 +442,9 @@ def make_qss(scale: int = 100) -> str:
     chk_path, chv_path = _icons.qss_icon_paths()
     chk_rule = f"image: url({chk_path});" if chk_path else "image: none;"
     chv_rule = f"image: url({chv_path});" if chv_path else "image: none;"
+    body, display = aurora_font_families()
     qss = (_QSS_TEMPLATE
+           .replace("@BODY_FONT@", body).replace("@DISPLAY_FONT@", display)
            .replace("@CHECK_IMG@", chk_rule)
            .replace("@CHEVRON_ARROW@", chv_rule)
            .replace("@BG0_@", BG0[1:])          # для альфы шапки #f2 + BG0

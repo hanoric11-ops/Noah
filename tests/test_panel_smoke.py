@@ -1304,3 +1304,79 @@ def test_aurora_background_keeps_proportions_and_can_pause(panel):
         assert not backdrop._ambient_timer.isActive()
     finally:
         backdrop.close()
+
+
+def test_aurora_typography_and_controls_fit_across_languages_and_scales(panel, monkeypatch):
+    from PySide6.QtCore import QPoint, QSize
+    from PySide6.QtGui import QFontInfo
+    from noah.i18n import SUPPORTED_LANGUAGES, tr
+    from noah.ui.theme import aurora_font_families, make_qss
+
+    p, app = panel
+    base_language = p._ui_lang
+    base_scale = p._ui_scale
+    base_size = p.size()
+    base_minimum = p.minimumSize()
+    base_sheet = p.styleSheet()
+    history = p._aurora_history_toggle
+    options = p._aurora_chat_options
+    had_history, had_options = history.isChecked(), options.isChecked()
+    try:
+        p.show()
+        p._focus_aurora_chat()
+        options.setChecked(True)
+        for scale in (100, 140):
+            monkeypatch.setattr(p, "_ui_scale", scale)
+            p.setStyleSheet(make_qss(scale))
+            p.setMinimumSize(round(860 * scale / 100), round(560 * scale / 100))
+            p.resize(p.minimumSize())
+            p._resize_aurora_composer()
+            assert p.send_btn.height() == p.input.height() == round(42 * scale / 100)
+            assert p.attach_btn.iconSize() == QSize(round(18 * scale / 100), round(18 * scale / 100))
+            for lang in SUPPORTED_LANGUAGES:
+                p._apply_ui_language(lang)
+                for sidebar in (True, False):
+                    history.setChecked(sidebar)
+                    app.processEvents()
+                    bar = p._aurora_chat_options_panel
+                    export = p._aurora_conversation_menu.parentWidget()
+                    assert export.text() == tr("aurora.conversation_export", lang)
+                    assert bar.rect().contains(export.mapTo(bar, QPoint(export.width() - 1, export.height() - 1)))
+                    assert 0 <= bar.height() - export.height() <= round(36 * scale / 100)
+                    assert p.send_btn.width() >= p.send_btn.sizeHint().width()
+                    assert p.rect().contains(p.send_btn.mapTo(p, QPoint(p.send_btn.width() - 1, p.send_btn.height() - 1)))
+                    assert abs(history.geometry().center().y() - p.chat_model_cb.geometry().center().y()) <= 1
+        body, _display = aurora_font_families()
+        if body != "sans-serif":
+            assert QFontInfo(p.input.font()).family() == body
+            assert QFontInfo(p.chat_view.font()).family() == body
+    finally:
+        p._ui_scale = base_scale
+        p.setStyleSheet(base_sheet)
+        p.setMinimumSize(base_minimum)
+        p.resize(base_size)
+        history.setChecked(had_history)
+        options.setChecked(had_options)
+        p._resize_aurora_composer()
+        p._apply_ui_language(base_language)
+
+
+def test_aurora_flow_rows_center_different_controls_without_double_margins(panel):
+    from PySide6.QtCore import QRect
+    from PySide6.QtWidgets import QPushButton, QWidget
+    from noah.ui.panel_helpers import FlowLayout
+
+    box = QWidget()
+    layout = FlowLayout(box, margin=7, spacing=8, center_rows=True)
+    short, tall, next_row = (QPushButton(box) for _ in range(3))
+    for widget, height in ((short, 24), (tall, 36), (next_row, 30)):
+        widget.setFixedSize(60, height)
+        layout.addWidget(widget)
+    layout.setGeometry(QRect(0, 0, 155, 88))
+    assert layout.heightForWidth(155) == 2 * 7 + 36 + 8 + 30
+    assert short.geometry().center().y() == tall.geometry().center().y()
+    assert next_row.y() == tall.geometry().bottom() + 1 + 8
+    tall.hide()
+    layout.setGeometry(QRect(0, 0, 155, 44))
+    assert layout.heightForWidth(155) == 2 * 7 + 30
+    assert short.geometry().center().y() == next_row.geometry().center().y()

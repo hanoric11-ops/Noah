@@ -524,7 +524,16 @@ class _PanelNavigationHomeMixin:
         if not buttons:
             return
         scale = max(.8, self._ui_scale / 100)
-        compact = width < 850 * scale
+        # Estimate the expanded row from actual translated text metrics.  Do
+        # not measure the currently elided combo or icon-only buttons: that
+        # would make a resize alternate between compact and full layouts.
+        history = self._aurora_history_toggle
+        expanded_width = (history.fontMetrics().horizontalAdvance(history.text())
+                          + round(280 * scale) + round(90 * scale))
+        for button, key in buttons:
+            expanded_width += (button.fontMetrics().horizontalAdvance(self._aurora_text(key))
+                               + round((56 if not button.icon().isNull() else 34) * scale))
+        compact = width < max(round(850 * scale), expanded_width)
         if (self._aurora_chat_compact == compact and self._aurora_chat_action_scale == scale
                 and not translated):
             return
@@ -537,10 +546,42 @@ class _PanelNavigationHomeMixin:
                 suffix = " (Ctrl+F)" if button is self._aurora_transcript_trigger else ""
                 button.setToolTip(f"{label}{suffix}")
             icon_only = compact and not button.icon().isNull()
+            if button.property("auroraCompact") != icon_only:
+                button.setProperty("auroraCompact", icon_only)
+                button.style().unpolish(button)
+                button.style().polish(button)
+            size = round((18 if compact else 16) * scale)
+            button.setIconSize(QSize(size, size))
+            button.setMinimumHeight(round(36 * scale))
             button.setMinimumWidth(round(40 * scale) if icon_only else 0)
             button.setMaximumWidth(round(40 * scale) if icon_only else 16777215)
             button.setText("" if icon_only else label)
         self.chat_model_cb.setMaximumWidth(round((182 if compact else 280) * scale))
+        self.chat_model_cb.setMinimumHeight(round(36 * scale))
+        history.setMinimumHeight(round(36 * scale))
+
+    def _resize_aurora_composer(self) -> None:
+        scale = max(.8, min(1.4, self._ui_scale / 100))
+        height = round(42 * scale)
+        for button in (self.attach_btn, self.dictate_chat_btn):
+            button.setFixedSize(round(44 * scale), height)
+            icon = round(18 * scale)
+            button.setIconSize(QSize(icon, icon))
+        self.input.setMinimumWidth(round(140 * scale))
+        self.input.setFixedHeight(height)
+        self._aurora_followup_close.setFixedSize(round(24 * scale), round(24 * scale))
+        find_size = round(16 * scale)
+        for button in (self._aurora_transcript_previous, self._aurora_transcript_next,
+                       self._aurora_transcript_close, self._aurora_followup_close):
+            button.setIconSize(QSize(find_size, find_size))
+        for button, width in ((self.send_btn, 96), (self.cancel_btn, 78)):
+            button.setMinimumWidth(round(width * scale))
+            button.setFixedHeight(height)
+            icon = round(16 * scale)
+            button.setIconSize(QSize(icon, icon))
+        for button in getattr(self, "_aurora_buttons", {}).values():
+            icon = round(22 * scale)
+            button.setIconSize(QSize(icon, icon))
 
     def _add_aurora_transcript_actions(self, menu: QMenu) -> None:
         transcript_actions = []
@@ -588,7 +629,11 @@ class _PanelNavigationHomeMixin:
             ("close", "×", "aurora.transcript_close", self._close_aurora_transcript_search),
         ):
             button = QPushButton(symbol)
-            button.setObjectName("auroraTool")
+            button.setObjectName("auroraChatControl")
+            icon = _qicon({"previous": "chevron-up", "next": "chevron-down", "close": "close"}[name])
+            if icon is not None:
+                button.setText("")
+                button.setIcon(icon)
             button.setMinimumWidth(40)
             button.setAccessibleName(self._aurora_text(key))
             button.setToolTip(self._aurora_text(key))
@@ -681,7 +726,7 @@ class _PanelNavigationHomeMixin:
         sv.addWidget(self.sessions_list, 1)
         key = "aurora.history_actions"
         history_actions = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
-        history_actions.setObjectName("ghost")
+        history_actions.setObjectName("auroraExport")
         history_menu = QMenu(history_actions)
         self._add_aurora_transcript_actions(history_menu)
         history_menu.addSeparator()
@@ -702,10 +747,10 @@ class _PanelNavigationHomeMixin:
         cv.setSpacing(10)
 
         # Open-WebUI UX: верхняя панель выбора модели, безлимита, режима агента, ветки и артефакта
-        top_bar = FlowLayout(margin=0, spacing=8, combo_padding=0)
+        top_bar = FlowLayout(margin=0, spacing=8, combo_padding=0, center_rows=True)
         history = self._reg_i18n(QPushButton(), "aurora.history_toggle")
         history.setText(self._aurora_text("aurora.history_toggle"))
-        history.setObjectName("auroraTool")
+        history.setObjectName("auroraChatControl")
         history.setCheckable(True)
         history.setToolTip("Ctrl+H")
         history.setChecked(self.cfg.get("ui", {}).get("aurora_chat_history", True) is not False)
@@ -739,7 +784,7 @@ class _PanelNavigationHomeMixin:
 
 
         self.regen_btn = QPushButton("Вариант")
-        self.regen_btn.setObjectName("ghost")
+        self.regen_btn.setObjectName("auroraChatControl")
         _rg_ic = _qicon("refresh")
         if _rg_ic is not None:
             self.regen_btn.setIcon(_rg_ic)
@@ -750,7 +795,7 @@ class _PanelNavigationHomeMixin:
         top_bar.addWidget(self.regen_btn)
 
         self.artifact_toggle_btn = QPushButton("Артефакт")
-        self.artifact_toggle_btn.setObjectName("ghost")
+        self.artifact_toggle_btn.setObjectName("auroraChatControl")
         _ar_ic = _qicon("code")
         if _ar_ic is not None:
             self.artifact_toggle_btn.setIcon(_ar_ic)
@@ -761,7 +806,7 @@ class _PanelNavigationHomeMixin:
         top_bar.addWidget(self.artifact_toggle_btn)
 
         self.copy_last_btn = QPushButton("Копировать")
-        self.copy_last_btn.setObjectName("ghost")
+        self.copy_last_btn.setObjectName("auroraChatControl")
         _cp_ic = _qicon("copy")
         if _cp_ic is not None:
             self.copy_last_btn.setIcon(_cp_ic)
@@ -775,7 +820,7 @@ class _PanelNavigationHomeMixin:
         find_icon = _qicon("search")
         if find_icon is not None:
             find_button.setIcon(find_icon)
-        find_button.setObjectName("ghost")
+        find_button.setObjectName("auroraChatControl")
         find_button.setToolTip("Ctrl+F")
         find_button.clicked.connect(self._focus_aurora_transcript_search)
         top_bar.addWidget(find_button)
@@ -784,19 +829,19 @@ class _PanelNavigationHomeMixin:
         options_icon = _qicon("settings")
         if options_icon is not None:
             options.setIcon(options_icon)
-        options.setObjectName("auroraTool")
+        options.setObjectName("auroraChatControl")
         options.setCheckable(True)
         top_bar.addWidget(options)
         cv.addLayout(top_bar)
 
         options_panel = QFrame()
         options_panel.setObjectName("auroraToolGroup")
-        options_flow = FlowLayout(options_panel, margin=9, spacing=14)
+        options_flow = FlowLayout(options_panel, margin=9, spacing=14, center_rows=True)
         options_flow.addWidget(self.chat_unlimited_cb)
         options_flow.addWidget(self.agent_mode_cb)
         key = "aurora.conversation_export"
         conversation_actions = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
-        conversation_actions.setObjectName("ghost")
+        conversation_actions.setObjectName("auroraExport")
         conversation_menu = QMenu(conversation_actions)
         self._add_aurora_transcript_actions(conversation_menu)
         conversation_actions.setMenu(conversation_menu)
@@ -896,7 +941,7 @@ class _PanelNavigationHomeMixin:
         cf_lbl = QLabel("✦ Дальше:")
         cf_lbl.setStyleSheet("color:#dbc0ee; font-size:11px; font-weight:700; border:none; background:transparent;")
         cf_lay.addWidget(cf_lbl, 0)
-        self.chat_followups_flow = FlowLayout(margin=0, spacing=6)
+        self.chat_followups_flow = FlowLayout(margin=0, spacing=6, center_rows=True)
         cf_lay.addLayout(self.chat_followups_flow, 1)
         self._followup_buttons: list[QPushButton] = []
         cf_close = QPushButton()
@@ -906,10 +951,10 @@ class _PanelNavigationHomeMixin:
             cf_close.setIconSize(QSize(12, 12))
         else:
             cf_close.setText("✕")
-        cf_close.setObjectName("ghost")
+        cf_close.setObjectName("auroraSmallClose")
         cf_close.setCursor(Qt.PointingHandCursor)
         cf_close.setFixedSize(24, 24)
-        cf_close.setStyleSheet("padding: 0px;")
+        self._aurora_followup_close = cf_close
         cf_close.setToolTip("Скрыть предложенные продолжения")
         cf_close.clicked.connect(lambda: self.chat_followups_bar.setVisible(False))
         cf_lay.addWidget(cf_close, 0)
@@ -941,7 +986,6 @@ class _PanelNavigationHomeMixin:
             self.attach_btn.setText("📎")
         self.attach_btn.setObjectName("ghost")
         self.attach_btn.setCursor(Qt.PointingHandCursor)
-        self.attach_btn.setFixedSize(44, 42)
         self.attach_btn.setStyleSheet("padding: 0px;")
         self.attach_btn.setToolTip("Прикрепить файл, документ или изображение (можно также перетащить или вставить Ctrl+V)")
         self.attach_btn.clicked.connect(self._attach_files_clicked)
@@ -954,15 +998,12 @@ class _PanelNavigationHomeMixin:
             self.dictate_chat_btn.setText("📝")
         self.dictate_chat_btn.setObjectName("ghost")
         self.dictate_chat_btn.setCursor(Qt.PointingHandCursor)
-        self.dictate_chat_btn.setFixedSize(44, 42)
         self.dictate_chat_btn.setStyleSheet("padding: 0px;")
         self.dictate_chat_btn.setToolTip("Надиктовать текст в поле ввода (Ctrl+Shift+D для вставки в любое окно)")
         self.dictate_chat_btn.clicked.connect(lambda: self._dictate_clicked("chat"))
         self.input = QLineEdit()
         self._aurora_input = self.input  # compatibility: there is only one draft widget
-        self.input.setMinimumWidth(140)
         self.input.setPlaceholderText("Команды /, агенты @, или файл (Ctrl+V) — Enter отправит")
-        self.input.setFixedHeight(42)
         self.input.setAcceptDrops(True)
         self.input.installEventFilter(self)
         self.input.returnPressed.connect(self._send_from_composer)
@@ -981,8 +1022,6 @@ class _PanelNavigationHomeMixin:
             self.send_btn.setIconSize(QSize(15, 15))
         self.send_btn.setObjectName("auroraSend")
         self.send_btn.setCursor(Qt.PointingHandCursor)
-        self.send_btn.setMinimumWidth(96)
-        self.send_btn.setFixedHeight(42)
         self.send_btn.setStyleSheet("padding: 8px 12px;")
         self.send_btn.clicked.connect(self._send_from_composer)
         self.cancel_btn = QPushButton(i18nmod.tr("btn.stop", getattr(self, "_ui_lang", "ru")))
@@ -992,12 +1031,11 @@ class _PanelNavigationHomeMixin:
             self.cancel_btn.setIconSize(QSize(14, 14))
         self.cancel_btn.setObjectName("danger")
         self.cancel_btn.setCursor(Qt.PointingHandCursor)
-        self.cancel_btn.setMinimumWidth(78)
-        self.cancel_btn.setFixedHeight(42)
         self.cancel_btn.setStyleSheet("padding: 8px 10px;")
         self.cancel_btn.setToolTip("Остановить текущую генерацию ответа и речь")
         self.cancel_btn.clicked.connect(self._cancel_chat)
         self.cancel_btn.setVisible(False)
+        self._resize_aurora_composer()
         row.addWidget(self.attach_btn)
         row.addWidget(self.dictate_chat_btn)
         row.addWidget(self.input, 1)
