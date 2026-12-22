@@ -500,6 +500,9 @@ class _PanelBusRuntimeMixin:
                 self._ui_scale = new_scale
                 self.setUpdatesEnabled(False)
                 self.setStyleSheet(make_qss(new_scale))
+                chat_panel = getattr(self, "_chat_panel", None)
+                if chat_panel is not None:
+                    self._reflow_aurora_chat_actions(chat_panel.width())
                 # v0.9.3: минимум окна растёт вместе с масштабом
                 sc = max(0.8, float(new_scale) / 100.0)
                 self.setMinimumSize(int(860 * sc), int(560 * sc))

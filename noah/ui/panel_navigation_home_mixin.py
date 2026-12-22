@@ -525,9 +525,11 @@ class _PanelNavigationHomeMixin:
             return
         scale = max(.8, self._ui_scale / 100)
         compact = width < 850 * scale
-        if self._aurora_chat_compact == compact and not translated:
+        if (self._aurora_chat_compact == compact and self._aurora_chat_action_scale == scale
+                and not translated):
             return
         self._aurora_chat_compact = compact
+        self._aurora_chat_action_scale = scale
         for button, key in buttons:
             label = self._aurora_text(key)
             button.setAccessibleName(label)
@@ -769,6 +771,7 @@ class _PanelNavigationHomeMixin:
             (options, "aurora.chat_options"),
         )
         self._aurora_chat_compact = None
+        self._aurora_chat_action_scale = None
         self._reflow_aurora_chat_actions(chatw.width())
         self._aurora_chat_options_panel = options_panel
         options_panel.hide()

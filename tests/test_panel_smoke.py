@@ -940,6 +940,25 @@ def test_aurora_chat_find_and_response_controls(panel):
     assert p._aurora_transcript_find.isHidden() and not search.text()
 
 
+def test_aurora_compact_chat_restores_geometry_after_scale_change(panel, monkeypatch):
+    p, _app = panel
+    button = p._aurora_transcript_trigger
+    if button.icon().isNull():
+        from PySide6.QtWidgets import QStyle
+        button.setIcon(button.style().standardIcon(QStyle.SP_FileDialogDetailedView))
+    try:
+        for scale in (100, 125, 100):
+            with monkeypatch.context() as mp:
+                mp.setattr(p, "_ui_scale", scale)
+                p._reflow_aurora_chat_actions(600)
+                assert p._aurora_chat_compact
+                assert button.text() == ""
+                assert button.minimumWidth() == button.maximumWidth() == round(40 * scale / 100)
+                assert p.chat_model_cb.maximumWidth() == round(182 * scale / 100)
+    finally:
+        p._reflow_aurora_chat_actions(p._chat_panel.width(), translated=True)
+
+
 def test_aurora_attachment_tray_keeps_one_draft_and_removes_files_individually(panel, tmp_path, monkeypatch):
     from PySide6.QtWidgets import QFileDialog
 
