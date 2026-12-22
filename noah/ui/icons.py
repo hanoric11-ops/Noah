@@ -87,6 +87,7 @@ _ICONS = {
             '<path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3M9 21h6"/>'),
     "volume": ('<path d="M11 5 6 9H3v6h3l5 4V5Z"/>'
                '<path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/>'),
+    "arrow-left": ('<path d="M19 12H5m6-6-6 6 6 6"/>'),
     "arrow-right": ('<path d="M5 12h14M13 6l6 6-6 6"/>'),
     "chevron-up": ('<path d="m6 15 6-6 6 6"/>'),
     "window-minimize": ('<path d="M5 12h14"/>'),

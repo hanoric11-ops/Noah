@@ -1808,3 +1808,91 @@ def test_aurora_explorer_compact_places_menu_preserves_every_destination(panel, 
     finally:
         p.resize(previous_size)
         p._apply_ui_language(p.cfg.get('ui', {}).get('lang', 'ru'))
+
+
+def test_aurora_explorer_address_and_folder_history_are_keyboard_scoped(panel, tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    p, app = panel
+    child = tmp_path / 'Материалы встречи'
+    child.mkdir()
+    alternate = tmp_path / 'Архив'
+    alternate.mkdir()
+    old_page = p.stack.currentIndex()
+    p.show()
+    p.activateWindow()
+    p._switch_page(p.PAGE_FILES)
+    app.processEvents()
+    p._fs_goto('')
+    assert p._fs_set_root(str(tmp_path))
+    back, forward, up = p._fs_nav_buttons
+    assert back.isEnabled() and up.isEnabled() and not forward.isEnabled()
+
+    p.fs_tree.setFocus()
+    QTest.keyClick(p.fs_tree, Qt.Key_L, Qt.ControlModifier)
+    assert p.fs_address.hasFocus() and p.fs_address.selectedText() == str(tmp_path)
+    p.fs_address.setText(child.name)  # relative to the active folder
+    QTest.keyClick(p.fs_address, Qt.Key_Return)
+    assert p._fs_root_dir == str(child) and p.fs_tree.hasFocus()
+    QTest.keyClick(p.fs_tree, Qt.Key_Left, Qt.AltModifier)
+    assert p._fs_root_dir == str(tmp_path) and forward.isEnabled()
+    QTest.keyClick(p.fs_tree, Qt.Key_Right, Qt.AltModifier)
+    assert p._fs_root_dir == str(child)
+    QTest.keyClick(p.fs_tree, Qt.Key_Up, Qt.AltModifier)
+    assert p._fs_root_dir == str(tmp_path)
+
+    history_before_error = list(p._fs_history)
+    QTest.keyClick(p.fs_tree, Qt.Key_L, Qt.ControlModifier)
+    p.fs_address.setText('folder not present')
+    QTest.keyClick(p.fs_address, Qt.Key_Return)
+    assert not p.fs_navigation_notice.isHidden()
+    assert p._fs_history == history_before_error and p._fs_root_dir == str(tmp_path)
+    QTest.keyClick(p.fs_address, Qt.Key_Escape)
+    assert p.fs_navigation_notice.isHidden() and p.fs_address.text() == str(tmp_path)
+
+    back.click()
+    assert p._fs_root_dir == str(child)
+    assert p._fs_set_root(str(alternate)) and not forward.isEnabled()
+    child.rmdir()
+    back.click()
+    assert p._fs_root_dir == str(tmp_path) and str(child) not in p._fs_history
+    assert p._fs_set_root(str(tmp_path / '.'))
+    assert len(p._fs_history) == len(history_before_error) - 1
+    p._switch_page(old_page)
+
+
+def test_aurora_explorer_context_menu_copies_result_path_without_opening(panel, tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    p, app = panel
+    p.show()
+    p.activateWindow()
+    p._switch_page(p.PAGE_FILES)
+    app.processEvents()
+    target = tmp_path / 'План.txt'
+    p._fs_set_root(str(tmp_path))
+    p.files_search.setText('план')
+    p._files_find_button.click()
+    req = p.bus.sent[-1]
+    p._handle_bus_files_results({'items': [{'name': target.name, 'path': str(target),
+                                           'dir': str(tmp_path)}],
+                                'request_id': req['request_id']}, 'files.results')
+    previous = app.clipboard().text()
+    try:
+        start = len(p.bus.sent)
+        p.files_list.setCurrentRow(0)
+        menu = p._make_files_context_menu(p.files_list, p.files_list.currentIndex(), True)
+        copy = menu.actions()[-1]
+        assert copy.text() == p._aurora_text('aurora.files_copy_path')
+        copy.trigger()
+        menu.deleteLater()
+        assert app.clipboard().text() == str(target) and len(p.bus.sent) == start
+        app.clipboard().clear()
+        p.files_list.setFocus()
+        QTest.keyClick(p.files_list, Qt.Key_C, Qt.ControlModifier | Qt.ShiftModifier)
+        assert app.clipboard().text() == str(target) and len(p.bus.sent) == start
+        assert p.fs_address.text() == str(tmp_path)
+    finally:
+        app.clipboard().setText(previous)

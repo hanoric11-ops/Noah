@@ -260,6 +260,11 @@ QPushButton#auroraChatControl:checked { background: #49345b; color: @TEXT0@; }
 QPushButton#auroraChatControl:hover:hover { background: #382846; color: @TEXT0@; }
 QPushButton#auroraChatControl:focus:focus { border-color: @ACCENT_LIGHT@; }
 QPushButton#auroraChatControl[auroraCompact="true"] { padding: 0; }
+QPushButton#auroraFileNav { background: #2b2038; color: @TEXT1@;
+    border: 1px solid @BORDER@; border-radius: 9px; padding: 0; }
+QPushButton#auroraFileNav:hover { background: #49345b; }
+QPushButton#auroraFileNav:focus { border-color: @ACCENT_LIGHT@; }
+QPushButton#auroraFileNav:disabled { background: transparent; color: @TEXT2@; }
 QPushButton#auroraExport, QPushButton#auroraFilePlaces { background: rgba(70, 53, 94, 0.60); color: @TEXT0@;
     border: 1px solid transparent; border-radius: 13px; padding: 6px 22px 6px 12px; }
 QPushButton#auroraExport:hover, QPushButton#auroraFilePlaces:hover { background: #49345b; }

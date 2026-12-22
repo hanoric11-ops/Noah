@@ -9,6 +9,7 @@ from noah.ui.panel_helpers import (
 
 from pathlib import Path
 from itertools import count
+from os.path import normpath
 from PySide6.QtGui import QKeySequence, QShortcut
 
 from PySide6.QtCore import (Qt, Signal, QObject, QTimer, QPoint, QEvent, QUrl,
@@ -25,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 _FILES_REQUESTS = count(1)
+_EXPLORER_HISTORY_LIMIT = 64
 
 
 class _ExplorerModel(QFileSystemModel):
@@ -58,7 +60,7 @@ class _ExplorerPage(QWidget):
         self.viewport_changed.emit()
 
 
-class _FilesSearchEdit(QLineEdit):
+class _ExplorerLineEdit(QLineEdit):
     def keyPressEvent(self, event) -> None:  # noqa: N802
         if event.key() in (Qt.Key_Return, Qt.Key_Enter):
             self.returnPressed.emit()
@@ -220,6 +222,8 @@ class _PanelFilesMixin:
         v.addWidget(intro)
         self._files_request_id = None
         self._fs_root_dir = ""
+        self._fs_history = [""]
+        self._fs_history_pos = 0
 
         # ---------- быстрые папки: один щелчок — и вы на месте ----------
         places = QWidget()
@@ -273,7 +277,7 @@ class _PanelFilesMixin:
         lv = QVBoxLayout(left)
         lv.setContentsMargins(0, 0, 0, 0)
         lv.setSpacing(8)
-        self.files_search = _FilesSearchEdit()
+        self.files_search = _ExplorerLineEdit()
         key = "aurora.files_query"
         self.files_search.setPlaceholderText(self._aurora_text(key))
         self.files_search.setAccessibleName(self._aurora_text(key))
@@ -371,20 +375,48 @@ class _PanelFilesMixin:
         rv.setContentsMargins(0, 0, 0, 0)
         rv.setSpacing(8)
         arow = QHBoxLayout()
-        b_up = self._reg_i18n(QPushButton(self._aurora_text("aurora.files_up")), "aurora.files_up")
-        icon = _qicon("chevron-up")
-        if icon is not None:
-            b_up.setIcon(icon)
-        b_up.setObjectName("miniGhost")
-        b_up.setCursor(Qt.PointingHandCursor)
-        b_up.clicked.connect(self._fs_up)
-        arow.addWidget(b_up)
-        self.fs_address = QLineEdit()
+        nav_size = round(36 * self._ui_scale / 100)
+        self._fs_nav_buttons = []
+        for key, glyph, icon_name, handler in (
+            ("aurora.files_back", "←", "arrow-left", lambda: self._fs_travel(-1)),
+            ("aurora.files_forward", "→", "arrow-right", lambda: self._fs_travel(1)),
+            ("aurora.files_up", "↑", "chevron-up", self._fs_up),
+        ):
+            button = QPushButton()
+            button.setObjectName("auroraFileNav")
+            button.setFixedSize(nav_size, nav_size)
+            button.setCursor(Qt.PointingHandCursor)
+            label = self._aurora_text(key)
+            button.setToolTip(label)
+            button.setAccessibleName(label)
+            self._reg_i18n(button, key, "tooltip")
+            self._reg_i18n(button, key, "accessible")
+            icon = _qicon(icon_name)
+            if icon is None or icon.isNull():
+                button.setText(glyph)
+            else:
+                button.setIcon(icon)
+            button.clicked.connect(handler)
+            self._fs_nav_buttons.append(button)
+            arow.addWidget(button)
+        self._sync_fs_navigation()
+        self.fs_address = _ExplorerLineEdit()
+        self.fs_address.setPlaceholderText(self._aurora_text("aurora.files_address"))
+        self.fs_address.setAccessibleName(self._aurora_text("aurora.files_location"))
         self._reg_i18n(self.fs_address, "aurora.files_address", "placeholder")
-        self._reg_i18n(self.fs_address, "aurora.files_address", "accessible")
+        self._reg_i18n(self.fs_address, "aurora.files_location", "accessible")
         self.fs_address.returnPressed.connect(self._fs_go_address)
-        self.fs_address.setMinimumHeight(round(36 * self._ui_scale / 100))
-        b_up.setMinimumHeight(round(36 * self._ui_scale / 100))
+        self.fs_address.setMinimumHeight(nav_size)
+        for sequence, target, handler in (
+            ("Alt+Left", w, lambda: self._fs_travel(-1)),
+            ("Alt+Right", w, lambda: self._fs_travel(1)),
+            ("Alt+Up", w, self._fs_up),
+            ("Ctrl+L", w, self._fs_focus_address),
+            ("Esc", self.fs_address, self._fs_restore_address),
+        ):
+            shortcut = QShortcut(QKeySequence(sequence), target)
+            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(handler)
         arow.addWidget(self.fs_address, 1)
         rv.addLayout(arow)
         self.fs_model = _ExplorerModel(self)
@@ -406,8 +438,14 @@ class _PanelFilesMixin:
         for column, example in enumerate(("Длинное имя файла — пример.txt", "999.9 MiB", "text/plain", "22 Dec 2026 15:43:38")):
             header.resizeSection(column, metrics.horizontalAdvance(example) + 28)
         self.fs_tree.setHorizontalScrollMode(QTreeView.ScrollPerPixel)
-        self.fs_tree.clicked.connect(self._fs_tree_clicked)
         self.fs_tree.activated.connect(self._fs_tree_double)
+        for view, is_result in ((self.fs_tree, False), (self.files_list, True)):
+            view.setContextMenuPolicy(Qt.CustomContextMenu)
+            view.customContextMenuRequested.connect(
+                lambda point, widget=view, result=is_result: self._files_context_menu(widget, point, result))
+            copy_shortcut = QShortcut(QKeySequence("Ctrl+Shift+C"), view)
+            copy_shortcut.setContext(Qt.WidgetShortcut)
+            copy_shortcut.activated.connect(lambda result=is_result: self._copy_explorer_path(result))
         self.fs_navigation_notice = QLabel()
         self.fs_navigation_notice.setObjectName("pageSub")
         self.fs_navigation_notice.setWordWrap(True)
@@ -455,24 +493,64 @@ class _PanelFilesMixin:
         self._reflow_explorer_places = reflow_places
         w.viewport_changed.connect(reflow_places)
 
-        # стартовая точка: «Всё» (диски) — как просил хозяин, вся система сразу
-        QTimer.singleShot(0, lambda: self._fs_goto(""))
         return w
 
-    def _fs_set_root(self, path: str, expand: bool = True) -> None:
-        """Перейти в папку: дерево, адресная строка, раскрытие."""
-        p = Path(path) if path else None
-        if p is not None and not p.is_dir():
+    def _fs_set_root(self, path: str, expand: bool = True, *, remember: bool = True) -> bool:
+        """Navigate without altering search results or history on failure."""
+        try:
+            location = Path(path).expanduser() if path else None
+            if location is not None and not location.is_absolute():
+                location = Path(self._fs_root_dir or Path.home()) / location
+            root = normpath(str(location)) if location is not None else ""
+            if root and not Path(root).is_dir():
+                self._set_fs_notice("not_folder", path=path)
+                return False
+        except (OSError, RuntimeError, ValueError):
             self._set_fs_notice("not_folder", path=path)
-            return
+            return False
         self._set_fs_notice(None)
-        self._fs_root_dir = str(p) if p else ""
-        idx = self.fs_model.setRootPath(self._fs_root_dir)
-        self.fs_tree.setRootIndex(idx)
-        self.fs_address.setText(str(p) if p else "")
-        if p is not None and expand:
-            self.fs_tree.expand(idx)
-            self.fs_tree.scrollTo(idx, QTreeView.PositionAtTop)
+        if root != self._fs_root_dir:
+            idx = self.fs_model.setRootPath(root)
+            self.fs_tree.setRootIndex(idx)
+            self._fs_root_dir = root
+            if expand and idx.isValid():
+                self.fs_tree.expand(idx)
+                self.fs_tree.scrollTo(idx, QTreeView.PositionAtTop)
+            if remember:
+                history = self._fs_history[:self._fs_history_pos + 1] + [root]
+                self._fs_history = history[-_EXPLORER_HISTORY_LIMIT:]
+                self._fs_history_pos = len(self._fs_history) - 1
+        self._fs_restore_address()
+        self._sync_fs_navigation()
+        return True
+
+    def _sync_fs_navigation(self) -> None:
+        back, forward, up = self._fs_nav_buttons
+        back.setEnabled(self._fs_history_pos > 0)
+        forward.setEnabled(self._fs_history_pos + 1 < len(self._fs_history))
+        up.setEnabled(bool(self._fs_root_dir))
+
+    def _fs_travel(self, direction: int) -> None:
+        target = self._fs_history_pos + direction
+        while 0 <= target < len(self._fs_history):
+            if self._fs_set_root(self._fs_history[target], remember=False):
+                self._fs_history_pos = target
+                self._sync_fs_navigation()
+                return
+            # Folders that disappeared should not block the rest of the trail.
+            del self._fs_history[target]
+            if target < self._fs_history_pos:
+                self._fs_history_pos -= 1
+                target -= 1
+        self._sync_fs_navigation()
+
+    def _fs_restore_address(self) -> None:
+        self.fs_address.setText(self._fs_root_dir)
+        self._set_fs_notice(None)
+
+    def _fs_focus_address(self) -> None:
+        self.fs_address.setFocus(Qt.ShortcutFocusReason)
+        self.fs_address.selectAll()
 
     def _fs_quick_dir(self, kind: str) -> str:
         """Системная папка по короткому имени (Рабочий стол, Загрузки…)."""
@@ -495,6 +573,39 @@ class _PanelFilesMixin:
             self._set_fs_notice("unavailable")
             return
         self._fs_set_root(path)
+
+    def _copy_explorer_path(self, result: bool) -> None:
+        if result:
+            item = self.files_list.currentItem()
+            path = str(item.data(Qt.UserRole) or "") if item is not None else ""
+        else:
+            index = self.fs_tree.currentIndex()
+            path = self.fs_model.filePath(index) if index.isValid() else ""
+        if path:
+            QApplication.clipboard().setText(path)
+            self._set_fs_notice("path_copied")
+
+    def _files_context_menu(self, view, point, result: bool) -> None:
+        index = view.indexAt(point)
+        if not index.isValid():
+            return
+        view.setCurrentIndex(index)
+        menu = self._make_files_context_menu(view, index, result)
+        try:
+            menu.exec(view.viewport().mapToGlobal(point))
+        finally:
+            menu.deleteLater()
+
+    def _make_files_context_menu(self, view, index, result: bool) -> QMenu:
+        menu = QMenu(view)
+        if result:
+            menu.addAction(self._aurora_text("aurora.files_open"), lambda: self._files_open(False))
+            menu.addAction(self._aurora_text("aurora.files_reveal"), lambda: self._files_open(True))
+        else:
+            menu.addAction(self._aurora_text("aurora.files_open"), lambda: self._fs_tree_double(index))
+        menu.addSeparator()
+        menu.addAction(self._aurora_text("aurora.files_copy_path"), lambda: self._copy_explorer_path(result))
+        return menu
 
     def _set_fs_notice(self, key, **values) -> None:
         self._fs_notice = (key, values) if key else None
@@ -525,11 +636,8 @@ class _PanelFilesMixin:
 
     def _fs_go_address(self) -> None:
         t = self.fs_address.text().strip().strip('"')
-        if t:
-            self._fs_set_root(t)
-
-    def _fs_tree_clicked(self, idx) -> None:
-        self.fs_address.setText(self.fs_model.filePath(idx))
+        if self._fs_set_root(t):
+            self.fs_tree.setFocus(Qt.ShortcutFocusReason)
 
     def _fs_tree_double(self, idx) -> None:
         """Двойной щелчок: папка раскрывается сама, файл — открываем."""
