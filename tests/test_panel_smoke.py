@@ -879,6 +879,38 @@ def test_aurora_saved_history_batches_render_and_rejects_stale_sessions(panel, m
     assert len(p._chat_records) == 80 and "Message 79" in p.chat_view.toPlainText()
 
 
+def test_aurora_transcript_export_uses_only_open_completed_messages(panel, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication, QFileDialog
+
+    p, _ = panel
+    p._clear_chat()
+    menu = p._aurora_history_menu
+    menu.aboutToShow.emit()
+    copy, save = menu.actions()[:2]
+    assert not copy.isEnabled() and not save.isEnabled()
+    p._append_bubble("user", "Запрос")
+    p._append_bubble("assistant", "Ответ")
+    p._chat_records[-1]["trace"] = {"private": "omitted trace"}
+    p._stream_text = "unfinished streamed text"
+    p.input.setText("unsent draft")
+    menu.aboutToShow.emit()
+    assert copy.isEnabled() and save.isEnabled()
+    copy.trigger()
+    exported = QApplication.clipboard().text()
+    assert "Запрос" in exported and "Ответ" in exported
+    assert all(text not in exported for text in ("omitted trace", "unfinished streamed text", "unsent draft"))
+    path = tmp_path / "dialog.txt"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(path), "*.txt"))
+    save.trigger()
+    assert path.read_text(encoding="utf-8") == exported
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: ("", ""))
+    save.trigger()
+    p._copy_last_reply()
+    assert QApplication.clipboard().text() == "Ответ"
+    p.input.clear()
+    p._clear_chat()
+
+
 def test_aurora_empty_chat_is_not_a_model_reply(panel):
     p, app = panel
     p.show()

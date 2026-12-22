@@ -667,6 +667,22 @@ class _PanelNavigationHomeMixin:
         history_actions = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
         history_actions.setObjectName("ghost")
         history_menu = QMenu(history_actions)
+        transcript_actions = []
+        for key, handler in (("aurora.export_copy", self._copy_aurora_transcript),
+                             ("aurora.export_save", self._save_aurora_transcript)):
+            action = history_menu.addAction(self._aurora_text(key))
+            self._reg_i18n(action, key)
+            action.triggered.connect(handler)
+            transcript_actions.append(action)
+
+        def update_history_actions() -> None:
+            available = bool(self._aurora_transcript_text())
+            for action in transcript_actions:
+                action.setEnabled(available)
+
+        history_menu.aboutToShow.connect(update_history_actions)
+        history_menu.addSeparator()
+        self._aurora_history_menu = history_menu
         remove_all = history_menu.addAction(self._aurora_text("chat.delete_all"))
         self._reg_i18n(remove_all, "chat.delete_all")
         remove_all.triggered.connect(self._delete_all_sessions)

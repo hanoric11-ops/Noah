@@ -8,9 +8,9 @@ log = logging.getLogger("noah.ui.panel")
 from noah.ui.theme import ACCENT_LIGHT, ACCENT_TEXT, BG2, TEXT2
 from noah import APP_NAME, BASE_DIR
 from pathlib import Path
-from PySide6.QtWidgets import QApplication, QTextEdit
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QTextEdit
 from PySide6.QtGui import QColor, QDesktopServices, QTextCursor, QTextDocument
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import QIODevice, QSaveFile, Qt, QUrl
 import html
 import re
 import time
@@ -310,11 +310,45 @@ class _PanelChatRenderMixin:
                 self._rebuild_chat_bubbles()
                 self._flush_chat()
 
+    def _aurora_transcript_text(self) -> str:
+        blocks = []
+        for record in getattr(self, "_chat_records", ()):
+            role = record.get("who")
+            text = str(record.get("text") or "").strip()
+            if role not in ("user", "assistant", "noah") or not text:
+                continue
+            label = self._aurora_text("aurora.export_user") if role == "user" else APP_NAME
+            timestamp = record.get("ts")
+            stamp = f" · {self._hhmm(timestamp)}" if timestamp is not None else ""
+            blocks.append(f"{label}{stamp}\n{text}")
+        return "\n\n".join(blocks) + ("\n" if blocks else "")
+
+    def _copy_aurora_transcript(self) -> None:
+        text = self._aurora_transcript_text()
+        if text:
+            QApplication.clipboard().setText(text)
+            self._toast(APP_NAME, self._aurora_text("aurora.export_copied"), 2600)
+
+    def _save_aurora_transcript(self) -> None:
+        text = self._aurora_transcript_text()
+        if not text:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, self._aurora_text("aurora.export_save"),
+                                              "Noah-chat.txt", "*.txt")
+        if not path:
+            return
+        output = QSaveFile(path)
+        data = text.encode("utf-8")
+        if not output.open(QIODevice.WriteOnly) or output.write(data) != len(data) or not output.commit():
+            QMessageBox.warning(self, APP_NAME, self._aurora_text("aurora.export_error"))
+            return
+        self._toast(APP_NAME, self._aurora_text("aurora.export_saved"), 2600)
+
     def _copy_last_reply(self) -> None:
         """Скопировать последний ответ Ноя в буфер обмена."""
         last_txt = ""
         for rec in reversed(getattr(self, "_chat_records", []) or []):
-            if str(rec.get("who") or "") == "noah" and str(rec.get("text") or "").strip():
+            if rec.get("who") in ("noah", "assistant") and str(rec.get("text") or "").strip():
                 last_txt = str(rec.get("text") or "").strip()
                 break
         if not last_txt:
