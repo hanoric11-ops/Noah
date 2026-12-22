@@ -419,13 +419,17 @@ class TitleBar(QFrame):
 
         self.start_btn = QPushButton()
         self.start_btn.setObjectName("auroraStart")
-        self.start_btn.setText("✧")
+        start_icon = _icons.qicon("sparkle", 24, "#dfb8f9")
+        if start_icon is not None:
+            self.start_btn.setIcon(start_icon)
+        else:
+            self.start_btn.setText("✧")
         self.start_btn.setIconSize(QSize(24, 24))
         self.start_btn.setFixedSize(30, 30)
         self.start_btn.setCursor(Qt.PointingHandCursor)
         self.start_btn.setStyleSheet(
             "QPushButton { color: #dfb8f9; font-size: 28px; border: 1px solid transparent; "
-            "border-radius: 6px; background: transparent; }"
+            "border-radius: 6px; background: transparent; padding: 0; }"
             "QPushButton:hover, QPushButton:focus { border-color: #b78de0; }")
         start_text = i18nmod.tr("aurora.start", getattr(panel, "_ui_lang", "ru"))
         self.start_btn.setToolTip(f"{start_text} (Ctrl+0)")

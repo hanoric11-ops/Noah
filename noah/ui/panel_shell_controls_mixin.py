@@ -4,8 +4,9 @@ from __future__ import annotations
 from noah.ui.theme import ACCENT, ACCENT_LIGHT
 from noah import APP_NAME, RESOURCE_DIR, __version__
 from noah.ui.panel_helpers import sphere_pixmap, FlowLayout, _qicon
+from noah.ui.icons import qicon
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QFrame, QScrollArea, QLineEdit, QMenu, QToolButton
-from PySide6.QtGui import QIcon, QColor, QCursor, QPixmap
+from PySide6.QtGui import QAction, QIcon, QColor, QCursor, QPixmap
 from PySide6.QtCore import Qt, QTimer, QSize, QPoint
 from noah import i18n as i18nmod
 
@@ -199,7 +200,7 @@ class _PanelShellControlsMixin:
             QFrame#auroraComposer { background: rgba(70, 53, 94, 178);
                 border: 1px solid #807093; border-radius: 28px; }
             QPushButton#auroraSend { background: #d8aff4; color: #422d56;
-                border-radius: 18px; font-size: 22px; }
+                border-radius: 18px; padding: 0; font-size: 22px; }
             QPushButton#auroraSend:focus { border: 2px solid white; }
             QPushButton#auroraQuick { color: #e9dbfa; background: rgba(22, 15, 33, 150);
                 border: 1px solid #62516e; border-radius: 16px; padding: 7px 13px; }
@@ -238,7 +239,13 @@ class _PanelShellControlsMixin:
             lambda text: self._copy_aurora_draft(self._aurora_input, text))
         self._aurora_input.returnPressed.connect(self._aurora_send)
         composer.addWidget(self._aurora_input, 1)
-        send = QPushButton("→")
+        send = QPushButton()
+        send_icon = qicon("arrow-right", 22, "#422d56")
+        if send_icon is not None:
+            send.setIcon(send_icon)
+            send.setIconSize(QSize(22, 22))
+        else:
+            send.setText("→")
         send.setObjectName("auroraSend")
         send.setFixedSize(36, 36)
         self._reg_i18n(send, "aurora.send", "tooltip")
@@ -358,13 +365,19 @@ class _PanelShellControlsMixin:
 
     def _aurora_tools_menu(self) -> QMenu:
         menu = QMenu(self)
+        # Retain Python wrappers while the owning popup is alive. PySide may
+        # otherwise collect temporary menu wrappers and invalidate their actions.
+        menu._aurora_submenus = []
         for group_key, pages in self._ALL_GROUPS_SPEC:
-            submenu = menu.addMenu(self._aurora_text(group_key))
+            submenu = QMenu(self._aurora_text(group_key), menu)
+            menu.addMenu(submenu)
+            menu._aurora_submenus.append(submenu)
             for page, icon, label in pages:
                 if page in (self.PAGE_CHAT, self.PAGE_SETTINGS):
                     continue
                 key = self._PAGE_I18N_KEYS.get(page)
-                action = submenu.addAction(self._aurora_text(key) if key else label)
+                action = QAction(self._aurora_text(key) if key else label, submenu)
+                submenu.addAction(action)
                 icon_value = _qicon(icon)
                 if icon_value is not None:
                     action.setIcon(icon_value)
@@ -372,7 +385,9 @@ class _PanelShellControlsMixin:
                 action.setCheckable(True)
                 action.setChecked(page == self.stack.currentIndex())
                 action.triggered.connect(lambda checked=False, idx=page: self._switch_page(idx))
-        profile = menu.addMenu(self._aurora_text("aurora.switch_profile"))
+        profile = QMenu(self._aurora_text("aurora.switch_profile"), menu)
+        menu.addMenu(profile)
+        menu._aurora_submenus.append(profile)
         self._populate_profile_menu(profile)
         classic = menu.addAction(self._aurora_text("aurora.classic"))
         classic.setCheckable(True)

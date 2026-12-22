@@ -12,7 +12,7 @@ class _Signal:
 
 
 class _Action:
-    def __init__(self, text):
+    def __init__(self, text, owner=None):
         self.text = text
         self.page = None
         self.checked = False
@@ -30,18 +30,17 @@ class _Action:
 
 
 class _Menu:
-    def __init__(self, owner):
-        self.owner = owner
+    def __init__(self, title_or_owner, parent=None):
+        self.title = title_or_owner if parent is not None else ""
+        self.owner = parent or title_or_owner
         self.groups = []
         self.actions = []
 
-    def addMenu(self, label):
-        submenu = _Menu(self.owner)
-        self.groups.append((label, submenu))
-        return submenu
+    def addMenu(self, submenu):
+        self.groups.append((submenu.title, submenu))
 
-    def addAction(self, text):
-        action = _Action(text)
+    def addAction(self, value):
+        action = value if isinstance(value, _Action) else _Action(value)
         self.actions.append(action)
         return action
 
@@ -56,7 +55,7 @@ def test_aurora_catalog_localizes_and_routes_every_legacy_tool():
                 constants[name] = ast.literal_eval(node.value)
     method = next(node for node in ast.walk(tree)
                   if isinstance(node, ast.FunctionDef) and node.name == "_aurora_tools_menu")
-    namespace = {"QMenu": _Menu, "_qicon": lambda _icon: None}
+    namespace = {"QMenu": _Menu, "QAction": _Action, "_qicon": lambda _icon: None}
     exec(compile(ast.Module(body=[method], type_ignores=[]), "aurora_catalog", "exec"), namespace)
     selected = []
     panel = SimpleNamespace(
