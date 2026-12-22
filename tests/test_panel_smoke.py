@@ -743,6 +743,26 @@ def test_aurora_section_path_and_empty_search_recovery(panel):
     assert p._aurora_tools_empty_card.isHidden()
 
 
+def test_aurora_recent_tools_are_unique_and_do_not_affect_search(panel):
+    p, _ = panel
+    pages = list(p._aurora_tool_buttons)[:5]
+    for page in pages:
+        p._switch_page(page)
+    p._switch_page(pages[2])
+    p._focus_aurora_tools()
+    assert p._aurora_recent_pages == [pages[2], pages[4], pages[3], pages[1]]
+    assert not p._aurora_recent_group.isHidden()
+    assert p._aurora_tools_count.text() == "20 / 20"
+    search = p._aurora_tools_search
+    search.setText(p._aurora_tool_buttons[pages[2]].text())
+    assert p._aurora_recent_group.isHidden()
+    search.clear()
+    assert not p._aurora_recent_group.isHidden()
+    p._aurora_recent_buttons[1].click()
+    assert p.stack.currentIndex() == pages[4]
+    assert p._aurora_recent_pages[0] == pages[4]
+
+
 def test_aurora_background_is_shared_across_sections(panel):
     p, app = panel
     p.show()

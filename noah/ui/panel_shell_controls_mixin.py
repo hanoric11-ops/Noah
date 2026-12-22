@@ -348,6 +348,25 @@ class _PanelShellControlsMixin:
         listing = QVBoxLayout(content)
         listing.setContentsMargins(0, 0, 10, 0)
         listing.setSpacing(12)
+        recent = QFrame()
+        recent.setObjectName("auroraToolGroup")
+        self._aurora_recent_group = recent
+        self._aurora_recent_pages: list[int] = []
+        recent_box = QVBoxLayout(recent)
+        key = "aurora.tools_recent"
+        recent_heading = self._reg_i18n(QLabel(self._aurora_text(key)), key)
+        recent_heading.setObjectName("groupTitle")
+        recent_box.addWidget(recent_heading)
+        recent_flow = FlowLayout(margin=0, spacing=8)
+        self._aurora_recent_buttons = []
+        for slot in range(4):
+            button = QPushButton()
+            button.setObjectName("auroraTool")
+            button.clicked.connect(lambda _=False, index=slot: self._open_recent_aurora_tool(index))
+            recent_flow.addWidget(button)
+            self._aurora_recent_buttons.append(button)
+        recent_box.addLayout(recent_flow)
+        listing.addWidget(recent)
         self._aurora_tool_buttons = {}
         self._aurora_tool_groups = []
         for group_key, pages in self._ALL_GROUPS_SPEC:
@@ -456,6 +475,29 @@ class _PanelShellControlsMixin:
         self._aurora_tools_count.setText(f"{count} / {len(self._aurora_tool_buttons)}")
         self._aurora_tools_empty.setVisible(count == 0)
         self._aurora_tools_empty_card.setVisible(count == 0)
+        self._refresh_recent_aurora_tools()
+
+    def _open_recent_aurora_tool(self, index: int) -> None:
+        if index < len(self._aurora_recent_pages):
+            self._switch_page(self._aurora_recent_pages[index])
+
+    def _remember_aurora_tool(self, page: int) -> None:
+        if page not in getattr(self, "_aurora_tool_buttons", {}):
+            return
+        self._aurora_recent_pages = [page, *[p for p in self._aurora_recent_pages if p != page]][:4]
+        self._refresh_recent_aurora_tools()
+
+    def _refresh_recent_aurora_tools(self) -> None:
+        pages = self._aurora_recent_pages
+        for index, button in enumerate(self._aurora_recent_buttons):
+            if index < len(pages):
+                source = self._aurora_tool_buttons[pages[index]]
+                button.setText(source.text())
+                button.setIcon(source.icon())
+                button.show()
+            else:
+                button.hide()
+        self._aurora_recent_group.setVisible(bool(pages) and not self._aurora_tools_search.text().strip())
 
     def _build_aurora_navigation(self) -> QWidget:
         dock = QFrame()

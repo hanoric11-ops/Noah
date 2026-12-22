@@ -216,6 +216,7 @@ class _PanelNavigationHomeMixin:
             self._set_aurora_dialogue(welcome)
         self.stack.setCurrentIndex(idx)
         self._sync_aurora_navigation(idx)
+        self._remember_aurora_tool(idx)
         backdrop = getattr(self, "_aurora_backdrop", None)
         if backdrop is not None:
             backdrop.set_aurora_section(welcome=welcome, dialogue=idx == self.PAGE_CHAT)
