@@ -1386,3 +1386,28 @@ def test_aurora_flow_rows_center_different_controls_without_double_margins(panel
     layout.setGeometry(QRect(0, 0, 155, 44))
     assert layout.heightForWidth(155) == 2 * 7 + 30
     assert short.geometry().center().y() == next_row.geometry().center().y()
+
+
+def test_aurora_tools_starters_open_real_routes_and_do_not_duplicate_search_results(panel):
+    p, app = panel
+    p.show()
+    p._focus_aurora_tools()
+    p._reset_aurora_tools_search()
+    app.processEvents()
+    count = len(p._aurora_tool_buttons)
+    assert p._aurora_tools_count.text() == f"{count} / {count}"
+    assert p._aurora_tool_starters.isVisible()
+    for page, button in p._aurora_starter_buttons.items():
+        assert page in p._aurora_tool_buttons and button.isVisible()
+        button.click()
+        assert p.stack.currentIndex() == page
+        p._aurora_section_back.click()
+        assert p.stack.currentIndex() == p.PAGE_AURORA_TOOLS
+        p._aurora_tools_search.setText(button.text())
+        assert p._aurora_tool_starters.isHidden()
+        assert p._matching_aurora_tools() == [p._aurora_tool_buttons[page]]
+        assert p._aurora_tools_count.text() == f"1 / {count}"
+        p._open_single_aurora_tool()
+        assert p.stack.currentIndex() == page
+        p._aurora_section_back.click()
+        p._reset_aurora_tools_search()

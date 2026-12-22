@@ -319,6 +319,35 @@ class _PanelShellControlsMixin:
         self.chat_model_cb.setFocus()
         self.chat_model_cb.showPopup()
 
+    def _build_aurora_tool_starters(self) -> QWidget:
+        panel = QWidget()
+        box = QVBoxLayout(panel)
+        box.setContentsMargins(0, 0, 0, 0)
+        key = "aurora.tools_starters"
+        heading = self._reg_i18n(QLabel(self._aurora_text(key)), key)
+        heading.setObjectName("groupTitle")
+        box.addWidget(heading)
+        cards = FlowLayout(spacing=10, center_rows=True)
+        self._aurora_starter_buttons = {}
+        for page, icon, key in (
+            (self.PAGE_FILES, "folder", "aurora.starter_files"),
+            (self.PAGE_REMIND, "clock", "aurora.starter_reminders"),
+            (self.PAGE_STUDIO, "image", "aurora.starter_studio"),
+        ):
+            button = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
+            button.setObjectName("auroraStarter")
+            button.setCursor(Qt.PointingHandCursor)
+            image = _qicon(icon, 32)
+            if image is not None:
+                button.setIcon(image)
+                size = round(24 * self._ui_scale / 100)
+                button.setIconSize(QSize(size, size))
+            button.clicked.connect(lambda _checked=False, target=page: self._switch_page(target))
+            cards.addWidget(button)
+            self._aurora_starter_buttons[page] = button
+        box.addLayout(cards)
+        return panel
+
     def _build_aurora_tools_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -327,10 +356,18 @@ class _PanelShellControlsMixin:
         title = self._reg_i18n(QLabel(self._aurora_text("aurora.tools")), "aurora.tools")
         title.setObjectName("page")
         header = QHBoxLayout()
-        header.addWidget(title, 1)
+        heading = QVBoxLayout()
+        heading.setSpacing(3)
+        heading.addWidget(title)
+        key = "aurora.tools_intro"
+        intro = self._reg_i18n(QLabel(self._aurora_text(key)), key)
+        intro.setObjectName("pageSub")
+        intro.setWordWrap(True)
+        heading.addWidget(intro)
+        header.addLayout(heading, 1)
         self._aurora_tools_count = QLabel()
         self._aurora_tools_count.setObjectName("auroraToolCount")
-        header.addWidget(self._aurora_tools_count)
+        header.addWidget(self._aurora_tools_count, 0, Qt.AlignTop)
         layout.addLayout(header)
         search = self._reg_i18n(QLineEdit(), "aurora.tools_search", "placeholder")
         search.setPlaceholderText(self._aurora_text("aurora.tools_search"))
@@ -356,6 +393,8 @@ class _PanelShellControlsMixin:
         listing = QVBoxLayout(content)
         listing.setContentsMargins(0, 0, 10, 0)
         listing.setSpacing(12)
+        self._aurora_tool_starters = self._build_aurora_tool_starters()
+        listing.addWidget(self._aurora_tool_starters)
         recent = QFrame()
         recent.setObjectName("auroraToolGroup")
         self._aurora_recent_group = recent
@@ -399,7 +438,7 @@ class _PanelShellControlsMixin:
                     button.setIcon(image)
                 button.clicked.connect(lambda _=False, idx=page_id: self._switch_page(idx))
                 flow.addWidget(button)
-                buttons.append(button)
+                buttons.append((page_id, button))
                 self._aurora_tool_buttons[page_id] = button
             box.addLayout(flow)
             listing.addWidget(group)
@@ -489,11 +528,14 @@ class _PanelShellControlsMixin:
         words = catalog_search_text(query).split()
         count = 0
         category = self._aurora_tools_categories.checkedId()
+        self._aurora_tool_starters.setVisible(category == 0 and not words)
         for index, (group, heading, buttons) in enumerate(self._aurora_tool_groups, start=1):
             in_category = category in (0, index)
             visible = False
-            for button in buttons:
-                label = catalog_search_text(f"{heading.text()} {button.text()}")
+            for page_id, button in buttons:
+                starter = self._aurora_starter_buttons.get(page_id)
+                action = starter.text() if starter is not None else ""
+                label = catalog_search_text(f"{heading.text()} {button.text()} {action}")
                 match = in_category and all(word in label for word in words)
                 button.setVisible(match)
                 visible |= match

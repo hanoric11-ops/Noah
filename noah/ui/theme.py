@@ -235,6 +235,13 @@ QLabel#auroraToolCount {
     border-radius: 14px; padding: 6px 12px;
 }
 QPushButton#auroraTool:checked { background: rgba(113, 77, 146, 0.48); color: @TEXT0@; }
+QPushButton#auroraStarter {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #49345b, stop:1 #2e223e);
+    border: 1px solid transparent; border-radius: 18px; padding: 12px 17px;
+    min-height: 32px; text-align: left; color: @TEXT0@;
+}
+QPushButton#auroraStarter:hover { background: #534067; }
+QPushButton#auroraStarter:focus { border-color: @ACCENT_LIGHT@; }
 QPushButton#auroraChatControl {
     background: rgba(43, 32, 56, 0.82); color: @TEXT1@;
     border: 1px solid transparent; border-radius: 14px;
