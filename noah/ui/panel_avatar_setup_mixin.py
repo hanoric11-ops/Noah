@@ -251,17 +251,8 @@ class _PanelAvatarSetupMixin(_PanelAvatarProvisioningMixin):
                     self._side_speak.setText(i18nmod.tr("btn.speak", code))
             except Exception:
                 pass
-        if hasattr(self, "input") and self.input is not None:
-            try:
-                self.input.setPlaceholderText(i18nmod.tr("chat.placeholder", code))
-            except Exception:
-                pass
-        if hasattr(self, "send_btn") and self.send_btn is not None:
-            try:
-                self.send_btn.setText(i18nmod.tr("btn.send", code))
-                self.send_btn.adjustSize()
-            except Exception:
-                pass
+        if hasattr(self, "input") and hasattr(self, "send_btn"):
+            self._style_aurora_composer()
         if hasattr(self, "cancel_btn") and self.cancel_btn is not None:
             try:
                 self.cancel_btn.setText(i18nmod.tr("btn.stop", code))

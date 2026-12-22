@@ -114,7 +114,7 @@ def test_every_page_opens(panel):
     for i in range(p.stack.count()):
         p._switch_page(i)
         app.processEvents()
-        assert p.stack.currentIndex() == i
+        assert p.stack.currentIndex() == (p.PAGE_CHAT if i == p.PAGE_AURORA else i)
 
 
 def test_settings_whitelist_is_text(panel):
@@ -459,7 +459,7 @@ def test_aurora_navigation_preserves_all_existing_pages(panel):
     assert p._sidebar_widget.isHidden()
     assert p._side_ears.parentWidget() is p.titlebar
     p.titlebar.start_btn.click()
-    assert p.stack.currentIndex() == p.PAGE_AURORA
+    assert p.stack.currentIndex() == p.PAGE_CHAT and p._aurora_welcome
     assert p.titlebar.utility_bar.isHidden()
     assert not p._side_ears.isHidden()
     p._aurora_buttons["chat"].click()
@@ -494,12 +494,16 @@ def test_aurora_navigation_preserves_all_existing_pages(panel):
 def test_aurora_uses_existing_chat_draft_and_send_route(panel):
     p, _app = panel
     p.titlebar.start_btn.click()
+    active_page = p.stack.currentWidget()
+    assert p._aurora_input is p.input
     p.input.setText("Черновик")
     assert p._aurora_input.text() == "Черновик"
     p._aurora_input.setText("Запрос из Aurora")
     p._aurora_input.returnPressed.emit()
     sent = [m for m in p.bus.sent if m.get("type") == "chat.user"]
     assert sent[-1]["text"] == "Запрос из Aurora"
+    assert p.stack.currentWidget() is active_page
+    assert not p._aurora_welcome
     assert p.stack.currentIndex() == p.PAGE_CHAT
     assert p._aurora_buttons["chat"].isChecked()
     assert not p.input.text() and not p._aurora_input.text()
@@ -553,6 +557,7 @@ def test_aurora_header_keeps_controls_at_small_window_width(panel):
     p, app = panel
     original_qss = p.styleSheet()
     p._switch_page(p.PAGE_CHAT)
+    p._focus_search()
     try:
         for scale in (80, 100, 140):
             p.setStyleSheet(make_qss(scale))
@@ -574,7 +579,7 @@ def _aurora_restart_phase(phase, exit_route):
     from noah import config
 
     with _open_panel(persist=True) as (p, app):
-        assert p.stack.currentIndex() == p.PAGE_AURORA
+        assert p.stack.currentIndex() == p.PAGE_CHAT and p._aurora_welcome
         if phase == "write":
             assert p._sidebar_widget.isHidden()
             assert p._command_dock.isHidden()
@@ -629,7 +634,7 @@ def test_aurora_keyboard_routes_focus_the_composer(panel):
     shortcuts = {item.key().toString(QKeySequence.PortableText): item
                  for item in p.findChildren(QShortcut)}
     shortcuts["Ctrl+0"].activated.emit()
-    assert p.stack.currentIndex() == p.PAGE_AURORA
+    assert p.stack.currentIndex() == p.PAGE_CHAT and p._aurora_welcome
     assert p.focusWidget() is p._aurora_input
     assert p._aurora_input.accessibleName() == tr("aurora.placeholder", p._ui_lang)
     shortcuts["Ctrl+2"].activated.emit()
@@ -657,7 +662,7 @@ def test_aurora_chat_uses_real_qt_message_cards(panel):
     p._switch_page(p.PAGE_AURORA)
     assert p._aurora_backdrop._landing
     p._switch_page(p.PAGE_CHAT)
-    assert not p._aurora_backdrop._landing
+    assert p._aurora_backdrop._landing and not p._aurora_backdrop._welcome
 
 
 def test_aurora_tools_directory_exposes_every_legacy_section(panel):
@@ -682,3 +687,30 @@ def test_aurora_tools_directory_exposes_every_legacy_section(panel):
             p._aurora_buttons["tools"].click()
     finally:
         search.clear()
+
+
+def test_aurora_background_keeps_proportions_and_can_pause(panel):
+    from PySide6.QtTest import QTest
+    from noah.ui.panel_components import Backdrop
+
+    _, _app = panel
+    backdrop = Backdrop()
+    try:
+        backdrop.resize(1010, 680)
+        backdrop.set_aurora_landing(True)
+        backdrop.show()
+        backdrop.grab()
+        a, b = backdrop._scene.size(), backdrop._scene_cache.size()
+        assert b.width() > 0 and b.height() > 0
+        assert abs(a.width() * b.height() - a.height() * b.width()) <= a.width()
+        assert backdrop._ambient_timer.isActive()
+        before = backdrop._phase
+        QTest.qWait(120)
+        assert backdrop._phase != before
+        backdrop.set_ambient_motion(False)
+        assert not backdrop._ambient_timer.isActive()
+        backdrop.set_ambient_motion(True)
+        backdrop.hide()
+        assert not backdrop._ambient_timer.isActive()
+    finally:
+        backdrop.close()

@@ -192,7 +192,7 @@ class _PanelShellControlsMixin:
         page.setStyleSheet("""
             QLabel#auroraGreeting { color: #f5eaff; font-family: Georgia, serif; font-size: 59px; font-weight: 400; }
             QPushButton#auroraQuick { color: #e9dbfa; background: rgba(22, 15, 33, 150);
-                border: 1px solid #62516e; border-radius: 16px; padding: 7px 13px; }
+                border: 1px solid rgba(216, 175, 244, 0.20); border-radius: 15px; padding: 7px 13px; }
             QPushButton#auroraQuick:hover, QPushButton#auroraQuick:focus { border-color: #d8aff4; }
             QLineEdit#auroraInput { background: transparent; color: #f5eaff;
                 border: none; padding: 8px 12px; font-size: 17px; }
@@ -209,41 +209,9 @@ class _PanelShellControlsMixin:
         greeting.setObjectName("auroraGreeting")
         greeting.setWordWrap(True)
         content.addWidget(greeting)
-        frame = QFrame()
-        frame.setObjectName("auroraComposer")
-        composer = QHBoxLayout(frame)
-        composer.setContentsMargins(10, 7, 10, 7)
-        prefix = QLabel("✧")
-        prefix.setStyleSheet("color: #dbc2ed; font-size: 23px;")
-        composer.addWidget(prefix)
-        self._aurora_input = QLineEdit()
-        self._aurora_input.setObjectName("auroraInput")
-        self._aurora_input.setPlaceholderText(self._aurora_text("aurora.placeholder"))
-        self._aurora_input.setAccessibleName(self._aurora_text("aurora.placeholder"))
-        self._reg_i18n(self._aurora_input, "aurora.placeholder", "accessible")
-        self._reg_i18n(self._aurora_input, "aurora.placeholder", "placeholder")
-        self._aurora_input.textChanged.connect(
-            lambda text: self._copy_aurora_draft(self.input, text))
-        self.input.textChanged.connect(
-            lambda text: self._copy_aurora_draft(self._aurora_input, text))
-        self._aurora_input.returnPressed.connect(self._aurora_send)
-        composer.addWidget(self._aurora_input, 1)
-        send = QPushButton()
-        send_icon = qicon("arrow-right", 22, "#422d56")
-        if send_icon is not None:
-            send.setIcon(send_icon)
-            send.setIconSize(QSize(22, 22))
-        else:
-            send.setText("→")
-        send.setObjectName("auroraSend")
-        send.setFixedSize(36, 36)
-        self._reg_i18n(send, "aurora.send", "tooltip")
-        self._reg_i18n(send, "aurora.send", "accessible")
-        send.setAccessibleName(self._aurora_text("aurora.send"))
-        send.setToolTip(self._aurora_text("aurora.send"))
-        send.clicked.connect(self._aurora_send)
-        composer.addWidget(send)
-        content.addWidget(frame)
+        self._aurora_composer_slot = QVBoxLayout()
+        self._aurora_composer_slot.setContentsMargins(0, 0, 0, 0)
+        content.addLayout(self._aurora_composer_slot)
         shortcuts = QWidget()
         shortcut_layout = FlowLayout(shortcuts, margin=0, spacing=8)
         for key, icon, callback in (
@@ -273,10 +241,43 @@ class _PanelShellControlsMixin:
         layout.addStretch()
         return page
 
-    @staticmethod
-    def _copy_aurora_draft(target: QLineEdit, text: str) -> None:
-        if target.text() != text:
-            target.setText(text)
+    def _set_aurora_dialogue(self, welcome: bool) -> None:
+        """The greeting and transcript share one page and one real composer."""
+        if getattr(self, "_aurora_welcome", None) == welcome:
+            return
+        focus = self.input.hasFocus()
+        self._aurora_welcome = welcome
+        slot = self._aurora_composer_slot if welcome else self._conversation_composer_slot
+        slot.addWidget(self._chat_composer)
+        self._aurora_dialogue_view.setCurrentWidget(
+            self._aurora_welcome_page if welcome else self._aurora_conversation_page)
+        self._chat_composer.show()
+        for button in (self.attach_btn, self.dictate_chat_btn):
+            button.setVisible(not welcome)
+        self._style_aurora_composer()
+        if focus:
+            self.input.setFocus()
+
+    def _style_aurora_composer(self) -> None:
+        welcome = bool(getattr(self, "_aurora_welcome", False))
+        label = self._aurora_text("aurora.placeholder" if welcome else "chat.placeholder")
+        self.input.setObjectName("auroraInput" if welcome else "auroraChatInput")
+        self.input.setPlaceholderText(label)
+        self.input.setAccessibleName(label)
+        self.send_btn.setText("" if welcome else self._aurora_text("btn.send"))
+        self.send_btn.setMinimumWidth(42 if welcome else 96)
+        self.send_btn.setMaximumWidth(42 if welcome else 16777215)
+        icon = qicon("arrow-right" if welcome else "send", 19, "#422d56")
+        if icon is not None:
+            self.send_btn.setIcon(icon)
+        self.send_btn.setAccessibleName(self._aurora_text("aurora.send"))
+        self.send_btn.setToolTip(self._aurora_text("aurora.send"))
+
+    def _send_from_composer(self) -> None:
+        if getattr(self, "_aurora_welcome", False):
+            self._aurora_send()
+        else:
+            self._send()
 
     def _focus_aurora_start(self) -> None:
         self._switch_page(self.PAGE_AURORA)
@@ -416,7 +417,7 @@ class _PanelShellControlsMixin:
         dock = QFrame()
         dock.setObjectName("auroraDock")
         dock.setStyleSheet("""
-            QFrame#auroraDock { background: #24192f; border: 1px solid #51415e; border-radius: 34px; }
+            QFrame#auroraDock { background: #24192f; border: 1px solid rgba(216, 175, 244, 0.22); border-radius: 34px; }
             QToolButton { background: transparent; color: #d8c8e7; border: 1px solid transparent;
                           border-radius: 21px; padding: 7px 12px; }
             QToolButton:checked { background: #40304f; color: #f6e9ff; }

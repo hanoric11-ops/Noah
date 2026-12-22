@@ -620,7 +620,7 @@ class _PanelSettingsMixin:
             self.cb_confirm_all, self.cb_privacy, self.cb_auto_adapt, self.cb_allow_safe_sites, self.cb_ss_on, self.cb_vision_on,
             self.cb_wake, self.cb_stt_gigaam, self.cb_speaches_on, self.cb_relay_on,
             self.cb_avatar, self.cb_avatar_pin,
-            self.cb_glow, self.cb_bubble, self.cb_voice_rem, self.cb_voice_in,
+            self.cb_glow, self.cb_aurora_motion, self.cb_bubble, self.cb_voice_rem, self.cb_voice_in,
             self.cb_tray, self.cb_island, self.cb_island_minimal, self.cb_island_pet,
             self.cb_island_fs_hide, self.cb_weather_auto, self.cb_companion_life,
             self.cb_proactive_followups, self.cb_proactive_avatar,

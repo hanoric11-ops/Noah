@@ -266,6 +266,7 @@ DEFAULTS: dict = {
         "avatar_click_through": True,# мышь проходит насквозь мимо силуэта эмблемы
         "welcome_wizard_done": False,# мастер первичных настроек и согласия выполнен
         "clip_history": True,        # локальная история буфера обмена («помнит буфер»)
+        "aurora_motion": True,      # slow ambient light behind the unified dialog
         "cursor_glow": True,         # v0.9.1: мягкое свечение рядом с курсором (наш «огонёк»)
         "notify_bubble": True,       # v0.9.2: облачко уведомления у аватара, висит до закрытия
         "voice_reminders": True,     # v0.9.4: озвучивать сработавшие напоминания голосом

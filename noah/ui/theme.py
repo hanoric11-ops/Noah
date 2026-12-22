@@ -206,8 +206,8 @@ QTextBrowser#auroraTranscript { background: transparent; border: none; padding: 
 /* Shared glass composer, used on landing and in the dialog. */
 QFrame#auroraComposer {
     background: rgba(70, 53, 94, 178);
-    border: 1px solid #807093;
-    border-radius: 24px;
+    border: 1px solid rgba(216, 175, 244, 0.34);
+    border-radius: 27px;
 }
 QFrame#auroraComposer QLineEdit, QFrame#auroraComposer QLineEdit:focus {
     background: transparent; border: none; color: @TEXT0@; padding: 8px 12px;

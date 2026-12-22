@@ -333,6 +333,8 @@ class _PanelBusRuntimeMixin:
             if self.avatar is not None and hasattr(self.avatar, "set_proactive_initiative"):
                 self.avatar.set_proactive_initiative(_pa)
         cfg["ui"]["cursor_glow"] = self.cb_glow.isChecked()
+        if hasattr(self, "cb_aurora_motion"):
+            cfg["ui"]["aurora_motion"] = self.cb_aurora_motion.isChecked()
         cfg["ui"]["notify_bubble"] = self.cb_bubble.isChecked()
         # v0.9.4: голос — рот и уши (применяем сразу, без перезапуска)
         cfg["ui"]["voice_reminders"] = self.cb_voice_rem.isChecked()
@@ -504,6 +506,9 @@ class _PanelBusRuntimeMixin:
                 self.update()
         except Exception:
             pass
+        backdrop = getattr(self, "_aurora_backdrop", None)
+        if backdrop is not None:
+            backdrop.set_ambient_motion(bool(cfg.get("ui", {}).get("aurora_motion", True)))
         # свет у курсора — включается/выключается сразу, без перезапуска
         try:
             want_glow = bool(cfg.get("ui", {}).get("cursor_glow", True))

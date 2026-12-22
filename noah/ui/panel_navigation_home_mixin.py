@@ -156,7 +156,7 @@ class _PanelNavigationHomeMixin:
         self.stack.addWidget(self._mind_pro_page())   # 19 «Разум PRO»
         self.stack.addWidget(self._avatar_page())     # 20 «Персонаж»
         self.stack.addWidget(self._support_page())    # 21 «Поддержка»
-        self.stack.addWidget(self._build_aurora_page())  # 22; existing IDs stay stable
+        self.stack.addWidget(QWidget())  # 22: legacy Aurora route, delegated to PAGE_CHAT
         self.stack.addWidget(self._build_aurora_tools_page())  # 23
         wv.addWidget(self.stack, 1)
         return wrap
@@ -209,14 +209,19 @@ class _PanelNavigationHomeMixin:
     def _switch_page(self, idx: int) -> None:
         if not 0 <= idx < self.stack.count():
             return
+        welcome = idx == self.PAGE_AURORA
+        unified = getattr(self, "_aurora_dialogue_view", None) is not None
+        if unified and idx in (self.PAGE_AURORA, self.PAGE_CHAT):
+            idx = self.PAGE_CHAT
+            self._set_aurora_dialogue(welcome)
         self.stack.setCurrentIndex(idx)
         self._sync_aurora_navigation(idx)
         backdrop = getattr(self, "_aurora_backdrop", None)
         if backdrop is not None:
-            backdrop.set_aurora_landing(idx == self.PAGE_AURORA)
+            backdrop.set_aurora_landing(idx == self.PAGE_CHAT, welcome=welcome)
         titlebar = getattr(self, "titlebar", None)
         if titlebar is not None:
-            titlebar.set_aurora_landing(idx == self.PAGE_AURORA)
+            titlebar.set_aurora_landing(idx == self.PAGE_CHAT and unified)
         hub = getattr(self, "_page_to_hub", {}).get(idx, idx)
         for b in self.nav_buttons:
             b.setChecked(int(b.property("page") or 0) == hub)
@@ -770,12 +775,13 @@ class _PanelNavigationHomeMixin:
         self.dictate_chat_btn.setToolTip("Надиктовать текст в поле ввода (Ctrl+Shift+D для вставки в любое окно)")
         self.dictate_chat_btn.clicked.connect(lambda: self._dictate_clicked("chat"))
         self.input = QLineEdit()
+        self._aurora_input = self.input  # compatibility: there is only one draft widget
         self.input.setMinimumWidth(140)
         self.input.setPlaceholderText("Команды /, агенты @, или файл (Ctrl+V) — Enter отправит")
         self.input.setFixedHeight(42)
         self.input.setAcceptDrops(True)
         self.input.installEventFilter(self)
-        self.input.returnPressed.connect(self._send)
+        self.input.returnPressed.connect(self._send_from_composer)
         _slash_comp = QCompleter(
             ["/agent ", "/план ", "/код ", "/схема ", "/стиль ",
              "@researcher ", "@coder ", "@planner ", "@reviewer ", "@executor "],
@@ -794,7 +800,7 @@ class _PanelNavigationHomeMixin:
         self.send_btn.setMinimumWidth(96)
         self.send_btn.setFixedHeight(42)
         self.send_btn.setStyleSheet("padding: 8px 12px;")
-        self.send_btn.clicked.connect(lambda _=False: self._send())
+        self.send_btn.clicked.connect(self._send_from_composer)
         self.cancel_btn = QPushButton(i18nmod.tr("btn.stop", getattr(self, "_ui_lang", "ru")))
         _cn_ic = _qicon("stop")
         if _cn_ic is not None:
@@ -813,7 +819,11 @@ class _PanelNavigationHomeMixin:
         row.addWidget(self.input, 1)
         row.addWidget(self.cancel_btn)
         row.addWidget(self.send_btn)
-        cv.addWidget(composer)
+        self._chat_composer = composer
+        self._conversation_composer_slot = QVBoxLayout()
+        self._conversation_composer_slot.setContentsMargins(0, 0, 0, 0)
+        self._conversation_composer_slot.addWidget(composer)
+        cv.addLayout(self._conversation_composer_slot)
 
         self._append_bubble("noah",
                             f"Привет! Я — Ной, ваш живой ассистент (v{__version__}).\n"
@@ -824,4 +834,9 @@ class _PanelNavigationHomeMixin:
                             "• «напомни через час позвонить в сервис»",
                             brain="система")
         h.addWidget(chatw, 1)
-        return w
+        self._aurora_dialogue_view = QStackedWidget()
+        self._aurora_conversation_page = w
+        self._aurora_welcome_page = self._build_aurora_page()
+        self._aurora_dialogue_view.addWidget(w)
+        self._aurora_dialogue_view.addWidget(self._aurora_welcome_page)
+        return self._aurora_dialogue_view

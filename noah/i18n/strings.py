@@ -3,6 +3,7 @@ from __future__ import annotations
 
 STRINGS: dict[str, dict[str, str]] = {
     "ru": {
+        "aurora.motion": "Плавное движение света на фоне Aurora",
         "aurora.tools_search": "Найти инструмент…",
         "aurora.tools_empty": "Ничего не найдено",
         "aurora.placeholder": "Напишите Ною…",
@@ -89,6 +90,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "home.system_card": "Система и ресурсы",
     },
     "en": {
+        "aurora.motion": "Gentle motion in the Aurora background",
         "aurora.tools_search": "Find a tool…",
         "aurora.tools_empty": "No matching tools",
         "aurora.placeholder": "Write to Noah…",
@@ -175,6 +177,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "home.system_card": "System & Resources",
     },
     "de": {
+        "aurora.motion": "Sanfte Bewegung im Aurora-Hintergrund",
         "aurora.tools_search": "Werkzeug suchen…",
         "aurora.tools_empty": "Keine passenden Werkzeuge",
         "aurora.placeholder": "Schreiben Sie Noah…",
@@ -261,6 +264,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "home.system_card": "System & Ressourcen",
     },
     "fr": {
+        "aurora.motion": "Mouvement doux en arrière-plan Aurora",
         "aurora.tools_search": "Chercher un outil…",
         "aurora.tools_empty": "Aucun outil correspondant",
         "aurora.placeholder": "Écrivez à Noah…",
@@ -347,6 +351,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "home.system_card": "Système et ressources",
     },
     "es": {
+        "aurora.motion": "Movimiento suave en el fondo de Aurora",
         "aurora.tools_search": "Buscar una herramienta…",
         "aurora.tools_empty": "No se encontraron herramientas",
         "aurora.placeholder": "Escribe a Noah…",
@@ -433,6 +438,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "home.system_card": "Sistema y recursos",
     },
     "uk": {
+        "aurora.motion": "Плавний рух світла на тлі Aurora",
         "aurora.tools_search": "Знайти інструмент…",
         "aurora.tools_empty": "Нічого не знайдено",
         "aurora.placeholder": "Напишіть Ною…",
@@ -519,6 +525,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "home.system_card": "Система та ресурси",
     },
     "kk": {
+        "aurora.motion": "Aurora фонындағы жарықтың баяу қозғалысы",
         "aurora.tools_search": "Құралды табу…",
         "aurora.tools_empty": "Құралдар табылмады",
         "aurora.placeholder": "Нойға жазыңыз…",

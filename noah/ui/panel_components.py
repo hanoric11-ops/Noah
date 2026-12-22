@@ -8,6 +8,7 @@ import json
 import logging
 
 import os
+import math
 
 import re
 
@@ -183,7 +184,7 @@ class AuroraTranscript(QTextBrowser):
                 continue
             rect = layout.frameBoundingRect(table).translated(
                 -self.horizontalScrollBar().value(), -self.verticalScrollBar().value())
-            rect.adjust(-10, -7, 7, -3)
+            rect.adjust(-10, -7, 7, -13)
             rect.setRight(min(rect.right(), self.viewport().width() - 4))
             if rect.intersects(QRectF(event.rect())):
                 painter.setBrush(color)
@@ -198,21 +199,79 @@ class Backdrop(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._landing = False
+        self._welcome = False
+        self._motion_enabled = True
+        self._phase = 0.0
+        self._scene_dim = 0
         self._scene = QPixmap(str(RESOURCE_DIR / "assets" / "aurora" / "scene.jpg"))
+        self._scene_cache = QPixmap()
+        self._scene_target = QSize()
+        self._ambient_timer = QTimer(self)
+        self._ambient_timer.setInterval(80)
+        self._ambient_timer.timeout.connect(self._advance_ambient)
 
-    def set_aurora_landing(self, enabled: bool) -> None:
-        if self._landing != enabled:
-            self._landing = enabled
-            self.update()
+    def _sync_ambient(self) -> None:
+        if self._landing and self._motion_enabled and self.isVisible():
+            if not self._ambient_timer.isActive():
+                self._ambient_timer.start()
+        else:
+            self._ambient_timer.stop()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._sync_ambient()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._ambient_timer.stop()
+        super().hideEvent(event)
+
+    def set_ambient_motion(self, enabled: bool) -> None:
+        self._motion_enabled = bool(enabled)
+        if not self._motion_enabled:
+            self._phase = 0.0
+            self._scene_dim = 0 if self._welcome else 181
+        self._sync_ambient()
+        self.update()
+
+    def set_aurora_landing(self, enabled: bool, *, welcome: bool = True) -> None:
+        entering = enabled and not self._landing
+        self._landing = enabled
+        self._welcome = welcome
+        if entering or not self._motion_enabled or not self.isVisible():
+            self._scene_dim = 0 if welcome else 181
+        self._sync_ambient()
+        self.update()
+
+    def _advance_ambient(self) -> None:
+        self._phase = (self._phase + 0.033) % math.tau
+        target = 0 if self._welcome else 181
+        self._scene_dim += min(36, max(-36, target - self._scene_dim))
+        self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802
         p = QPainter(self)
         r = self.rect()
         if self._landing and not self._scene.isNull():
             p.fillRect(r, QColor(BG0))
-            p.setRenderHint(QPainter.SmoothPixmapTransform, True)
-            # The scene reaches behind the floating dock, not just the page stack.
-            p.drawPixmap(r.adjusted(0, 52, 0, 0), self._scene)
+            area = r.adjusted(0, 52, 0, 0)
+            # Fit and cache at source aspect ratio; the robot never stretches.
+            target = self._scene.size().scaled(area.size(), Qt.KeepAspectRatio)
+            if target != self._scene_target:
+                self._scene_target = target
+                self._scene_cache = self._scene.scaled(target, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            x = area.right() + 1 - target.width()
+            y = area.y() + (area.height() - target.height()) // 2
+            p.drawPixmap(x, y, self._scene_cache)
+            # Only the glow drifts. The artwork and text remain stationary.
+            glow = QRadialGradient(QPoint(
+                int(r.width() * .82 + math.sin(self._phase) * 24),
+                int(r.height() * .58 + math.cos(self._phase) * 14)),
+                max(180, int(r.width() * .30)))
+            glow.setColorAt(0, QColor(192, 127, 232, 25 if self._welcome else 14))
+            glow.setColorAt(1, QColor(192, 127, 232, 0))
+            p.fillRect(r, glow)
+            if self._scene_dim:
+                p.fillRect(r, QColor(18, 12, 25, self._scene_dim))
             return
         p.fillRect(r, QColor(BG1))
         g1 = QRadialGradient(QPoint(int(r.width() * 0.82), int(r.height() * 0.04)),
