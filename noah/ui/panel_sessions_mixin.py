@@ -79,6 +79,30 @@ class _PanelSessionsMixin:
             return
         self._open_session_by_id(sid)
 
+    def _filter_aurora_history(self, query: str) -> None:
+        words = query.casefold().split()
+        matches = 0
+        for index in range(self.sessions_list.count()):
+            item = self.sessions_list.item(index)
+            title = item.toolTip().casefold()
+            match = all(word in title for word in words)
+            item.setHidden(not match)
+            matches += int(match)
+        self._aurora_history_no_match.setVisible(bool(words) and not matches)
+
+    def _open_filtered_aurora_history(self) -> None:
+        if not self._aurora_history_search.text().strip():
+            return
+        found = None
+        for index in range(self.sessions_list.count()):
+            item = self.sessions_list.item(index)
+            if not item.isHidden():
+                if found is not None:
+                    return
+                found = item
+        if found is not None:
+            self._on_session_clicked(found)
+
     def _on_recent_clicked(self, item: QListWidgetItem) -> None:
         sid = item.data(Qt.UserRole)
         if sid:
@@ -127,5 +151,8 @@ class _PanelSessionsMixin:
                 mini2 = QListWidgetItem(short)
                 mini2.setData(Qt.UserRole, it["session"])
                 self.home_recent.addItem(mini2)
+        search = getattr(self, "_aurora_history_search", None)
+        if search is not None:
+            self._filter_aurora_history(search.text())
         for wdg in (self.sessions_list, self.recent_list, self.home_recent):
             wdg.blockSignals(False)

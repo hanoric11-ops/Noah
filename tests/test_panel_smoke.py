@@ -743,6 +743,31 @@ def test_aurora_section_path_and_empty_search_recovery(panel):
     assert p._aurora_tools_empty_card.isHidden()
 
 
+def test_aurora_history_search_survives_refresh_and_opens_unique_match(panel, monkeypatch):
+    p, _ = panel
+    rows = [{"session": "a", "title": "План поездки в Хельсинки"},
+            {"session": "b", "title": "План работы"}]
+    p._fill_sessions(rows, "b")
+    search = p._aurora_history_search
+    opened = []
+    monkeypatch.setattr(p, "_open_session_by_id", opened.append)
+    search.setText("план")
+    search.returnPressed.emit()
+    assert not opened
+    search.setText("ХЕЛЬСИНКИ план")
+    p._fill_sessions(rows[::-1], "b")
+    assert p.sessions_list.item(0).isHidden()
+    assert not p.sessions_list.item(1).isHidden()
+    search.returnPressed.emit()
+    assert opened == ["a"]
+    search.setText("нет такого")
+    assert not p._aurora_history_no_match.isHidden()
+    search.clear()
+    assert all(not p.sessions_list.item(i).isHidden() for i in range(2))
+    assert p._aurora_history_no_match.isHidden()
+    assert p.recent_list.count() == 2
+
+
 def test_aurora_recent_tools_are_unique_and_do_not_affect_search(panel):
     p, _ = panel
     pages = list(p._aurora_tool_buttons)[:5]
