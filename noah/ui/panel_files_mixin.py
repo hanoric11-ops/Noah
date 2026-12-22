@@ -7,7 +7,12 @@ from noah.ui.panel_helpers import (
     _LazyRequests, requests, STATE_LABELS, RISK_LABELS,
 )
 
+from html import escape
 from pathlib import Path
+from uuid import uuid4
+
+from noah.project_folders import project_folder_path
+from noah.ui.settings_search import catalog_search_text
 from itertools import count
 from os.path import normpath
 from PySide6.QtGui import QKeySequence, QShortcut
@@ -92,30 +97,57 @@ class _PanelFilesMixin:
         cv.setContentsMargins(16, 14, 16, 14)
         cv.setSpacing(8)
         cv.addWidget(self._card_title("Мои проекты"))
+        self._project_query = QLineEdit()
+        self._project_query.setPlaceholderText("Название, путь или заметка")
+        self._project_query.setAccessibleName(self._project_query.placeholderText())
+        self._project_query.setClearButtonEnabled(True)
+        cv.addWidget(self._project_query)
+        self._project_missing = QCheckBox("Только недоступные папки")
+        cv.addWidget(self._project_missing)
+        self._project_summary = QLabel("Проектов пока нет")
+        self._project_summary.setObjectName("pageSub")
+        cv.addWidget(self._project_summary)
         self.projects_list = QListWidget()
-        self.projects_list.itemDoubleClicked.connect(lambda _it: self._project_open())
+        self.projects_list.setMinimumHeight(110)
+        self.projects_list.setMaximumHeight(200)
+        self.projects_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.projects_list.setTextElideMode(Qt.ElideMiddle)
+        self.projects_list.itemActivated.connect(lambda _item: self._project_open())
         cv.addWidget(self.projects_list, 1)
-        row = QHBoxLayout()
-        b_open = QPushButton("📂 Открыть папку")
-        b_open.setCursor(Qt.PointingHandCursor)
-        b_open.clicked.connect(self._project_open)
-        b_del = QPushButton("Удалить")
-        b_del.setObjectName("danger")
-        b_del.setCursor(Qt.PointingHandCursor)
-        b_del.clicked.connect(self._project_delete)
-        row.addWidget(b_open)
-        row.addWidget(b_del)
-        row.addStretch(1)
+        row = FlowLayout(spacing=8)
+        self._project_open_button = QPushButton("Открыть папку")
+        self._project_edit_button = QPushButton("Редактировать")
+        self._project_copy_button = QPushButton("Копировать путь")
+        self._project_delete_button = QPushButton("Удалить запись")
+        self._project_delete_button.setObjectName("danger")
+        refresh = QPushButton("Проверить папки")
+        for button, callback in (
+            (self._project_open_button, self._project_open),
+            (self._project_edit_button, self._project_edit),
+            (self._project_copy_button, self._project_copy),
+            (refresh, self._project_refresh_folders),
+            (self._project_delete_button, self._project_delete),
+        ):
+            button.clicked.connect(callback)
+            row.addWidget(button)
         cv.addLayout(row)
         v.addWidget(card, 1)
 
         form = self._card()
         fv = QFormLayout(form)
         fv.setContentsMargins(16, 12, 16, 12)
+        self._project_form = form
+        self._project_mode = QLabel("Новый проект")
+        self._project_mode.setObjectName("groupTitle")
+        self._project_mode.setTextFormat(Qt.PlainText)
+        self._project_mode.setWordWrap(True)
+        fv.addRow(self._project_mode)
         self.pr_name = QLineEdit()
+        self.pr_name.setMaxLength(80)
         self.pr_name.setPlaceholderText("Имя проекта (например, «Ной»)")
         prow = QHBoxLayout()
         self.pr_path = QLineEdit()
+        self.pr_path.setMaxLength(400)
         self.pr_path.setPlaceholderText("Путь к папке: C:\\projects\\noah")
         b_pick = QPushButton("Выбрать…")
         b_pick.setObjectName("ghost")
@@ -124,80 +156,229 @@ class _PanelFilesMixin:
         prow.addWidget(self.pr_path, 1)
         prow.addWidget(b_pick)
         self.pr_note = QLineEdit()
+        self.pr_note.setMaxLength(200)
         self.pr_note.setPlaceholderText("Заметка (необязательно)")
         fv.addRow("Имя:", self.pr_name)
         fv.addRow("Путь:", prow)
         fv.addRow("Заметка:", self.pr_note)
-        row2 = QHBoxLayout()
-        b_add = QPushButton("Добавить проект")
-        b_add.setCursor(Qt.PointingHandCursor)
-        b_add.clicked.connect(self._project_add_clicked)
-        row2.addWidget(b_add)
-        row2.addStretch(1)
+        row2 = FlowLayout(spacing=8)
+        self._project_save = QPushButton("Добавить проект")
+        self._project_save.clicked.connect(self._project_add_clicked)
+        self._project_cancel = QPushButton("Отменить редактирование")
+        self._project_cancel.clicked.connect(self._project_cancel_edit)
+        row2.addWidget(self._project_save)
+        row2.addWidget(self._project_cancel)
         fv.addRow(row2)
         v.addWidget(form)
         self.projects_result = QLabel("")
         self.projects_result.setObjectName("pageSub")
         self.projects_result.setWordWrap(True)
+        self.projects_result.setTextFormat(Qt.PlainText)
         v.addWidget(self.projects_result)
-        # v0.9.3: страница в прокрутке — на невысоком окне ничего не сжимается
-        return self._scroll_page(w)
+        self._project_pending = None
+        self._project_editing = None
+        self._project_original = ("", "", "")
+        self._project_folders = {}
+        self._project_timer = QTimer(w)
+        self._project_timer.setSingleShot(True)
+        self._project_timer.timeout.connect(self._project_timeout)
+        self._project_query.textChanged.connect(self._render_projects)
+        self._project_missing.toggled.connect(self._render_projects)
+        self.projects_list.currentItemChanged.connect(self._sync_project_controls)
+        self._sync_project_controls()
+        self._project_scroll = self._scroll_page(w)
+        return self._project_scroll
 
     def _fill_projects(self, items: list[dict]) -> None:
         self._projects_cache = items
+        self._project_refresh_folders()
+
+    def _project_refresh_folders(self) -> None:
+        self._project_folders = {item["id"]: project_folder_path(item.get("path"))
+                                 for item in self._projects_cache}
+        self._render_projects()
+
+    def _render_projects(self, *_args) -> None:
+        current = self._project_current()
         self.projects_list.clear()
-        for p in items:
-            exists = "✓" if Path(str(p.get("path", ""))).exists() else "?"
-            it = QListWidgetItem(f"  {p.get('name', '?')}  —  {p.get('path', '')}  [{exists}]")
-            _ic = _qicon("folder")
-            if _ic is not None:
-                it.setIcon(_ic)
-            it.setData(Qt.UserRole, p.get("id"))
-            it.setToolTip(str(p.get("note") or ""))
-            self.projects_list.addItem(it)
-        if not items:
-            self.projects_result.setText("Проектов нет — добавьте первый ниже.")
-        else:
-            self.projects_result.setText(
-                f"Проектов: {len(items)}. [✓] папка на месте, [?] путь не найден. "
-                "Двойной щелчок — открыть.")
+        words = catalog_search_text(self._project_query.text()).split()
+        icon = _qicon("folder")
+        for project in self._projects_cache:
+            available = bool(self._project_folders.get(project["id"]))
+            label = " — ".join(str(project.get(key) or "") for key in ("name", "path", "note"))
+            if (available and self._project_missing.isChecked()) or not all(
+                word in catalog_search_text(label) for word in words
+            ):
+                continue
+            status = "Папка доступна" if available else "Папка недоступна"
+            item = QListWidgetItem(f"{project['name']} · {status}\n{project['path']}")
+            if icon is not None:
+                item.setIcon(icon)
+            item.setData(Qt.UserRole, project["id"])
+            item.setToolTip(f"<span>{escape(label)}</span>")
+            self.projects_list.addItem(item)
+            if current and current["id"] == project["id"]:
+                self.projects_list.setCurrentItem(item)
+        total = len(self._projects_cache)
+        count = self.projects_list.count()
+        self._project_summary.setText("Проектов пока нет" if not total else
+                                      "Нет подходящих проектов" if not count else f"Показано: {count} из {total}")
+        self._sync_project_controls()
+
+    def _sync_project_controls(self, *_args) -> None:
+        current = self._project_current()
+        idle = self._project_pending is None
+        self._project_open_button.setEnabled(bool(current and self._project_folders.get(current["id"])))
+        self._project_edit_button.setEnabled(bool(current) and idle)
+        self._project_delete_button.setEnabled(bool(current) and idle)
+        self._project_copy_button.setEnabled(bool(current))
+        self._project_save.setEnabled(idle)
+        editing = self._project_editing is not None
+        self._project_save.setText("Сохранить изменения" if editing else "Добавить проект")
+        self._project_cancel.setVisible(editing)
+        self._project_cancel.setEnabled(idle)
+
+    def _project_values(self) -> tuple[str, str, str]:
+        return self.pr_name.text(), self.pr_path.text(), self.pr_note.text()
+
+    def _project_reset_editor(self) -> None:
+        self._project_editing = None
+        self._project_original = ("", "", "")
+        for field in (self.pr_name, self.pr_path, self.pr_note):
+            field.clear()
+        self._project_mode.setText("Новый проект")
+        self._sync_project_controls()
+
+    def _reset_projects_for_profile(self) -> None:
+        self._project_timer.stop()
+        self._project_pending = None
+        self._projects_cache = []
+        self._project_query.clear()
+        self._project_missing.setChecked(False)
+        self.projects_result.clear()
+        self._project_reset_editor()
+        self._project_refresh_folders()
+
+    def _project_discard_allowed(self) -> bool:
+        return self._project_values() == self._project_original or QMessageBox.question(
+            self, "Проекты", "Отменить несохранённые изменения?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        ) == QMessageBox.Yes
+
+    def _project_cancel_edit(self) -> None:
+        if self._project_pending is None and self._project_discard_allowed():
+            self._project_reset_editor()
+            self.projects_result.clear()
+
+    def _project_edit(self) -> None:
+        project = self._project_current()
+        if not project or self._project_pending is not None or project["id"] == self._project_editing:
+            return
+        profile = self._profile_v
+        if not self._project_discard_allowed() or profile != self._profile_v:
+            return
+        self._project_editing = project["id"]
+        for field, key in ((self.pr_name, "name"), (self.pr_path, "path"), (self.pr_note, "note")):
+            field.setText(str(project.get(key) or ""))
+        self._project_original = self._project_values()
+        self._project_mode.setText(f"Редактирование: {self.pr_name.text()}")
+        self.projects_result.clear()
+        self._sync_project_controls()
+        self.pr_name.setFocus()
+        self._project_scroll.ensureWidgetVisible(self._project_form, 0, 8)
 
     def _project_pick(self) -> None:
-        d = QFileDialog.getExistingDirectory(self, "Папка проекта")
-        if d:
-            self.pr_path.setText(d)
+        profile = self._profile_v
+        directory = QFileDialog.getExistingDirectory(self, "Папка проекта", project_folder_path(self.pr_path.text()) or "")
+        if directory and profile == self._profile_v:
+            if len(directory) > self.pr_path.maxLength():
+                self.projects_result.setText("Путь слишком длинный для карточки проекта.")
+                return
+            self.pr_path.setText(directory)
             if not self.pr_name.text().strip():
-                self.pr_name.setText(Path(d).name)
+                self.pr_name.setText(Path(directory).name)
 
     def _project_add_clicked(self) -> None:
-        name = self.pr_name.text().strip()
-        path = self.pr_path.text().strip()
+        if self._project_pending is not None:
+            return
+        draft = self._project_values()
+        name, path, note = (value.strip() for value in draft)
         if not name or not path:
             self.projects_result.setText("Нужны имя проекта и путь к папке.")
             return
-        self.bus.send({"type": "projects.add", "name": name, "path": path,
-                       "note": self.pr_note.text().strip()})
-        self.pr_name.clear()
-        self.pr_path.clear()
-        self.pr_note.clear()
-        self.projects_result.setText(f"Проект «{name}» отправлен.")
+        unchanged_path = self._project_editing is not None and path == self._project_original[1]
+        if not unchanged_path and not project_folder_path(path):
+            self.projects_result.setText("Укажите существующую папку, используя полный путь.")
+            self.pr_path.setFocus()
+            return
+        payload = {"type": "projects.add", "name": name, "path": path, "note": note, "strict": True}
+        if self._project_editing is not None:
+            payload["id"] = self._project_editing
+        self._send_project_change(payload, draft)
+
+    def _send_project_change(self, payload, draft=None) -> None:
+        rid = uuid4().hex
+        self._project_pending = (rid, payload.get("id"), draft)
+        self._sync_project_controls()
+        self._project_timer.start(15_000)
+        self.projects_result.setText("Сохраняем изменения…")
+        self.bus.send({**payload, "rid": rid, "profile": self._profile_v})
+
+    def _project_timeout(self) -> None:
+        self._project_pending = None
+        self._sync_project_controls()
+        self.projects_result.setText("Нет ответа. Проверьте список перед повтором.")
+        self.bus.send({"type": "personal.list", "kind": "projects"})
+
+    def _complete_project_change(self, msg: dict) -> None:
+        if msg.get("rid"):
+            if not self._project_pending or msg["rid"] != self._project_pending[0]:
+                return
+            _, pid, draft = self._project_pending
+            self._project_pending = None
+            self._project_timer.stop()
+            if msg.get("ok"):
+                if (draft is not None and self._project_values() == draft) or (
+                    draft is None and pid == self._project_editing
+                ):
+                    self._project_reset_editor()
+                elif draft is not None:
+                    self._project_editing = msg.get("id") or pid
+                    self._project_original = draft
+                    self._project_mode.setText(f"Редактирование: {draft[0].strip()}")
+            self._sync_project_controls()
+        self.projects_result.setText(str(msg.get("message") or ""))
 
     def _project_current(self) -> dict | None:
-        it = self.projects_list.currentItem()
-        if it is None:
-            return None
-        pid = int(it.data(Qt.UserRole) or 0)
-        return next((p for p in self._projects_cache if int(p.get("id", 0)) == pid), None)
+        item = self.projects_list.currentItem()
+        pid = item.data(Qt.UserRole) if item is not None else None
+        return next((p for p in self._projects_cache if p.get("id") == pid), None)
+
+    def _project_copy(self) -> None:
+        project = self._project_current()
+        if project:
+            QApplication.clipboard().setText(project["path"])
+            self.projects_result.setText("Путь скопирован.")
 
     def _project_open(self) -> None:
-        p = self._project_current()
-        if p:
-            self.bus.send({"type": "projects.open", "id": p.get("id")})
+        project = self._project_current()
+        if project and project_folder_path(project.get("path")):
+            self.bus.send({"type": "projects.open", "id": project["id"], "profile": self._profile_v})
+        elif project:
+            self._project_refresh_folders()
+            self.projects_result.setText("Папка недоступна. Можно указать новый путь в редакторе.")
 
     def _project_delete(self) -> None:
-        p = self._project_current()
-        if p:
-            self.bus.send({"type": "projects.delete", "id": p.get("id")})
+        project = self._project_current()
+        if not project or self._project_pending is not None:
+            return
+        profile = self._profile_v
+        answer = QMessageBox.question(
+            self, "Проекты", f"<span>Удалить запись «{escape(str(project['name']))}»? Папка и файлы останутся.</span>",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        )
+        if answer == QMessageBox.Yes and self._project_pending is None and self._profile_v == profile:
+            self._send_project_change({"type": "projects.delete", "id": project["id"]})
 
     def _files_page(self) -> QWidget:
         """Проводник как в Кире: один раздел — и ВЕСЬ компьютер видно сразу.

@@ -311,12 +311,17 @@ def personal_mutate(core: Any, action: str, message: dict, *, app_data_dir: Call
             return {"ok": True, "kind": "skills", "skill": sk,
                     "message": f"Навык «{sk.get('name')}» выполнен: {summary[:220]}"}
         if action == "projects.add":
-            self._personal.projects_add(str(message.get("name", "")),
-                                        str(message.get("path", "")),
-                                        str(message.get("note", "")),
-                                        profile=self._profile)
-            return {"ok": True, "kind": "projects",
-                    "message": "Проект добавлен."}
+            project_id = message.get("id")
+            options = {"item_id": int(project_id)} if project_id is not None else {}
+            if message.get("strict") is True:
+                options["strict"] = True
+            saved = self._personal.projects_add(str(message.get("name", "")),
+                                                str(message.get("path", "")),
+                                                str(message.get("note", "")),
+                                                profile=self._profile, **options)
+            return {"ok": saved > 0, "kind": "projects", "id": saved,
+                    "message": ("Проект обновлён." if project_id is not None else "Проект добавлен.")
+                    if saved else "Не удалось сохранить: проверьте имя, путь и совпадения в списке."}
         if action == "projects.delete":
             ok = self._personal.projects_delete(int(message.get("id", 0)),
                                                 profile=self._profile)
@@ -324,10 +329,15 @@ def personal_mutate(core: Any, action: str, message: dict, *, app_data_dir: Call
                     "message": "Проект удалён." if ok
                                else "Не удалось удалить."}
         if action == "projects.open":
-            p = self._personal.projects_find(str(message.get("id", "")),
-                                             profile=self._profile)
+            pid = int(message.get("id") or 0)
+            p = next((item for item in self._personal.projects_list(profile=self._profile)
+                      if item["id"] == pid), None)
             if p:
-                self._open_path(str(p.get("path", "")))
+                from noah.project_folders import project_folder_path
+                status = project_folder_path(p.get("path"))
+                if not status:
+                    return {"ok": False, "kind": "projects", "message": "Папка проекта недоступна."}
+                self._open_path(status)
                 return {"ok": True, "kind": "projects",
                         "message": f"Открыт проект «{p.get('name')}»."}
             return {"ok": False, "kind": "projects",

@@ -2451,3 +2451,61 @@ def test_aurora_contact_book_workflow(panel, monkeypatch):
     finally:
         p._contact_order.setCurrentIndex(0)
         p._reset_contacts_for_profile()
+
+
+def test_aurora_project_repair_workflow(panel, monkeypatch, tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    p, app = panel
+    sent = []
+    monkeypatch.setattr(p.bus, "send", sent.append)
+    p._reset_projects_for_profile()
+    p._switch_page(p.PAGE_PROJECTS)
+    missing = tmp_path / "moved"
+    items = [{"id": 11, "name": "Service", "path": str(tmp_path), "note": "ready"},
+             {"id": 12, "name": "Bibliothèque", "path": str(missing), "note": "notes"}]
+    p._fill_projects(items)
+    try:
+        p._project_query.setText("bibliotheque notes")
+        assert p.projects_list.count() == 1
+        p._project_missing.setChecked(True)
+        p.projects_list.setCurrentRow(0)
+        assert not p._project_open_button.isEnabled()
+        p._project_copy_button.click()
+        assert QApplication.clipboard().text() == str(missing)
+        p._project_edit_button.click()
+        assert p._project_editing == 12
+        p.pr_path.setText(str(tmp_path / "still-missing"))
+        p._project_save.click()
+        assert not any(m["type"] == "projects.add" for m in sent)
+        p.pr_path.setText(str(tmp_path))
+        p._project_save.click()
+        request = sent[-1]
+        assert request["type"] == "projects.add" and request["id"] == 12
+        assert not p._project_save.isEnabled()
+        p.pr_note.setText("updated after send")
+        p._handle_bus_personal_result({"kind": "projects", "rid": request["rid"], "id": 12,
+                                      "profile": p._profile_v, "ok": True}, "personal.result")
+        assert p.pr_note.text() == "updated after send" and p._project_editing == 12
+        items[1]["path"] = str(tmp_path)
+        p._fill_projects(items)
+        assert p.projects_list.count() == 0
+        p._project_missing.setChecked(False)
+        p.projects_list.setCurrentRow(0)
+        assert p.projects_list.currentItem().data(Qt.UserRole) == 12
+        assert p._project_open_button.isEnabled()
+        p._project_open_button.click()
+        assert sent[-1]["type"] == "projects.open"
+        monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.No)
+        p._project_delete_button.click()
+        assert sent[-1]["type"] == "projects.open"
+        monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
+        p._project_delete_button.click()
+        assert sent[-1]["type"] == "projects.delete" and sent[-1]["id"] == 12
+        p._reset_projects_for_profile()
+        p._handle_bus_personal_list({"kind": "projects", "profile": "foreign-test", "items": items}, "personal.list")
+        assert not p.projects_list.count() and not p.pr_name.text()
+    finally:
+        QApplication.clipboard().clear()
+        p._reset_projects_for_profile()

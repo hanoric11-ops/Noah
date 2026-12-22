@@ -569,7 +569,8 @@ class PersonalStore:
                 for r in rows]
 
     def projects_add(self, name: str, path: str, note: str = "",
-                     profile: str | None = None) -> int:
+                     profile: str | None = None, *, item_id: int | None = None,
+                     strict: bool = False) -> int:
         prof = profile or self.profile
         name = str(name or "").strip()[:80]
         path = str(path or "").strip()[:400]
@@ -580,6 +581,16 @@ class PersonalStore:
             rows = self._conn.execute(
                 "SELECT id, name FROM projects WHERE profile = ?", (prof,)).fetchall()
             dup = next((r for r in rows if str(r[1]).lower() == name.lower()), None)
+            if item_id is not None:
+                if dup and int(dup[0]) != item_id:
+                    return 0
+                cur = self._conn.execute(
+                    "UPDATE projects SET name = ?, path = ?, note = ? WHERE id = ? AND profile = ?",
+                    (name, path, str(note or "").strip()[:200], item_id, prof))
+                self._conn.commit()
+                return item_id if cur.rowcount else 0
+            if dup and strict:
+                return 0
             if dup:
                 self._conn.execute(
                     "UPDATE projects SET path = ?, note = ? WHERE id = ?",

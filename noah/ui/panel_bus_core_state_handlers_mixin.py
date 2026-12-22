@@ -109,6 +109,7 @@ class _PanelBusCoreStateHandlersMixin:
             self._clear_aurora_profile_draft()
             self._reset_reminders_for_profile()
             self._reset_contacts_for_profile()
+            self._reset_projects_for_profile()
         # Синхронизируем поля настроек и список пользователей
         if hasattr(self, "cb_profile"):
             self.cb_profile.blockSignals(True)
@@ -207,7 +208,8 @@ class _PanelBusCoreStateHandlersMixin:
         elif kind == "skills":
             self._fill_skills(items)
         elif kind == "projects":
-            self._fill_projects(items)
+            if not msg.get("profile") or msg["profile"] == self._profile_v:
+                self._fill_projects(items)
 
     def _handle_bus_personal_result(self, msg: dict, mtype: str) -> None:
         ok = bool(msg.get("ok"))
@@ -222,6 +224,10 @@ class _PanelBusCoreStateHandlersMixin:
                     return
                 self._complete_contact_change(msg)
             self.contacts_result.setText(text)
+        elif kind == "projects":
+            if msg.get("profile") and msg["profile"] != self._profile_v:
+                return
+            self._complete_project_change(msg)
         if self.tray is not None:
             self._toast("Ной — контакты" if kind == "contacts" else "Ной", text, 6000)
 
@@ -281,6 +287,7 @@ class _PanelBusCoreStateHandlersMixin:
             if msg.get("was_active"):
                 self._clear_aurora_profile_draft()
                 self._reset_contacts_for_profile()
+                self._reset_projects_for_profile()
                 self._clear_chat()
                 self._current_session = ""
                 if hasattr(self, "mem_facts_list"):
