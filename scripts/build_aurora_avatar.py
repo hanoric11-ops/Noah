@@ -92,10 +92,16 @@ class GLB:
                 alpha = max(0., m.exp(-4.2*r*r)-m.exp(-4.2)) * .67
                 pixels.extend((*tint, round(255*alpha)))
 
+        texture = self.png(side, side, pixels)
+        return self.add('materials', {'name': 'Soft violet phosphor halo', 'alphaMode': 'BLEND',
+                        'pbrMetallicRoughness': {'baseColorTexture': {'index': texture}, 'metallicFactor': 0},
+                        'extensions': {'KHR_materials_unlit': {}}})
+
+    def png(self, width, height, pixels):
         def chunk(kind, data):
             return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind+data))
 
-        png = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', side, side, 8, 6, 0, 0, 0))
+        png = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0))
                + chunk(b'IDAT', zlib.compress(pixels, 9)) + chunk(b'IEND', b''))
         self.data.extend(bytes(-len(self.data) % 4))
         view = self.add('bufferViews', {'buffer': 0, 'byteOffset': len(self.data), 'byteLength': len(png)})
@@ -103,10 +109,45 @@ class GLB:
         self.doc.setdefault('images', [])
         self.doc.setdefault('textures', [])
         image = self.add('images', {'bufferView': view, 'mimeType': 'image/png'})
-        texture = self.add('textures', {'source': image})
-        return self.add('materials', {'name': 'Soft violet phosphor halo', 'alphaMode': 'BLEND',
-                        'pbrMetallicRoughness': {'baseColorTexture': {'index': texture}, 'metallicFactor': 0},
-                        'extensions': {'KHR_materials_unlit': {}}})
+        return self.add('textures', {'source': image})
+
+    def eye_emission(self):
+        """Two luminous arcs with rounded endpoints and a soft phosphor bloom."""
+        w, h = 384, 256
+        pixels = bytearray()
+        for j in range(h):
+            pixels.append(0)
+            y = .38 - .76*(j+.5)/h
+            for i in range(w):
+                x = 1.10*(i+.5)/w-.55
+                dx = abs(abs(x)-.205)
+                py = y+.085
+                angle = min(m.pi-.09, max(.09, m.atan2(py/.083, dx/.094)))
+                distance = m.hypot(dx-.094*m.cos(angle), py-.083*m.sin(angle))
+                core = m.exp(-0.5*(distance/.0072)**2)
+                bloom = m.exp(-0.5*(distance/.022)**2)
+                spread = m.exp(-0.5*(distance/.045)**2)
+                linear = (.62*core+.082*bloom+.014*spread, .36*core+.035*bloom+.006*spread,
+                          .95*core+.184*bloom+.035*spread)
+                rgb = [round(255*min(1., 12.92*c if c < .0031308 else 1.055*c**(1/2.4)-.055)) for c in linear]
+                pixels.extend((*rgb, 255))
+        return self.png(w, h, pixels)
+
+    def display_tint(self):
+        """Soft optical tint with a desaturated reflection near the top of the glass."""
+        width, height = 128, 88
+        pixels = bytearray()
+        for j in range(height):
+            pixels.append(0)
+            y = .38-.76*(j+.5)/height
+            for i in range(width):
+                x = 1.10*(i+.5)/width-.55
+                edge = min(1., (abs(x)/.51)**2.5+(abs(y+.022)/.36)**2.8)
+                stripe = m.exp(-.5*((y-.135+.19*abs(x))/.052)**2)
+                glint = m.exp(-.5*((abs(x)-.163)/.071)**2)*stripe
+                pixels.extend((round(22+13*edge+5*stripe), round(17+9*edge+10*glint),
+                               round(41+18*edge+26*glint), 255))
+        return self.png(width, height, pixels)
 
     def glow_plane(self, name, parent, mat, x, y, z, size):
         vertices = [(x-size, y-size, z), (x+size, y-size, z), (x+size, y+size, z), (x-size, y+size, z)]
@@ -136,7 +177,7 @@ class GLB:
         ]})
         return self.node(name, parent, mesh=mesh)
 
-    def surface(self, name, parent, mat, fn, rings=28, sides=72):
+    def surface(self, name, parent, mat, fn, rings=28, sides=72, shade=None, uv=None):
         points, normals, faces = [], [], []
         delta = .0002
         for i in range(rings+1):
@@ -151,7 +192,14 @@ class GLB:
                 if i < rings:
                     a, b = i*sides+j, i*sides+(j+1)%sides
                     faces.extend((a, b, b+sides, a, b+sides, a+sides))
-        return self.mesh(name, parent, points, normals, faces, mat)
+        nid = self.mesh(name, parent, points, normals, faces, mat)
+        attrs = self.doc['meshes'][self.doc['nodes'][nid]['mesh']]['primitives'][0]['attributes']
+        if uv:
+            attrs['TEXCOORD_0'] = self.accessor([uv(point) for point in points], 2, target=34962)
+        if shade:
+            attrs['COLOR_0'] = self.accessor([shade(point, normal) for point, normal in zip(points, normals)],
+                                             3, target=34962)
+        return nid
 
     def capsule(self, name, parent, mat, center, radii, *, power=1, sides=56, rings=24):
         cx, cy, cz = center
@@ -203,16 +251,19 @@ def quat(axis, angle):
 
 def build(destination):
     g = GLB()
-    ceramic = g.material('Lilac ceramic · pearlescent lacquer', 'ad8bd4', .34, .33, coat=.55)
-    arm_mat = g.material('Muted arm ceramic', 'ae88c8', .33, .35, coat=.5)
-    seam = g.material('Dark violet panel gaskets', '513a70', .47, .46)
+    ceramic = g.material('Lavender pearlescent ceramic', 'b5a4db', .28, .36, coat=.46)
+    body_mat = g.material('Periwinkle pearlescent chassis', 'ad98d7', .33, .39, coat=.42)
+    arm_mat = g.material('Muted lilac fin ceramic', 'b098cd', .28, .35, coat=.5)
+    seam = g.material('Dark violet panel gaskets', '654b88', .47, .46)
     satin = g.material('Anodized titanium', '453653', .67, .32, coat=.27)
     bezel = g.material('Glossy indigo visor surround', '2e214d', .46, .28, coat=.5)
-    glass = g.material('Obsidian display glass', '130f2d', .09, .29, coat=.34)
+    glass = g.material('Smoked indigo glass with embedded emissive display', 'ffffff', .12, .38,
+                       coat=.28, glow=('ffffff', 2.25))
+    g.doc['materials'][glass]['pbrMetallicRoughness']['baseColorTexture'] = {'index': g.display_tint()}
+    g.doc['materials'][glass]['emissiveTexture'] = {'index': g.eye_emission()}
+    g.doc['materials'][glass]['extras'] = {'eyePivotV': (.38+.085)/.76, 'displayEyes': 'emissive-map'}
     inset = g.material('Chest medallion amethyst', '65446e', .52, .39, coat=.49)
     edge = g.material('Polished rose titanium trim', 'bd89b1', .55, .24, coat=.5)
-    eye = g.material('Amethyst display phosphor', 'eccdff', .04, .29, glow=('e1a8ff', 2.8))
-    eye_halo = g.glow_material()
     core_halo = g.glow_material((255, 171, 111))
     star = g.material('Peach star facets', 'ffd2a7', .31, .23, coat=.5, glow=('ffc092', 1.20))
     star_dim = g.material('Rose star facets', 'e6a5bb', .38, .28, coat=.6, glow=('ed91b9', .29))
@@ -223,58 +274,98 @@ def build(destination):
     chassis = g.node('AuroraChassis', hover)
     gaze = g.node('AuroraGaze', chassis, offset=(0, 1.375, .005))
     head = g.node('AuroraHead', gaze)
-    g.doc['nodes'][head]['scale'] = [.96, 1, 1]
-    display = g.node('AuroraDisplay', head, offset=(0, -.045, 0))
-    # Broad squircle helmet; separate front gasket and glass are genuinely curved meshes.
-    def helmet(v, a):
-        s = (v-.5)*m.pi
-        r = m.cos(s)**.55
-        return (.594*r*signed_power(m.cos(a), .79), .495*r*signed_power(m.sin(a), .73), .421*m.sin(s))
-    g.surface('Continuous ceramic helmet', head, ceramic, helmet, 42, 96)
+    g.doc['nodes'][head]['scale'] = [.94, .955, 1]
+    g.doc['nodes'][head]['translation'] = [0, -.017, 0]
+    display = g.node('AuroraDisplay', head)
 
-    def lens(v, a, sizes, depth, z, power):
-        s = (v-.5)*m.pi
-        r = m.cos(s)**.48
-        return (sizes[0]*r*signed_power(m.cos(a), power), .012+sizes[1]*r*signed_power(m.sin(a), power), z+depth*m.sin(s))
-    g.surface('Recessed rounded face gasket', display, bezel,
-              lambda v, a: lens(v, a, (.527, .360), .168, .278, .65), 38, 96)
-    g.surface('Curved solid display glass', display, glass,
-              lambda v, a: lens(v, a, (.508, .338), .165, .304, .65), 38, 96)
+    def soft_loft(rows, v):
+        """Interpolate cross-sections with bounded cubic curvature."""
+        f = v*(len(rows)-1)
+        i = min(len(rows)-2, int(f))
+        t = f-i
+        a, b, c, d = (rows[min(len(rows)-1, max(0, j))] for j in (i-1, i, i+1, i+2))
+        values = []
+        for p0, p1, p2, p3 in zip(a, b, c, d):
+            k = .5*((2*p1)+(-p0+p2)*t+(2*p0-5*p1+4*p2-p3)*t*t+(-p0+3*p1-3*p2+p3)*t*t*t)
+            values.append(min(max(p1, p2), max(min(p1, p2), k)))
+        return values
 
+    # Exterior rings are continuous into the ceramic lip. The front glass is a
+    # shallow inset patch filling that opening, not a separate bulb on the helmet.
+    rows = [(.001, .001, 0, -.434), (.27, .23, 0, -.414), (.45, .37, 0, -.349),
+            (.55, .442, 0, -.242), (.592, .48, 0, -.078), (.600, .492, 0, .071),
+            (.590, .486, 0, .202), (.574, .462, -.002, .294), (.552, .423, -.011, .356),
+            (.525, .377, -.018, .383), (.508, .353, -.022, .384)]
+
+    def helmet(v, angle):
+        rx, ry, cy, z = soft_loft(rows, v)
+        power = .82-.18*v
+        x = rx*signed_power(m.cos(angle), power)
+        upper = max(0., m.sin(angle))
+        crown = .10 * (1-v)**.5 * (abs(x)/rx)**1.65 * upper
+        return (x, cy+ry*signed_power(m.sin(angle), power)-crown, z)
+
+    def shell_shade(point, normal):
+        x, y, z = point
+        lower = max(0., -y/.5)
+        side = abs(x)/.6
+        return (.94-.22*lower, .90-.27*lower-.12*side, 1.0-.07*lower)
+
+    g.surface('Continuous ceramic helmet and display lip', head, ceramic, helmet, 54, 96, shade=shell_shade)
+
+    def visor(v, angle, *, border=False):
+        radius = max(0.000001, 1-v)
+        w, h, power = ((.512, .357, .64) if border else (.490, .335, .64))
+        xx, yy = radius*w*signed_power(m.cos(angle), power), radius*h*signed_power(m.sin(angle), power)
+        # Only thirty millimetres of dome over the aperture in these model units.
+        z = .383+.027*(1-radius**3)**.72 if border else .388+.030*(1-radius**3)**.72
+        return (xx, yy-.022, z)
+
+    g.surface('Inset charcoal display gasket', display, bezel,
+              lambda v, a: visor(v, a, border=True), 26, 96)
+    g.surface('AuroraVisor', display, glass, visor, 36, 120,
+              uv=lambda pt: (.5+pt[0]/1.10, .5-pt[1]/.76))
+
+    # Named pivots are reference marks only; the eyes are pixels on the curved glass.
     for sign, side in ((-1, 'Left'), (1, 'Right')):
-        g.capsule(f'{side} audio housing gasket', head, seam, (sign*.557, -.012, -.018), (.089, .254, .157), power=.68)
-        g.capsule(f'{side} audio housing', head, ceramic, (sign*.589, -.012, -.023), (.069, .236, .134), power=.68)
-        g.capsule(f'{side} acoustic inset', head, satin, (sign*.635, -.011, -.027), (.025, .168, .084), power=.76, sides=36)
-        # Panel lines follow the ceramic's actual surface, from visor lip around the back.
-        def seam_curve(v, sign=sign):
-            angle = m.pi/2 + sign*.63
-            x, y, z = helmet(.15+.53*v, angle)
-            return (x*1.001, y*1.001, z)
-        g.tube(f'{side} helmet service seam', head, seam, seam_curve, .0022, steps=24, sides=8)
-        eyelid = g.node(f'AuroraEye{side}', display, offset=(sign*.207, -.051, .455))
+        g.node(f'AuroraEye{side}', display, offset=(sign*.205, -.085, .420))
+        g.capsule(f'{side} audio housing gasket', head, seam, (sign*.566, -.015, -.027), (.084, .232, .171), power=.73)
+        g.capsule(f'{side} ceramic audio cover', head, ceramic, (sign*.591, -.015, -.023), (.066, .218, .151), power=.73)
+        g.capsule(f'{side} machined violet inset', head, satin, (sign*.634, -.013, -.020), (.028, .172, .114), power=.78, sides=42)
+        # Four fine acoustic slots on the cap. They are not visible through the visor.
+        for line in range(4):
+            yy = -.060+line*.033
+            g.capsule(f'{side} grille slot {line+1}', head, seam, (sign*.659, yy, -.021),
+                      (.004, .005, .050), sides=24, rings=12)
+        # Two fine front-to-back panel cuts on the top shell and a side return.
+        def service_cut(v, sign=sign):
+            x, y, z = helmet(.26+.694*v, m.pi/2-sign*.56)
+            return x*1.004, y*1.004, z+.001
+        g.tube(f'{side} front crown panel seam', head, seam, service_cut, .0030, steps=36, sides=8, taper=True)
 
-        def eye_arc(v, sign=sign):
-            angle = .09 + v*(m.pi-.18)
-            x = .089*m.cos(angle)
-            y = .078*m.sin(angle)
-            fx, fy, power = (sign*.207+x)/.508, (y-.063)/.338, .65
-            ring = (abs(fx)**(2/power)+abs(fy)**(2/power))**(power/2)
-            face_z = .304+.165*m.sqrt(max(0, 1-ring**(2/.48)))
-            return (x, y, face_z-.455+.018)
-        g.glow_plane(f'{side} eye soft violet glow', eyelid, eye_halo, 0, .048, .029, .153)
-        g.tube(f'{side} luminous eye', eyelid, eye, eye_arc, .0125, taper=True)
+        def audio_join(v, sign=sign):
+            a = (v-.5)*m.pi*.84
+            return sign*(.600+.016*m.cos(a)), -.016+.211*m.sin(a), .103+.013*m.cos(a)
+        g.tube(f'{side} rim fillet line', head, edge, audio_join, .004, steps=30, sides=8, taper=True)
 
     g.capsule('Neck isolation ring', chassis, satin, (0, .902, -.018), (.222, .078, .183), power=.63)
-    g.capsule('Neck upper polished collar', chassis, edge, (0, .934, -.018), (.210, .025, .174), power=.54)
+    g.capsule('Neck upper polished collar', chassis, edge, (0, .934, -.018), (.210, .022, .174), power=.54)
+    g.capsule('Neck lower dark sleeve', chassis, seam, (0, .875, -.016), (.221, .027, .182), power=.61)
 
     def body(v, theta):
         a = (v-.5)*m.pi
         y = .449+.448*m.sin(a)
         r = m.cos(a)**.83 * (1+.205*m.sin(a))
         return (.376*r*m.cos(theta), y, -.250*r*m.sin(theta)-.006)
-    g.surface('Pear-shaped floating capsule chassis', chassis, ceramic, body, 42, 84)
+    def body_shade(point, normal):
+        x, y, z = point
+        collar = .27*m.exp(-.5*((y-.841)/.054)**2)
+        side = .13*abs(x)/.38
+        lower = .12*max(0, (.36-y)/.36)
+        return (.91-collar-side-lower, .86-collar-side-lower, .99-collar*.7-lower)
+    g.surface('Pear-shaped floating capsule chassis', chassis, body_mat, body, 42, 84, shade=body_shade)
 
-    for index, angle in enumerate((-m.pi/2, m.pi/2, .23, m.pi-.23)):
+    for index, angle in enumerate((-m.pi/2, m.pi/2, -.76, -m.pi+.76, .23, m.pi-.23)):
         def panel_curve(v, angle=angle):
             x, y, z = body(.055+.897*v, angle)
             return (x*1.002, y, z*1.002)
@@ -287,6 +378,11 @@ def build(destination):
         g.capsule(f'{side} shoulder pivot', arm, satin, (0, -.029, -.018), (.075, .080, .085), sides=40)
         g.capsule(f'{side} tapered fin', arm, arm_mat, (sign*.022, -.195, .027), (.107, .235, .113), power=.93)
         g.capsule(f'{side} articulated liner', arm, seam, (-sign*.048, -.173, -.020), (.051, .154, .083), sides=40)
+
+        def fin_seam(v, sign=sign):
+            angle = -.75+1.66*v
+            return sign*(.022+.103*m.cos(angle)), -.222+.20*m.sin(angle), .067
+        g.tube(f'{side} fin housing seam', arm, seam, fin_seam, .0024, steps=24, sides=8, taper=True)
 
     medallion = g.node('Chest medallion', chassis, offset=(0, .545, .238))
     def badge(v, a, x, y, depth, offset):
@@ -306,7 +402,7 @@ def build(destination):
         verts = [(0, 0, .091), (*a, .048), (*b, .048)]
         n = unit(cross(sub(verts[1], verts[0]), sub(verts[2], verts[0])))
         g.mesh(f'Star facet {i+1}', medallion, verts, [n]*3, [0, 1, 2], star if i%3 else star_dim)
-    g.glow_plane('Warm star halo', medallion, core_halo, 0, 0, .086, .148)
+    g.glow_plane('Warm star halo', medallion, core_halo, 0, 0, .049, .146)
     g.capsule('AuroraCoreLight', medallion, core_pulse, (0, 0, .075), (.022, .023, .018), sides=32, rings=16)
 
     # Rigid sections animate as articulated mechanical joints; no invented humanoid legs.

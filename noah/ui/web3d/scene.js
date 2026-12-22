@@ -455,33 +455,94 @@ function disposeObject(obj) {
 function bindAuroraCompanion(root) {
   const gaze = root.getObjectByName('AuroraGaze');
   const eyes = ['AuroraEyeLeft', 'AuroraEyeRight'].map(name => root.getObjectByName(name));
+  const visor = root.getObjectByName('AuroraVisor');
   const core = root.getObjectByName('AuroraCoreLight');
-  if (!gaze || eyes.some(eye => !eye) || !core?.material) return null;
+  if (!gaze || eyes.some(eye => !eye) || !core?.material || !visor?.material) return null;
+
   const lighting = new THREE.Group();
-  lighting.name = 'Aurora studio rim lights';
-  const lavender = new THREE.DirectionalLight(0xbca0ff, 2.5);
-  lavender.position.set(-2.0, 2.8, -0.8);
-  const sunset = new THREE.DirectionalLight(0xff9e7a, 2.8);
-  sunset.position.set(2.2, 0.65, -0.65);
-  const bounce = new THREE.DirectionalLight(0xe9a1f5, 0.78);
-  bounce.position.set(0.6, -0.55, 1.25);
-  lighting.add(lavender, sunset, bounce);
+  lighting.name = 'Aurora studio: violet key and peach rim';
+  const lavender = new THREE.DirectionalLight(0xc0a8ff, 2.3);
+  lavender.position.set(-2.0, 2.9, -0.85);
+  const sunset = new THREE.DirectionalLight(0xff9a74, 3.45);
+  sunset.position.set(2.35, 0.38, -0.38);
+  const overhead = new THREE.DirectionalLight(0xd8c2ff, 1.05);
+  overhead.position.set(-0.55, 3.15, 2.1);
+  overhead.target.position.y = 0.81;
+  if (renderer?.shadowMap) {
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
+    overhead.castShadow = true;
+    overhead.shadow.mapSize.set(1024, 1024);
+    Object.assign(overhead.shadow.camera, { left: -1.2, right: 1.2, top: 1.3, bottom: -1.25, near: 0.45, far: 6.4 });
+    overhead.shadow.camera.updateProjectionMatrix();
+    overhead.shadow.normalBias = 0.010;
+    overhead.shadow.bias = -0.00025;
+    overhead.shadow.intensity = 0.76;
+    root.traverse(obj => {
+      if (!obj.isMesh || obj.material?.transparent) return;
+      const fineDetail = /seam|panel_line|grille_slot|fillet_line|AuroraVisor/i.test(obj.name);
+      obj.castShadow = !fineDetail;
+      obj.receiveShadow = obj !== visor;
+    });
+  }
+  const chestLight = new THREE.PointLight(0xffad78, 0.20, 0.60, 2);
+  const lowerRim = new THREE.PointLight(0xff9b78, 0.38, 1.85, 2);
+  lowerRim.position.set(.92, .30, -.10);
+  lighting.add(lavender, sunset, overhead, overhead.target, chestLight, lowerRim);
+  visor.material.envMapIntensity = 0.55;
+
+  const glowTexture = makeAuraParticleTexture();
+  if (glowTexture) proceduralTextures.push(glowTexture);
+  const glows = [];
+  if (glowTexture) {
+    for (const [tint, opacity, x, y, w, h] of [
+      [0x9e62ff, 0.48, -0.12, 1.18, 1.85, 2.08],
+      [0xff8051, 0.32, 0.29, 0.86, 1.27, 1.77],
+    ]) {
+      const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: glowTexture, color: tint, opacity, transparent: true, depthWrite: false, toneMapped: false,
+      }));
+      glow.position.set(x, y, -0.64);
+      glow.scale.set(w, h, 1);
+      lighting.add(glow);
+      glows.push(glow);
+    }
+  }
   scene.add(lighting);
-  return { gaze, eyes, core, lighting, baseGlow: core.material.emissiveIntensity };
+  return { gaze, eyes, core, visor, lighting, overhead, chestLight, glows,
+           coreWorld: new THREE.Vector3(), baseGlow: core.material.emissiveIntensity };
 }
 
 function stepAuroraCompanion(nowS, dt) {
   if (!auroraRig) return;
-  const { gaze, eyes, core, baseGlow } = auroraRig;
+  const { gaze, eyes, core, visor, chestLight, coreWorld, baseGlow, glows } = auroraRig;
   const open = state.sleeping ? 0.085 : 1 - 0.92 * state.blink;
   const smile = state.emotion === 'happy' ? 1.12 : 1;
-  for (const eye of eyes) eye.scale.y = Math.max(0.07, open * smile);
+  const eyeHeight = Math.max(0.07, open * smile);
+  for (const eye of eyes) eye.scale.y = eyeHeight;
+  const screen = visor.material.emissiveMap;
+  if (screen) {
+    // Warp only the light mapped on the glass; no floating meshes or eye cards.
+    const pivot = visor.material.userData.eyePivotV ?? 0.612;
+    screen.repeat.y = 1 / eyeHeight;
+    screen.offset.y = pivot * (1 - screen.repeat.y);
+    visor.material.emissiveIntensity = (state.sleeping ? 1.05 : 2.25) * (1 + 0.20 * state.proactivePulse);
+  }
   const ease = 1 - Math.exp(-10 * dt);
   const speech = state.speaking ? Math.sin(nowS * 8) * state.speakLevel * 0.065 : 0;
   gaze.rotation.x += (speech - state.lookY * 0.14 - gaze.rotation.x) * ease;
   gaze.rotation.y += (state.lookX * 0.20 - gaze.rotation.y) * ease;
   core.material.emissiveIntensity = baseGlow * (1 + state.mouth * 1.55 + state.proactivePulse * 0.6
                                                 + Math.sin(nowS * 2.5) * 0.12);
+  core.getWorldPosition(coreWorld);
+  chestLight.position.copy(coreWorld);
+  chestLight.position.x += 0.14 * Math.sin(activeRoot.rotation.y);
+  chestLight.position.z += 0.16 * Math.cos(activeRoot.rotation.y);
+  chestLight.intensity = .17 + state.mouth * .18;
+  if (glows.length) {
+    glows[0].material.opacity = .48 + .04 * Math.sin(nowS * 1.25);
+    glows[1].material.opacity = .32 + .06 * state.mouth;
+  }
 }
 
 function clearModel() {
@@ -520,7 +581,12 @@ function clearModel() {
   vrmRig = null;
   creatureRig = null;
   faceRig = null;
-  if (auroraRig && scene) scene.remove(auroraRig.lighting);
+  if (auroraRig) {
+    if (scene) scene.remove(auroraRig.lighting);
+    for (const glow of auroraRig.glows) glow.material.dispose();
+    auroraRig.overhead.shadow.dispose();
+    if (renderer?.shadowMap) renderer.shadowMap.enabled = false;
+  }
   auroraRig = null;
   secondarySprings = [];
   roboArmRig = null;
@@ -2616,10 +2682,11 @@ async function loadExternalModel(url, kindHint = 'auto') {
           if (modelArchetype.archetype !== 'humanoid' || modelArchetype.hasWings || modelArchetype.hasTail || modelArchetype.hasEars) {
             creatureRig = bindCreatureRig(activeRoot, glbRig.bones, modelArchetype);
           }
-          faceRig = buildFaceRig(activeRoot, null, glbRig.bones, modelArchetype);
           if (auroraRig) {
             state.mouthSource = 'core-pulse';
-            state.faceCapabilities = { ...state.faceCapabilities, displayBlink: true, speechCore: true };
+            state.faceCapabilities = { displayBlink: true, speechCore: true, emissiveVisor: true };
+          } else {
+            faceRig = buildFaceRig(activeRoot, null, glbRig.bones, modelArchetype);
           }
           secondarySprings = bindSecondarySprings(
             activeRoot,
@@ -2645,6 +2712,12 @@ async function loadExternalModel(url, kindHint = 'auto') {
       state.orbitTargetPitch = 0.0;
       state.orbitHoldUntil = 0.0;
       groundShadow = createGroundShadow();
+      if (auroraRig) {
+        groundShadow.visible = true;
+        groundShadow.material.opacity = 0.62;
+        groundShadow.position.y = -0.10;
+        groundShadow.scale.set(1.25, 1.02, 1);
+      }
       scene.add(groundShadow);
 
       fitCameraToObject(activeRoot);
@@ -2815,7 +2888,7 @@ function stepDynamicLighting(dt, nowS) {
   rimLight.color.lerp(_targetRimColor, k);
 
   const isVrmModel = Boolean(currentVrm);
-  const keyScale = auroraRig ? 0.64 : (isVrmModel ? 0.62 : 0.86);
+  const keyScale = auroraRig ? 0.46 : (isVrmModel ? 0.62 : 0.86);
   const rimScale = isVrmModel ? 0.68 : 0.88;
   const pulse = (state.speaking ? state.mouth * 0.35 : 0.0)
     + state.beatLevel * 0.55
@@ -2835,11 +2908,11 @@ function stepDynamicLighting(dt, nowS) {
     keyLight.intensity += (targetKey - keyLight.intensity) * k;
   }
   if (hemiLight) {
-    const targetHemi = (auroraRig ? 0.78 : (isVrmModel ? 0.58 : 0.88)) * (state.sleeping ? 0.78 : 1.0);
+    const targetHemi = (auroraRig ? 0.58 : (isVrmModel ? 0.58 : 0.88)) * (state.sleeping ? 0.78 : 1.0);
     hemiLight.intensity += (targetHemi - hemiLight.intensity) * k;
   }
   if (fillLight) {
-    const targetFill = isVrmModel ? 0.32 : 0.54;
+    const targetFill = auroraRig ? 0.36 : (isVrmModel ? 0.32 : 0.54);
     fillLight.intensity += (targetFill - fillLight.intensity) * k;
   }
 }
@@ -3576,6 +3649,7 @@ function stepCreatureBehavior(cRig, arch, nowS, pointerActive, breathCycle, sway
 }
 
 function stepFaceExpression(nowS) {
+  if (auroraRig) return;
   if (!faceRig && activeRoot) {
     const bonesMap = (vrmRig && vrmRig.bones) || (glbRig && glbRig.bones) || null;
     faceRig = buildFaceRig(activeRoot, currentVrm, bonesMap, modelArchetype);

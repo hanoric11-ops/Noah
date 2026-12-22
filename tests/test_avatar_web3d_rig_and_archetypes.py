@@ -723,7 +723,7 @@ console.log(JSON.stringify({
     aurora = data["auroraProbe"]
     stats = aurora["auroraStats"]
     assert stats["mode"] == "glb" and stats["subtype"] == "aurora_companion"
-    assert stats["faceCapabilities"]["displayBlink"] and stats["faceCapabilities"]["speechCore"]
+    assert all(stats["faceCapabilities"][key] for key in ("displayBlink", "speechCore", "emissiveVisor"))
     assert stats["mouthSource"] == "core-pulse" and not stats["autoRigged"]
     assert {"idle", "wave", "walk", "bow", "sit", "sleep"} <= set(stats["clips"])
     assert aurora["closedEye"] < .15 and aurora["speechGlow"] > aurora["restGlow"] * 1.3

@@ -32,6 +32,17 @@ def test_default_avatar_is_local_multi_part_animated_geometry(tmp_path):
     assert {'AuroraHead', 'AuroraEyeLeft', 'AuroraEyeRight', 'AuroraCoreLight', 'AuroraArmRight'} <= nodes
     assert {'Idle', 'Wave', 'Bow', 'Sleep', 'Walk'} <= {c['name'] for c in doc['animations']}
     assert len(doc['meshes']) > 25
+    by_name = {node['name']: node for node in doc['nodes']}
+    assert all('mesh' not in by_name[key] and not by_name[key].get('children')
+               for key in ('AuroraEyeLeft', 'AuroraEyeRight'))
+    visor = doc['meshes'][by_name['AuroraVisor']['mesh']]['primitives'][0]
+    glass = doc['materials'][visor['material']]
+    assert 'TEXCOORD_0' in visor['attributes'] and 'emissiveTexture' in glass
+    assert .58 < glass['extras']['eyePivotV'] < .65
+    bounds = doc['accessors'][visor['attributes']['POSITION']]
+    assert 0 < bounds['max'][2] - bounds['min'][2] < .035
+    assert any('crown panel seam' in name for name in nodes)
+    assert any('grille slot' in name for name in nodes)
     for mesh in doc['meshes']:
         for part in mesh['primitives']:
             assert {'POSITION', 'NORMAL'} <= part['attributes'].keys()
