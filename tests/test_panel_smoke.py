@@ -2393,3 +2393,61 @@ def test_aurora_global_search_extended_routes_and_scopes(panel, monkeypatch):
         header.search.clear()
         header.popup.hide()
         p._apply_ui_language(original_language)
+
+
+def test_aurora_contact_book_workflow(panel, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QMessageBox
+
+    p, app = panel
+    sent = []
+    monkeypatch.setattr(p.bus, "send", sent.append)
+    p._switch_page(p.PAGE_CONTACTS)
+    p.show()
+    p.activateWindow()
+    app.processEvents()
+    p._reset_contacts_for_profile()
+    items = [{"id": 3, "name": "Zoë", "phone": "+358 (40) 123-45", "note": "Helsinki"},
+             {"id": 2, "name": "Aino", "email": "aino@example.com"}]
+    try:
+        p._fill_contacts(items)
+        assert p.contacts_list.item(0).data(Qt.UserRole) == 2
+        p._contact_order.setCurrentIndex(1)
+        assert p.contacts_list.item(0).data(Qt.UserRole) == 3
+        p._contact_query.setText("3584012345")
+        assert p.contacts_list.count() == 1
+        assert "1 из 2" in p._contact_count.text()
+        p.contacts_list.setCurrentRow(0)
+        QTest.keyClick(p.contacts_list, Qt.Key_Return)
+        assert p._editing_contact_id == 3
+        p.ct_name.setText("Zoë edited")
+        monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.No)
+        p._contact_cancel_button.click()
+        assert p.ct_name.text() == "Zoë edited"
+        p._contact_save_button.click()
+        request = sent[-1]
+        assert request["type"] == "contacts.add" and request["id"] == 3 and request["strict"]
+        assert not p._contact_save_button.isEnabled()
+        p.ct_note.setText("Changed while saving")
+        p._handle_bus_personal_result({"kind": "contacts", "ok": True, "rid": "other"}, "personal.result")
+        assert p._contact_pending is not None
+        p._handle_bus_personal_result({"kind": "contacts", "ok": True, "rid": request["rid"], "id": 3},
+                                      "personal.result")
+        assert p.ct_note.text() == "Changed while saving" and p._editing_contact_id == 3
+        p._fill_contacts(items)
+        assert p.contacts_list.currentItem().data(Qt.UserRole) == 3
+        p._contact_delete_button.click()
+        assert sent[-1] is request
+        monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Yes)
+        p._contact_cancel_button.click()
+        assert p._editing_contact_id is None and not p.ct_name.text()
+        p._contact_delete_button.click()
+        assert sent[-1]["type"] == "contacts.delete" and sent[-1]["id"] == 3
+        p._reset_contacts_for_profile()
+        p._handle_bus_personal_list({"kind": "contacts", "profile": "foreign-test", "items": items}, "personal.list")
+        assert p.contacts_list.count() == 0
+        assert p._contact_pending is None and not p._contact_query.text()
+    finally:
+        p._contact_order.setCurrentIndex(0)
+        p._reset_contacts_for_profile()

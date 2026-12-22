@@ -17,7 +17,8 @@ def handle_personal(
     if msg_type == "personal.list":
         _kind = str(message.get("kind", "") or "")
         items = core._personal_list(_kind)
-        bus.send({"type": "personal.list", "kind": _kind, "items": items})
+        scope = {"profile": getattr(core, "_profile", "default")} if _kind == "contacts" else {}
+        bus.send({"type": "personal.list", "kind": _kind, "items": items, **scope})
         return
 
     if msg_type in ("persona.list", "persona.set", "persona.off",
@@ -85,12 +86,23 @@ def handle_personal(
                     "contacts.export",
                     "skills.add", "skills.delete", "skills.run",
                     "projects.add", "projects.delete", "projects.open"):
+        contact = msg_type.startswith("contacts.")
+        profile = getattr(core, "_profile", "default")
+        supplied_profile = message.get("profile")
+        scope = {"profile": supplied_profile or profile} if contact else {}
+        if contact and isinstance(message.get("rid"), str):
+            scope["rid"] = message["rid"]
+        if contact and supplied_profile and supplied_profile != profile:
+            bus.send({"type": "personal.result", "kind": "contacts", "ok": False,
+                      "message": "Активный профиль изменился.", **scope})
+            return
         _r = core._personal_mutate(msg_type, message)
-        bus.send({"type": "personal.result", **_r})
+        bus.send({"type": "personal.result", **_r, **scope})
         _k = str(_r.get("kind") or msg_type.split(".", 1)[0])
         if _k in ("prefs", "contacts", "skills", "projects"):
             bus.send({"type": "personal.list", "kind": _k,
-                      "items": core._personal_list(_k)})
+                      "items": core._personal_list(_k),
+                      **({"profile": profile} if contact else {})})
         if msg_type == "skills.run" and core._reminders is not None:
             profile = getattr(core._reminders, "profile", None)
             profile_tag = {"profile": profile} if isinstance(profile, str) and profile else {}

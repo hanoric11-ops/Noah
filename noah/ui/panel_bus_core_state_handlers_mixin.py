@@ -108,6 +108,7 @@ class _PanelBusCoreStateHandlersMixin:
         if previous_profile != self._profile_v:
             self._clear_aurora_profile_draft()
             self._reset_reminders_for_profile()
+            self._reset_contacts_for_profile()
         # Синхронизируем поля настроек и список пользователей
         if hasattr(self, "cb_profile"):
             self.cb_profile.blockSignals(True)
@@ -181,7 +182,6 @@ class _PanelBusCoreStateHandlersMixin:
         self.bus.send({"type": "reminders.list"})
         self.bus.send({"type": "notifications.list"})
         # v0.9.0: личные данные другого профиля — обновляем все разделы
-        self._editing_contact_id = None
         if hasattr(self, "mem_facts_list"):
             self.mem_facts_list.clear()
         self._mem_facts_cache = []
@@ -202,7 +202,8 @@ class _PanelBusCoreStateHandlersMixin:
             self._fill_prefs(items)
             self._update_know_chips()
         elif kind == "contacts":
-            self._fill_contacts(items)
+            if not msg.get("profile") or msg["profile"] == self._profile_v:
+                self._fill_contacts(items)
         elif kind == "skills":
             self._fill_skills(items)
         elif kind == "projects":
@@ -213,6 +214,13 @@ class _PanelBusCoreStateHandlersMixin:
         kind = str(msg.get("kind", ""))
         text = str(msg.get("message", ""))
         if kind == "contacts":
+            if msg.get("profile") and msg["profile"] != self._profile_v:
+                return
+            if msg.get("rid"):
+                pending = self._contact_pending
+                if not pending or msg["rid"] != pending[0]:
+                    return
+                self._complete_contact_change(msg)
             self.contacts_result.setText(text)
         if self.tray is not None:
             self._toast("Ной — контакты" if kind == "contacts" else "Ной", text, 6000)
@@ -272,7 +280,7 @@ class _PanelBusCoreStateHandlersMixin:
         if ok:
             if msg.get("was_active"):
                 self._clear_aurora_profile_draft()
-                self._editing_contact_id = None
+                self._reset_contacts_for_profile()
                 self._clear_chat()
                 self._current_session = ""
                 if hasattr(self, "mem_facts_list"):

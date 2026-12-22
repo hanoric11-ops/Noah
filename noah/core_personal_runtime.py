@@ -249,10 +249,17 @@ def personal_mutate(core: Any, action: str, message: dict, *, app_data_dir: Call
                 str(message.get("note", "")),
                 profile=self._profile,
                 item_id=cid,
+                **({"strict": True} if message.get("strict") is True else {}),
             )
-            return {"ok": saved_id > 0, "kind": "contacts", "id": saved_id,
-                    "message": ("Контакт обновлён." if cid else "Контакт добавлен.")
-                    if saved_id > 0 else "Укажите имя контакта."}
+            if saved_id > 0:
+                status = "Контакт обновлён." if cid else "Контакт добавлен."
+            elif not str(message.get("name") or "").strip() or message.get("strict") is not True:
+                status = "Укажите имя контакта."
+            elif cid:
+                status = "Контакт больше не существует."
+            else:
+                status = "Контакт с таким именем уже есть. Выберите его для редактирования."
+            return {"ok": saved_id > 0, "kind": "contacts", "id": saved_id, "message": status}
         if action == "contacts.delete":
             ok = self._personal.contacts_delete(int(message.get("id", 0)),
                                                 profile=self._profile)
