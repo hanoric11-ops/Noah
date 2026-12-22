@@ -410,25 +410,29 @@ class TitleBar(QFrame):
         h = QHBoxLayout()
         h.setSpacing(6)
         rows.addLayout(h)
-        self.utility_row = QHBoxLayout()
+        self.primary_row = h
+        self.utility_bar = QWidget()
+        self.utility_row = QHBoxLayout(self.utility_bar)
+        self.utility_row.setContentsMargins(0, 0, 0, 0)
         self.utility_row.setSpacing(6)
-        rows.addLayout(self.utility_row)
+        rows.addWidget(self.utility_bar)
 
         self.start_btn = QPushButton()
         self.start_btn.setObjectName("auroraStart")
-        self.start_btn.setIcon(QIcon(sphere_pixmap(24)))
+        self.start_btn.setText("✧")
         self.start_btn.setIconSize(QSize(24, 24))
         self.start_btn.setFixedSize(30, 30)
         self.start_btn.setCursor(Qt.PointingHandCursor)
         self.start_btn.setStyleSheet(
-            "QPushButton { border: 1px solid transparent; border-radius: 6px; background: transparent; }"
+            "QPushButton { color: #dfb8f9; font-size: 28px; border: 1px solid transparent; "
+            "border-radius: 6px; background: transparent; }"
             "QPushButton:hover, QPushButton:focus { border-color: #b78de0; }")
         start_text = i18nmod.tr("aurora.start", getattr(panel, "_ui_lang", "ru"))
         self.start_btn.setToolTip(f"{start_text} (Ctrl+0)")
         self.start_btn.setAccessibleName(start_text)
         self.start_btn.clicked.connect(panel._focus_aurora_start)
         h.addWidget(self.start_btn)
-        brand = QLabel(APP_NAME.upper())
+        brand = QLabel(APP_NAME)
         brand.setObjectName("brand")
         h.addWidget(brand)
         sub = QLabel("AI OS")
@@ -518,6 +522,14 @@ class TitleBar(QFrame):
         self.popup.setFocusPolicy(Qt.NoFocus)
         self.popup.hide()
         self.popup.itemClicked.connect(self._on_pick)
+
+    def set_aurora_landing(self, landing: bool) -> None:
+        self.utility_bar.setVisible(not landing)
+        self.setFixedHeight(52 if landing else 80)
+        self.viewer_btn.setVisible(not landing)
+        self.help_btn.setVisible(not landing)
+        if landing:
+            self.popup.hide()
 
     # ---- ресайз-края: курсор и перетаскивание окна за шапку
     def eventFilter(self, obj, ev) -> bool:  # noqa: N802

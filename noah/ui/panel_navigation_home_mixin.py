@@ -209,6 +209,9 @@ class _PanelNavigationHomeMixin:
             return
         self.stack.setCurrentIndex(idx)
         self._sync_aurora_navigation(idx)
+        titlebar = getattr(self, "titlebar", None)
+        if titlebar is not None:
+            titlebar.set_aurora_landing(idx == self.PAGE_AURORA)
         hub = getattr(self, "_page_to_hub", {}).get(idx, idx)
         for b in self.nav_buttons:
             b.setChecked(int(b.property("page") or 0) == hub)

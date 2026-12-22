@@ -205,6 +205,7 @@ class _PanelWindowMixin:
             pass
 
     def _focus_search(self) -> None:
+        self.titlebar.set_aurora_landing(False)
         self.titlebar.search.setFocus()
         self.titlebar.search.selectAll()
 

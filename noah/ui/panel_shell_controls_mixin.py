@@ -4,7 +4,7 @@ from __future__ import annotations
 from noah.ui.theme import ACCENT, ACCENT_LIGHT
 from noah import APP_NAME, RESOURCE_DIR, __version__
 from noah.ui.panel_helpers import sphere_pixmap, FlowLayout, _qicon
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QFrame, QScrollArea, QLineEdit, QMenu
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QFrame, QScrollArea, QLineEdit, QMenu, QToolButton
 from PySide6.QtGui import QIcon, QColor, QCursor, QPixmap
 from PySide6.QtCore import Qt, QTimer, QSize, QPoint
 from noah import i18n as i18nmod
@@ -186,34 +186,52 @@ class _PanelShellControlsMixin:
     def _build_aurora_page(self) -> QWidget:
         page = QFrame()
         page.setObjectName("auroraHome")
+        scene = RESOURCE_DIR / "assets" / "aurora" / "scene.jpg"
+        scene_rule = (f'border-image: url("{scene.as_posix()}") 0 0 0 0 stretch stretch;'
+                      if scene.is_file() else "")
         page.setStyleSheet("""
             QFrame#auroraHome {
                 background: qradialgradient(cx:0.81, cy:0.44, radius:0.65,
                   stop:0 #583566, stop:0.31 #30254f, stop:0.72 #1a1529, stop:1 #121019);
+                @SCENE@
             }
-            QLabel#auroraGreeting { color: #f5eaff; font-size: 34px; font-weight: 650; }
-            QLineEdit#auroraInput { background: #292139; color: #f5eaff;
-                border: 1px solid #77608e; border-radius: 15px; padding: 10px 14px; }
-            QLineEdit#auroraInput:focus { border-color: #ddb1ff; }
-        """)
+            QLabel#auroraGreeting { color: #f5eaff; font-family: Georgia, serif; font-size: 59px; font-weight: 400; }
+            QFrame#auroraComposer { background: rgba(70, 53, 94, 178);
+                border: 1px solid #807093; border-radius: 28px; }
+            QPushButton#auroraSend { background: #d8aff4; color: #422d56;
+                border-radius: 18px; font-size: 22px; }
+            QPushButton#auroraSend:focus { border: 2px solid white; }
+            QPushButton#auroraQuick { color: #e9dbfa; background: rgba(22, 15, 33, 150);
+                border: 1px solid #62516e; border-radius: 16px; padding: 7px 13px; }
+            QPushButton#auroraQuick:hover, QPushButton#auroraQuick:focus { border-color: #d8aff4; }
+            QLineEdit#auroraInput { background: transparent; color: #f5eaff;
+                border: none; padding: 8px 12px; font-size: 17px; }
+        """.replace("@SCENE@", scene_rule))
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(32, 20, 32, 20)
+        layout.setContentsMargins(50, 16, 32, 20)
         layout.addStretch()
         row = QHBoxLayout()
-        row.setSpacing(24)
+        row.setSpacing(16)
+        row.addStretch(1)
         content = QVBoxLayout()
-        content.setSpacing(14)
+        content.setSpacing(20)
         greeting = self._reg_i18n(QLabel(self._aurora_text("aurora.greeting")), "aurora.greeting")
         greeting.setObjectName("auroraGreeting")
         greeting.setWordWrap(True)
         content.addWidget(greeting)
-        composer = QHBoxLayout()
+        frame = QFrame()
+        frame.setObjectName("auroraComposer")
+        composer = QHBoxLayout(frame)
+        composer.setContentsMargins(10, 7, 10, 7)
+        prefix = QLabel("✧")
+        prefix.setStyleSheet("color: #dbc2ed; font-size: 23px;")
+        composer.addWidget(prefix)
         self._aurora_input = QLineEdit()
         self._aurora_input.setObjectName("auroraInput")
-        self._aurora_input.setPlaceholderText(self._aurora_text("chat.placeholder"))
-        self._aurora_input.setAccessibleName(self._aurora_text("chat.placeholder"))
-        self._reg_i18n(self._aurora_input, "chat.placeholder", "accessible")
-        self._reg_i18n(self._aurora_input, "chat.placeholder", "placeholder")
+        self._aurora_input.setPlaceholderText(self._aurora_text("aurora.placeholder"))
+        self._aurora_input.setAccessibleName(self._aurora_text("aurora.placeholder"))
+        self._reg_i18n(self._aurora_input, "aurora.placeholder", "accessible")
+        self._reg_i18n(self._aurora_input, "aurora.placeholder", "placeholder")
         self._aurora_input.textChanged.connect(
             lambda text: self._copy_aurora_draft(self.input, text))
         self.input.textChanged.connect(
@@ -221,34 +239,40 @@ class _PanelShellControlsMixin:
         self._aurora_input.returnPressed.connect(self._aurora_send)
         composer.addWidget(self._aurora_input, 1)
         send = QPushButton("→")
-        send.setObjectName("dockBtn")
+        send.setObjectName("auroraSend")
+        send.setFixedSize(36, 36)
         self._reg_i18n(send, "aurora.send", "tooltip")
         self._reg_i18n(send, "aurora.send", "accessible")
         send.setAccessibleName(self._aurora_text("aurora.send"))
         send.setToolTip(self._aurora_text("aurora.send"))
         send.clicked.connect(self._aurora_send)
         composer.addWidget(send)
-        content.addLayout(composer)
+        content.addWidget(frame)
         shortcuts = QWidget()
         shortcut_layout = FlowLayout(shortcuts, margin=0, spacing=8)
-        for key, callback in (
-            ("aurora.attach", self._aurora_attach),
-            ("nav.remind", lambda: self._switch_page(self.PAGE_REMIND)),
-            ("aurora.model", self._aurora_pick_model),
-            ("aurora.history", self._focus_aurora_chat),
+        for key, icon, callback in (
+            ("aurora.open_file", "folder", self._aurora_attach),
+            ("aurora.create_task", "clock", self._aurora_task),
+            ("aurora.model", "brain", self._aurora_pick_model),
         ):
             button = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
-            button.setObjectName("dockBtn")
+            button.setObjectName("auroraQuick")
+            image = _qicon(icon)
+            if image is not None:
+                button.setIcon(image)
             button.clicked.connect(callback)
             shortcut_layout.addWidget(button)
         content.addWidget(shortcuts)
-        row.addLayout(content, 3)
-        emblem = QLabel()
-        art = QPixmap(str(RESOURCE_DIR / "assets" / "aurora" / "companion.png"))
-        emblem.setPixmap(sphere_pixmap(136) if art.isNull() else art.scaled(
-            252, 252, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-        emblem.setAlignment(Qt.AlignCenter)
-        row.addWidget(emblem, 1)
+        row.addLayout(content, 8)
+        if scene.is_file():
+            row.addStretch(6)
+        else:
+            emblem = QLabel()
+            art = QPixmap(str(RESOURCE_DIR / "assets" / "aurora" / "companion.png"))
+            emblem.setPixmap(sphere_pixmap(136) if art.isNull() else art.scaled(
+                220, 220, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            emblem.setAlignment(Qt.AlignCenter)
+            row.addWidget(emblem, 4)
         layout.addLayout(row)
         layout.addStretch()
         return page
@@ -282,6 +306,11 @@ class _PanelShellControlsMixin:
         self._attach_files_clicked()
         self.input.setFocus()
 
+    def _aurora_task(self) -> None:
+        self._switch_page(self.PAGE_HOME)
+        self._home_widgets_switch_mode("tasks")
+        self.home_task_input.setFocus()
+
     def _aurora_pick_model(self) -> None:
         self._switch_page(self.PAGE_CHAT)
         self.chat_model_cb.setFocus()
@@ -289,19 +318,27 @@ class _PanelShellControlsMixin:
 
     def _build_aurora_navigation(self) -> QWidget:
         dock = QFrame()
-        dock.setObjectName("commandDock")
+        dock.setObjectName("auroraDock")
+        dock.setStyleSheet("""
+            QFrame#auroraDock { background: #24192f; border: 1px solid #51415e; border-radius: 34px; }
+            QToolButton { background: transparent; color: #d8c8e7; border: 1px solid transparent;
+                          border-radius: 21px; padding: 7px 12px; }
+            QToolButton:checked { background: #40304f; color: #f6e9ff; }
+            QToolButton:hover, QToolButton:focus { border-color: #ad8ac9; }
+        """)
         layout = QHBoxLayout(dock)
-        layout.setContentsMargins(12, 6, 12, 6)
+        layout.setContentsMargins(14, 7, 14, 7)
         self._aurora_buttons = {}
         for name, key, icon, callback in (
             ("chat", "nav.chat", "chat", self._focus_aurora_chat),
             ("tools", "aurora.tools", "puzzle", self._open_aurora_tools),
             ("settings", "nav.settings", "settings", lambda: self._switch_page(self.PAGE_SETTINGS)),
         ):
-            button = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
-            button.setObjectName("dockBtn")
+            button = self._reg_i18n(QToolButton(), key)
+            button.setText(self._aurora_text(key))
+            button.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+            button.setIconSize(QSize(22, 22))
             button.setCheckable(True)
-            button.setStyleSheet("QPushButton:checked { background: #40304f; border-color: #9874b5; }")
             icon_value = _qicon(icon)
             if icon_value is not None:
                 button.setIcon(icon_value)

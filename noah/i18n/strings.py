@@ -3,8 +3,11 @@ from __future__ import annotations
 
 STRINGS: dict[str, dict[str, str]] = {
     "ru": {
+        "aurora.placeholder": "Напишите Ною…",
+        "aurora.open_file": "Открыть файл",
+        "aurora.create_task": "Создать задачу",
         "aurora.start": "На стартовый экран",
-        "aurora.greeting": "Что сделаем сегодня?",
+        "aurora.greeting": "Что сделаем\nсегодня?",
         "aurora.send": "Отправить запрос",
         "aurora.attach": "Прикрепить файл",
         "aurora.model": "Выбрать модель",
@@ -84,6 +87,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "home.system_card": "Система и ресурсы",
     },
     "en": {
+        "aurora.placeholder": "Write to Noah…",
+        "aurora.open_file": "Open file",
+        "aurora.create_task": "Create task",
         "aurora.start": "Open start screen",
         "aurora.greeting": "What shall we do today?",
         "aurora.send": "Send request",
@@ -165,6 +171,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "home.system_card": "System & Resources",
     },
     "de": {
+        "aurora.placeholder": "Schreiben Sie Noah…",
+        "aurora.open_file": "Datei öffnen",
+        "aurora.create_task": "Aufgabe erstellen",
         "aurora.start": "Startseite öffnen",
         "aurora.greeting": "Was machen wir heute?",
         "aurora.send": "Anfrage senden",
@@ -246,6 +255,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "home.system_card": "System & Ressourcen",
     },
     "fr": {
+        "aurora.placeholder": "Écrivez à Noah…",
+        "aurora.open_file": "Ouvrir un fichier",
+        "aurora.create_task": "Créer une tâche",
         "aurora.start": "Ouvrir l’écran d’accueil",
         "aurora.greeting": "Que faisons-nous aujourd’hui ?",
         "aurora.send": "Envoyer la demande",
@@ -327,6 +339,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "home.system_card": "Système et ressources",
     },
     "es": {
+        "aurora.placeholder": "Escribe a Noah…",
+        "aurora.open_file": "Abrir archivo",
+        "aurora.create_task": "Crear tarea",
         "aurora.start": "Abrir la pantalla de inicio",
         "aurora.greeting": "¿Qué hacemos hoy?",
         "aurora.send": "Enviar consulta",
@@ -408,6 +423,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "home.system_card": "Sistema y recursos",
     },
     "uk": {
+        "aurora.placeholder": "Напишіть Ною…",
+        "aurora.open_file": "Відкрити файл",
+        "aurora.create_task": "Створити завдання",
         "aurora.start": "Відкрити стартовий екран",
         "aurora.greeting": "Що зробимо сьогодні?",
         "aurora.send": "Надіслати запит",
@@ -489,6 +507,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "home.system_card": "Система та ресурси",
     },
     "kk": {
+        "aurora.placeholder": "Нойға жазыңыз…",
+        "aurora.open_file": "Файлды ашу",
+        "aurora.create_task": "Тапсырма жасау",
         "aurora.start": "Бастау экранын ашу",
         "aurora.greeting": "Бүгін не істейміз?",
         "aurora.send": "Сұрау жіберу",

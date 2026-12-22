@@ -460,6 +460,8 @@ def test_aurora_navigation_preserves_all_existing_pages(panel):
     assert p._side_ears.parentWidget() is p.titlebar
     p.titlebar.start_btn.click()
     assert p.stack.currentIndex() == p.PAGE_AURORA
+    assert p.titlebar.utility_bar.isHidden()
+    assert not p._side_ears.isHidden()
     p._aurora_buttons["chat"].click()
     assert p.stack.currentIndex() == p.PAGE_CHAT
     assert p._aurora_buttons["chat"].isChecked()
@@ -550,6 +552,7 @@ def test_aurora_header_keeps_controls_at_small_window_width(panel):
 
     p, app = panel
     original_qss = p.styleSheet()
+    p._switch_page(p.PAGE_CHAT)
     try:
         for scale in (80, 100, 140):
             p.setStyleSheet(make_qss(scale))
@@ -559,7 +562,7 @@ def test_aurora_header_keeps_controls_at_small_window_width(panel):
             expected_width = int(860 * scale / 100)
             assert minimum <= expected_width, (scale, minimum, expected_width)
             assert header.utility_row.indexOf(header.search) >= 0
-            assert header.utility_row.indexOf(p._side_ears) >= 0
+            assert header.primary_row.indexOf(p._side_ears) >= 0
             assert not header.search.isHidden() and not p._side_ears.isHidden()
             assert header.search.accessibleName() == header.search.placeholderText()
             assert header.sub.isHidden()
@@ -628,7 +631,7 @@ def test_aurora_keyboard_routes_focus_the_composer(panel):
     shortcuts["Ctrl+0"].activated.emit()
     assert p.stack.currentIndex() == p.PAGE_AURORA
     assert p.focusWidget() is p._aurora_input
-    assert p._aurora_input.accessibleName() == tr("chat.placeholder", p._ui_lang)
+    assert p._aurora_input.accessibleName() == tr("aurora.placeholder", p._ui_lang)
     shortcuts["Ctrl+2"].activated.emit()
     assert p.stack.currentIndex() == p.PAGE_CHAT
     assert p.focusWidget() is p.input
