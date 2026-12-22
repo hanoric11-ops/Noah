@@ -310,16 +310,21 @@ class _PanelChatRenderMixin:
                 self._rebuild_chat_bubbles()
                 self._flush_chat()
 
-    def _aurora_transcript_text(self) -> str:
-        blocks = []
+    def _aurora_export_records(self):
         for record in getattr(self, "_chat_records", ()):
             role = record.get("who")
-            text = str(record.get("text") or "").strip()
-            if role not in ("user", "assistant", "noah") or not text:
-                continue
+            text = str(record.get("text") or "")
+            if role in ("user", "assistant", "noah") and text.strip():
+                yield role, text, record.get("ts")
+
+    def _aurora_transcript_text(self) -> str:
+        blocks = []
+        for role, text, timestamp in self._aurora_export_records():
             label = self._aurora_text("aurora.export_user") if role == "user" else APP_NAME
-            timestamp = record.get("ts")
-            stamp = f" · {self._hhmm(timestamp)}" if timestamp is not None else ""
+            try:
+                stamp = f" · {self._hhmm(timestamp)}" if timestamp is not None else ""
+            except (TypeError, ValueError, OverflowError, OSError):
+                stamp = ""
             blocks.append(f"{label}{stamp}\n{text}")
         return "\n\n".join(blocks) + ("\n" if blocks else "")
 

@@ -880,7 +880,7 @@ def test_aurora_saved_history_batches_render_and_rejects_stale_sessions(panel, m
 
 
 def test_aurora_transcript_export_uses_only_open_completed_messages(panel, tmp_path, monkeypatch):
-    from PySide6.QtWidgets import QApplication, QFileDialog
+    from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
     p, _ = panel
     p._clear_chat()
@@ -905,10 +905,66 @@ def test_aurora_transcript_export_uses_only_open_completed_messages(panel, tmp_p
     assert path.read_text(encoding="utf-8") == exported
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: ("", ""))
     save.trigger()
+    errors = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: errors.append(args))
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(tmp_path), "*.txt"))
+    save.trigger()
+    assert len(errors) == 1 and tmp_path.is_dir()
+    assert path.read_text(encoding="utf-8") == exported
     p._copy_last_reply()
     assert QApplication.clipboard().text() == "Ответ"
     p.input.clear()
     p._clear_chat()
+
+
+def test_aurora_conversation_options_export_without_history(panel):
+    from PySide6.QtWidgets import QApplication
+
+    p, app = panel
+    p.show()
+    p._switch_page(p.PAGE_CHAT)
+    p._clear_chat()
+    history = p._aurora_history_toggle
+    options = p._aurora_chat_options
+    had_history, had_options = history.isChecked(), options.isChecked()
+    history.setChecked(False)
+    options.setChecked(True)
+    app.processEvents()
+    menu = p._aurora_conversation_menu
+    assert p.chat_side.isHidden() and menu.parentWidget().isVisible()
+    assert menu is not p._aurora_history_menu
+    assert len(menu.actions()) == 2  # No destructive history action here.
+    menu.aboutToShow.emit()
+    assert not any(action.isEnabled() for action in menu.actions())
+    p._chat_records.extend([
+        {"who": "assistant", "text": "    example()\n", "ts": "invalid"},
+        {"who": "user", "text": "   "},
+    ])
+    menu.aboutToShow.emit()
+    assert all(action.isEnabled() for action in menu.actions())
+    menu.actions()[0].trigger()
+    assert QApplication.clipboard().text().endswith("\n    example()\n\n")
+    options.setChecked(had_options)
+    history.setChecked(had_history)
+    p._clear_chat()
+
+
+def test_aurora_clear_history_leaves_an_empty_non_exportable_chat(panel, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    p, _ = panel
+    p._clear_chat()
+    p._append_bubble("assistant", "Saved reply")
+    sent = []
+    monkeypatch.setattr(type(p.bus), "send", lambda _bus, msg: sent.append(msg))
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.No)
+    p._delete_all_sessions()
+    assert not sent and p._aurora_transcript_text()
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Yes)
+    p._delete_all_sessions()
+    assert sent == [{"type": "memory.clear"}]
+    assert p.chat_view.document().isEmpty() and not p._aurora_transcript_text()
+    p._sessions_refresh.stop()
 
 
 def test_aurora_empty_chat_is_not_a_model_reply(panel):

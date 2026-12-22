@@ -542,6 +542,22 @@ class _PanelNavigationHomeMixin:
             button.setText("" if icon_only else label)
         self.chat_model_cb.setMaximumWidth(round((182 if compact else 280) * scale))
 
+    def _add_aurora_transcript_actions(self, menu: QMenu) -> None:
+        transcript_actions = []
+        for key, handler in (("aurora.export_copy", self._copy_aurora_transcript),
+                             ("aurora.export_save", self._save_aurora_transcript)):
+            action = menu.addAction(self._aurora_text(key))
+            self._reg_i18n(action, key)
+            action.triggered.connect(handler)
+            transcript_actions.append(action)
+
+        def update_actions() -> None:
+            available = any(self._aurora_export_records())
+            for action in transcript_actions:
+                action.setEnabled(available)
+
+        menu.aboutToShow.connect(update_actions)
+
     def _build_aurora_transcript_search(self, parent: QWidget) -> QFrame:
         bar = QFrame(parent)
         bar.setObjectName("auroraToolGroup")
@@ -667,20 +683,7 @@ class _PanelNavigationHomeMixin:
         history_actions = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
         history_actions.setObjectName("ghost")
         history_menu = QMenu(history_actions)
-        transcript_actions = []
-        for key, handler in (("aurora.export_copy", self._copy_aurora_transcript),
-                             ("aurora.export_save", self._save_aurora_transcript)):
-            action = history_menu.addAction(self._aurora_text(key))
-            self._reg_i18n(action, key)
-            action.triggered.connect(handler)
-            transcript_actions.append(action)
-
-        def update_history_actions() -> None:
-            available = bool(self._aurora_transcript_text())
-            for action in transcript_actions:
-                action.setEnabled(available)
-
-        history_menu.aboutToShow.connect(update_history_actions)
+        self._add_aurora_transcript_actions(history_menu)
         history_menu.addSeparator()
         self._aurora_history_menu = history_menu
         remove_all = history_menu.addAction(self._aurora_text("chat.delete_all"))
@@ -791,6 +794,14 @@ class _PanelNavigationHomeMixin:
         options_flow = FlowLayout(options_panel, margin=9, spacing=14)
         options_flow.addWidget(self.chat_unlimited_cb)
         options_flow.addWidget(self.agent_mode_cb)
+        key = "aurora.conversation_export"
+        conversation_actions = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
+        conversation_actions.setObjectName("ghost")
+        conversation_menu = QMenu(conversation_actions)
+        self._add_aurora_transcript_actions(conversation_menu)
+        conversation_actions.setMenu(conversation_menu)
+        self._aurora_conversation_menu = conversation_menu
+        options_flow.addWidget(conversation_actions)
         options.toggled.connect(options_panel.setVisible)
         self._aurora_chat_options = options
         self._aurora_transcript_trigger = find_button

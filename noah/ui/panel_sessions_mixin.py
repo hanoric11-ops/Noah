@@ -68,10 +68,7 @@ class _PanelSessionsMixin:
         self.bus.send({"type": "memory.clear"})
         self._clear_chat()
         self._current_session = ""
-        self._append_bubble(
-            "noah",
-            "Все диалоги удалены. Начинаем с чистого листа — чем займёмся?",
-            brain="система")
+        self._set_status("idle")
         self._sessions_refresh.start()
 
     def _on_session_clicked(self, item: QListWidgetItem) -> None:
