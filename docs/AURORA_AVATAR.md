@@ -1,0 +1,8 @@
+# Noah — Aurora (default `android` avatar)
+
+The 3D avatar is an original model based on the front-view design in `assets/aurora/companion.png`. The source only shows one side; the back, seams and connector details are modeled interpretations. Scene lighting, scale and the lack of a painted background mean its live render is not pixel-identical to the illustration.
+
+- Model: `noah/ui/web3d/models/aurora-companion.glb`, distributed under the repository license.
+- Rebuild the model from any directory with `python scripts/build_aurora_avatar.py` (standard library only). Use `--output` to generate a copy elsewhere. The GLB contains indexed surfaces and 12 rigid-body animation clips. Its two tiny emissive-halo textures are generated mathematically, not derived from the illustration.
+- The `android` style key stays the same so existing profiles using the default robot pick up the model without migration. VRM and imported GLB models are not changed. `robot-expressive.glb` remains bundled for legacy use under its original CC0 terms.
+- Web3D drives gaze and blinking at the display and lights the chest star with speech amplitude; no human facial or leg bones are simulated. The static PNG is a render of this model and is used where only a portrait is available.

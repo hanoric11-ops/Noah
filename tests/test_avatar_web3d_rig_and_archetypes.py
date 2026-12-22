@@ -238,7 +238,8 @@ probe().poseCur.mixerPerchBlend = 0;
 // 1. Все 5 встроенных моделей + 2 OBJ
 const modelSummary = {};
 for (const [st, url] of [
-  ['android', undefined],
+  // This fixture covers the original humanoid rig, not the legless default.
+  ['android', '/builtin-models/robot-expressive.glb'],
   ['aria-3d', undefined],
   ['seed-san', undefined],
   ['cat-cc0', undefined],
@@ -299,7 +300,7 @@ const kneeSit = new THREE.Vector3();
 p.currentVrm.humanoid.getRawBoneNode('leftLowerLeg').getWorldPosition(kneeSit);
 
 // 3. Android (robot-expressive.glb): sit, bow, look_around, present
-await api.setStyle('android');
+await api.setStyle('android', '/builtin-models/robot-expressive.glb');
 step(0.02, 20);
 p = probe();
 const andrHipsStand = new THREE.Vector3();
@@ -399,7 +400,7 @@ probe().setFaceRig(savedFace);
 // Exercise speech, locomotion and glance turns on every built-in model in the offline WebGL harness.
 const motionSummary = {};
 for (const st of ['android', 'aria-3d', 'seed-san', 'cat-cc0', 'dragon-cc0']) {
-  await api.setStyle(st);
+  await api.setStyle(st, st === 'android' ? '/builtin-models/robot-expressive.glb' : undefined);
   api.setState('idle');
   api.setSpeaking(false);
   api.setMoving(0, 0, 0);
@@ -511,6 +512,41 @@ for (const st of ['android', 'aria-3d', 'seed-san', 'cat-cc0', 'dragon-cc0']) {
     seatedMotion,
   };
 }
+
+// The default Aurora model is mechanical, not a humanoid with invisible legs.
+await api.setStyle('android');
+api.setSitting(false);
+api.setPerched(false);
+api.setMoving(0, 0, 0);
+api.setState('idle');
+api.setSpeaking(false);
+step(0.02, 60);
+const aurora = probe();
+const auroraStats = api.getStats();
+const gaze = aurora.activeRoot.getObjectByName('AuroraGaze');
+const eye = aurora.activeRoot.getObjectByName('AuroraEyeLeft');
+const core = aurora.activeRoot.getObjectByName('AuroraCoreLight');
+const arm = aurora.activeRoot.getObjectByName('AuroraArmRight');
+const restGlow = core.material.emissiveIntensity;
+const armRest = arm.quaternion.clone();
+api.setSpeaking(true, 1.0);
+api.setPointer(.8, -.6);
+step(0.02, 22);
+const speechGlow = core.material.emissiveIntensity;
+const gazeMotion = Math.abs(gaze.rotation.x) + Math.abs(gaze.rotation.y);
+api.setSpeaking(false);
+api.setSleeping(true);
+step(0.02, 16);
+const closedEye = eye.scale.y;
+api.setSleeping(false);
+step(0.02, 52);
+api.triggerAction('wave', 1.5);
+step(0.02, 30);
+const wave = armRest.angleTo(arm.quaternion);
+api.setOrbit(.7, 0);
+step(0.02, 22);
+const orbit = aurora.activeRoot.rotation.y;
+const auroraProbe = { auroraStats, restGlow, speechGlow, gazeMotion, closedEye, wave, orbit };
 
 const mixerFrameRoot = new THREE.Group();
 const mixerFrameBones = {};
@@ -632,6 +668,7 @@ const stoppingTurn = probe().state.moveYaw;
 const turnTransitionProbe = { movingTurn, stoppingTurn };
 
 console.log(JSON.stringify({
+  auroraProbe,
   mixerFrameGestureProbe,
   fingerTransitionProbe,
   smoothingRateProbe,
@@ -682,6 +719,15 @@ console.log(JSON.stringify({
                        cwd=str(ROOT), capture_output=True, text=True, timeout=45)
     assert r.returncode == 0, f"Node probe failed:\n{r.stderr}\n{r.stdout}"
     data = json.loads(r.stdout.strip().splitlines()[-1])
+
+    aurora = data["auroraProbe"]
+    stats = aurora["auroraStats"]
+    assert stats["mode"] == "glb" and stats["subtype"] == "aurora_companion"
+    assert stats["faceCapabilities"]["displayBlink"] and stats["faceCapabilities"]["speechCore"]
+    assert stats["mouthSource"] == "core-pulse" and not stats["autoRigged"]
+    assert {"idle", "wave", "walk", "bow", "sit", "sleep"} <= set(stats["clips"])
+    assert aurora["closedEye"] < .15 and aurora["speechGlow"] > aurora["restGlow"] * 1.3
+    assert aurora["gazeMotion"] > .03 and aurora["wave"] > .35 and aurora["orbit"] > .45
 
     assert {"idle", "wave", "bow", "think", "stretch", "look_around", "present", "crouch", "sit", "sleep"}.issubset(set(data["mappedClipRoles"]))
     assert data["locomotionOnlyHasNoIdle"] is True
@@ -1098,7 +1144,7 @@ const rimAfter = probe().rimLight.intensity;
 const rimColorHex = probe().rimLight.color.getHexString();
 
 // 3. Android: shake atop mixer
-await api.setStyle('android');
+await api.setStyle('android', '/builtin-models/robot-expressive.glb');
 step(0.03, 15);
 const androidHead0 = probe().glbRig.bones.head.node.rotation.y;
 api.triggerShake();

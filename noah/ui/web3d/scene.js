@@ -12,7 +12,7 @@ import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 // ═══════════════════════════════════════════════════════════════════════════
 
 const BUILTIN_MODEL_URLS = {
-  android: '/builtin-models/robot-expressive.glb',
+  android: '/builtin-models/aurora-companion.glb',
   'aria-3d': '/builtin-models/aria-vrm1.vrm',
   'seed-san': '/builtin-models/seed-san.vrm',
   'cat-cc0': '/builtin-models/avatar-cat.glb',
@@ -124,6 +124,7 @@ let glbRig = null;
 let vrmRig = null;
 let creatureRig = null;
 let faceRig = null;
+let auroraRig = null;
 let secondarySprings = [];
 let roboArmRig = null;
 let modelArchetype = null;
@@ -405,7 +406,7 @@ function stepAmbientAura(dt, nowS) {
   }
 
   const hex = state.sleeping ? 0x6366f1 : (STATE_HEX[state.aiState] || STATE_HEX.idle);
-  _targetRimColor.setHex(hex);
+  _targetRimColor.setHex(auroraRig && state.aiState === 'idle' ? 0xc095ff : hex);
   const warmMix = Math.min(0.82, (state.petImpulse || 0) * 0.75 + (state.tapImpulse || 0) * 0.65);
   if (warmMix > 0.02) {
     _targetRimColor.lerp(_warmPetColor, warmMix);
@@ -451,6 +452,38 @@ function disposeObject(obj) {
   });
 }
 
+function bindAuroraCompanion(root) {
+  const gaze = root.getObjectByName('AuroraGaze');
+  const eyes = ['AuroraEyeLeft', 'AuroraEyeRight'].map(name => root.getObjectByName(name));
+  const core = root.getObjectByName('AuroraCoreLight');
+  if (!gaze || eyes.some(eye => !eye) || !core?.material) return null;
+  const lighting = new THREE.Group();
+  lighting.name = 'Aurora studio rim lights';
+  const lavender = new THREE.DirectionalLight(0xbca0ff, 2.5);
+  lavender.position.set(-2.0, 2.8, -0.8);
+  const sunset = new THREE.DirectionalLight(0xff9e7a, 2.8);
+  sunset.position.set(2.2, 0.65, -0.65);
+  const bounce = new THREE.DirectionalLight(0xe9a1f5, 0.78);
+  bounce.position.set(0.6, -0.55, 1.25);
+  lighting.add(lavender, sunset, bounce);
+  scene.add(lighting);
+  return { gaze, eyes, core, lighting, baseGlow: core.material.emissiveIntensity };
+}
+
+function stepAuroraCompanion(nowS, dt) {
+  if (!auroraRig) return;
+  const { gaze, eyes, core, baseGlow } = auroraRig;
+  const open = state.sleeping ? 0.085 : 1 - 0.92 * state.blink;
+  const smile = state.emotion === 'happy' ? 1.12 : 1;
+  for (const eye of eyes) eye.scale.y = Math.max(0.07, open * smile);
+  const ease = 1 - Math.exp(-10 * dt);
+  const speech = state.speaking ? Math.sin(nowS * 8) * state.speakLevel * 0.065 : 0;
+  gaze.rotation.x += (speech - state.lookY * 0.14 - gaze.rotation.x) * ease;
+  gaze.rotation.y += (state.lookX * 0.20 - gaze.rotation.y) * ease;
+  core.material.emissiveIntensity = baseGlow * (1 + state.mouth * 1.55 + state.proactivePulse * 0.6
+                                                + Math.sin(nowS * 2.5) * 0.12);
+}
+
 function clearModel() {
   loadedModelUrl = '';
   lastPoseNowS = -1.0;
@@ -487,6 +520,8 @@ function clearModel() {
   vrmRig = null;
   creatureRig = null;
   faceRig = null;
+  if (auroraRig && scene) scene.remove(auroraRig.lighting);
+  auroraRig = null;
   secondarySprings = [];
   roboArmRig = null;
   modelArchetype = null;
@@ -2155,7 +2190,12 @@ function fitCameraToObject(obj) {
   let radius = Math.max(size.x, size.y, size.z) * 0.54;
   let radiusX = size.x * 0.52;
 
-  if (camProf === 'centered' || arch === 'sphere' || arch === 'object') {
+  if (auroraRig) {
+    const framing = state.cameraMode === 'bust' ? 0.38 : (state.cameraMode === 'full' ? 0.55 : 0.50);
+    targetY = center.y + (state.cameraMode === 'bust' ? height * 0.14 : 0);
+    radius = height * framing;
+    radiusX = Math.max(size.x, size.z) * 0.54;
+  } else if (camProf === 'centered' || arch === 'sphere' || arch === 'object') {
     const padFactor = state.cameraMode === 'full' ? 0.65 : (state.cameraMode === 'bust' ? 0.58 : 0.50);
     targetY = center.y;
     radius = Math.max(size.x, size.y, size.z) * padFactor;
@@ -2519,6 +2559,15 @@ async function loadExternalModel(url, kindHint = 'auto') {
           normalizeExternalRoot(activeRoot);
           const rawAnims = gltf.animations || [];
           modelArchetype = classifyLoadedModel(activeRoot, { url: normUrl, animations: rawAnims, styleHint: kindHint });
+          if (cleanPath.endsWith(BUILTIN_MODEL_URLS.android)) {
+            auroraRig = bindAuroraCompanion(activeRoot);
+            if (auroraRig) {
+              Object.assign(modelArchetype, {
+                archetype: 'object', subtype: 'aurora_companion', labelRu: 'Парящий робот Aurora',
+                confidence: 1, shouldAutoRigHumanoid: false, cameraProfile: 'compact',
+              });
+            }
+          }
           state.archetype = modelArchetype.archetype;
           state.subtype = modelArchetype.subtype;
           state.archetypeLabelRu = modelArchetype.labelRu;
@@ -2568,6 +2617,10 @@ async function loadExternalModel(url, kindHint = 'auto') {
             creatureRig = bindCreatureRig(activeRoot, glbRig.bones, modelArchetype);
           }
           faceRig = buildFaceRig(activeRoot, null, glbRig.bones, modelArchetype);
+          if (auroraRig) {
+            state.mouthSource = 'core-pulse';
+            state.faceCapabilities = { ...state.faceCapabilities, displayBlink: true, speechCore: true };
+          }
           secondarySprings = bindSecondarySprings(
             activeRoot,
             glbRig.bones,
@@ -2762,7 +2815,7 @@ function stepDynamicLighting(dt, nowS) {
   rimLight.color.lerp(_targetRimColor, k);
 
   const isVrmModel = Boolean(currentVrm);
-  const keyScale = isVrmModel ? 0.62 : 0.86;
+  const keyScale = auroraRig ? 0.64 : (isVrmModel ? 0.62 : 0.86);
   const rimScale = isVrmModel ? 0.68 : 0.88;
   const pulse = (state.speaking ? state.mouth * 0.35 : 0.0)
     + state.beatLevel * 0.55
@@ -2782,7 +2835,7 @@ function stepDynamicLighting(dt, nowS) {
     keyLight.intensity += (targetKey - keyLight.intensity) * k;
   }
   if (hemiLight) {
-    const targetHemi = (isVrmModel ? 0.58 : 0.88) * (state.sleeping ? 0.78 : 1.0);
+    const targetHemi = (auroraRig ? 0.78 : (isVrmModel ? 0.58 : 0.88)) * (state.sleeping ? 0.78 : 1.0);
     hemiLight.intensity += (targetHemi - hemiLight.intensity) * k;
   }
   if (fillLight) {
@@ -4012,6 +4065,7 @@ function stepLiveness(nowS, dt) {
       stepFaceExpression(nowS);
     }
   }
+  stepAuroraCompanion(nowS, dt);
   stepDynamicLighting(dt, nowS);
   stepAmbientAura(dt, nowS);
 }

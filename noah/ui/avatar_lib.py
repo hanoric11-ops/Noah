@@ -254,7 +254,7 @@ MODEL_3D_SOURCES: list[dict[str, str]] = [
     {"title": "Grab3D (каталог 39 CC0 3D-аватаров GLB/FBX)", "url": "https://grab3d.com", "where": "Онлайн-каталог персонажей"},
     {"title": "VRoid Sample VRM Collection (madjin/vrm-samples)", "url": "https://github.com/madjin/vrm-samples", "where": "Опциональные онлайн VRM-персонажи (скачиваются по выбору пользователя)"},
     {"title": "Quaternius GLB Assets (prior-mindset-assets)", "url": "https://github.com/khhvmc5g6f-eng/prior-mindset-assets", "where": "Онлайн GLB-аватары (Робот, Динозавр, Кролик)"},
-    {"title": "Three.js RobotExpressive (mrdoob/three.js)", "url": "https://github.com/mrdoob/three.js", "where": "Web3D-рендерер и встроенный робот Ной"},
+    {"title": "Three.js RobotExpressive (mrdoob/three.js)", "url": "https://github.com/mrdoob/three.js", "where": "Web3D-рендерер и совместимость с прежней моделью RobotExpressive"},
     {"title": "Pixiv three-vrm (pixiv/three-vrm)", "url": "https://github.com/pixiv/three-vrm", "where": "Загрузчик VRM, физика SpringBones и Ария"},
     {"title": "VRM Consortium (vrm.dev)", "url": "https://vrm.dev", "where": "Стандарт VRM 1.0 и персонаж Seed-san"},
     {"title": "VRoid Hub (hub.vroid.com)", "url": "https://hub.vroid.com", "where": "Каталог VRM-персонажей для импорта"},
@@ -434,7 +434,7 @@ for _slug in GRAB3D_MODELS:
 
 
 def builtin_model_path(style: str) -> Path | None:
-    """Путь к встроенной open-source .glb/.vrm модели в noah/ui/web3d/models/."""
+    """Путь к встроенной .glb/.vrm модели в noah/ui/web3d/models/."""
     spec = BUILTIN_MODEL_SPECS.get(str(style or "").strip())
     if not spec:
         return None
@@ -443,7 +443,7 @@ def builtin_model_path(style: str) -> Path | None:
 
 
 def builtin_preview_path(style: str) -> Path | None:
-    """Путь к локальной PNG-превьюшке встроенного open-source аватара."""
+    """Путь к локальной PNG-превьюшке встроенного аватара."""
     spec = BUILTIN_MODEL_SPECS.get(str(style or "").strip())
     if not spec:
         return None

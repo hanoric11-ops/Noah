@@ -146,7 +146,7 @@ Expand a section to see the main modules. Availability depends on the platform, 
 <summary><b>🎭 Desktop Panel (Multiple Pages) & Live 3D Avatar</b> — Web3D VRM, model catalog & character cards</summary>
 
 - **PySide6 Control Panel (multiple pages):** *Command Center, Chat, Reminders, Memory, Actions (with live search & quick tiles), Settings, Logs, Users, Contacts, Skills, Projects, Explorer, External Models, Support, Mind, Studio, Apps, Architecture, Security, Auto & Office, Search & Agents, Mind PRO* + vector SVG icons.
-- **`Web3D` stage (`Three.js` + `@pixiv/three-vrm`):** built-in J.A.R.V.I.S.-inspired holographic spheres (`android` — **Noah Sphere Core**, `aria-3d` — **Aria Sphere Astral**) with plasma core, 48-band voice equalizer and 420 particles; **39** ready-to-use Grab3D models with automatic 19-bone humanoid rigging, T-pose arm relaxation, gestures and floor anchoring, 360° Studio orbit inspection, and custom `.vrm`, `.glb`, `.gltf`, `.obj`, `.fbx` model loading.
+- **`Web3D` stage (`Three.js` + `@pixiv/three-vrm`):** the built-in **Noah — Aurora** (`android`) with hovering motion, an illuminated visor and a speech-reactive star, plus **Aria** (`aria-3d`) in VRM format; **39** ready-to-use Grab3D models with automatic 19-bone humanoid rigging, T-pose arm relaxation, gestures and floor anchoring, 360° Studio orbit inspection, and custom `.vrm`, `.glb`, `.gltf`, `.obj`, `.fbx` model loading.
 - **Personas (`personas` — 5 actions):** import, export, switch, and edit `JSON` (V1/V2/V3) and `PNG chara_card` character cards.
 
 </details>

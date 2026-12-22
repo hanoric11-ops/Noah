@@ -126,6 +126,8 @@ for (const style of ['android', 'aria-3d', 'seed-san', 'cat-cc0', 'dragon-cc0'])
   const s = api.getStats();
   out[style] = {
     mode: s.mode,
+    subtype: s.subtype,
+    clips: s.clips,
     hasBones: s.hasBones,
     bonesCount: s.bonesCount,
     moving: s.moving,
@@ -139,7 +141,8 @@ console.log(JSON.stringify(out));
                        cwd=str(ROOT), capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
     rep = json.loads(r.stdout.strip().splitlines()[-1])
-    assert rep["android"]["mode"] == "glb" and rep["android"]["hasBones"] is True
+    assert rep["android"]["mode"] == "glb" and rep["android"]["subtype"] == "aurora_companion"
+    assert "walk" in rep["android"]["clips"]
     for k in ("aria-3d", "seed-san"):
         assert rep[k]["mode"] == "vrm" and rep[k]["bonesCount"] >= 19
     assert rep["cat-cc0"]["mode"] == "glb" and rep["dragon-cc0"]["mode"] == "glb"

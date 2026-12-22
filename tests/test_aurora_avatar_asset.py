@@ -1,0 +1,59 @@
+"""Packaging and geometry checks for the default, offline Aurora avatar."""
+import json
+from pathlib import Path
+import struct
+from urllib.request import urlopen
+
+from noah.ui.avatar_lib import Web3DAssetServer, builtin_model_path, builtin_preview_path
+from scripts.build_aurora_avatar import build
+
+
+def read_glb(data):
+    assert struct.unpack_from('<4sII', data) == (b'glTF', 2, len(data))
+    length, kind = struct.unpack_from('<I4s', data, 12)
+    assert kind == b'JSON'
+    doc = json.loads(data[20:20 + length])
+    size, kind = struct.unpack_from('<I4s', data, 20 + length)
+    assert kind == b'BIN\0' and size == doc['buffers'][0]['byteLength']
+    assert 28 + length + size == len(data)
+    return doc
+
+
+def test_default_avatar_is_local_multi_part_animated_geometry(tmp_path):
+    model = builtin_model_path('android')
+    assert model is not None and model.name == 'aurora-companion.glb'
+    preview = builtin_preview_path('android')
+    assert preview is not None and preview.read_bytes()[:8] == b'\x89PNG\r\n\x1a\n'
+    data = model.read_bytes()
+    doc = read_glb(data)
+    assert len(data) < 2 * 1024 * 1024
+    assert not any('uri' in v for v in doc['images'] + doc['buffers'])
+    nodes = {node.get('name') for node in doc['nodes']}
+    assert {'AuroraHead', 'AuroraEyeLeft', 'AuroraEyeRight', 'AuroraCoreLight', 'AuroraArmRight'} <= nodes
+    assert {'Idle', 'Wave', 'Bow', 'Sleep', 'Walk'} <= {c['name'] for c in doc['animations']}
+    assert len(doc['meshes']) > 25
+    for mesh in doc['meshes']:
+        for part in mesh['primitives']:
+            assert {'POSITION', 'NORMAL'} <= part['attributes'].keys()
+            assert doc['accessors'][part['indices']]['count'] % 3 == 0
+    output = tmp_path / 'generated.glb'
+    build(output)
+    regenerated = read_glb(output.read_bytes())
+    assert [mesh['name'] for mesh in regenerated['meshes']] == [mesh['name'] for mesh in doc['meshes']]
+    assert regenerated['bufferViews'] == doc['bufferViews']
+
+
+def test_avatar_asset_server_delivers_the_new_and_legacy_models(tmp_path):
+    model = builtin_model_path('android')
+    assert model is not None
+    server = Web3DAssetServer(models_root=Path(tmp_path))
+    try:
+        assert server.start() > 0
+        url = server.model_url_for_path(model)
+        assert url.endswith('/builtin-models/aurora-companion.glb')
+        with urlopen(url, timeout=5) as response:
+            assert response.read() == model.read_bytes()
+        with urlopen(server.base_url() + '/builtin-models/robot-expressive.glb', timeout=5) as response:
+            assert response.read(4) == b'glTF'
+    finally:
+        server.stop()
