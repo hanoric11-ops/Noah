@@ -4,6 +4,8 @@ from __future__ import annotations
 STRINGS: dict[str, dict[str, str]] = {
     "ru": {
         "aurora.motion": "Плавное движение света на фоне Aurora",
+        "aurora.welcome_hint": "Задайте вопрос или начните с одного из действий ниже.",
+        "aurora.history_toggle": "История",
         "aurora.tools_search": "Найти инструмент…",
         "aurora.tools_empty": "Ничего не найдено",
         "aurora.placeholder": "Напишите Ною…",
@@ -91,6 +93,8 @@ STRINGS: dict[str, dict[str, str]] = {
     },
     "en": {
         "aurora.motion": "Gentle motion in the Aurora background",
+        "aurora.welcome_hint": "Ask a question or start with one of the actions below.",
+        "aurora.history_toggle": "History",
         "aurora.tools_search": "Find a tool…",
         "aurora.tools_empty": "No matching tools",
         "aurora.placeholder": "Write to Noah…",
@@ -178,6 +182,8 @@ STRINGS: dict[str, dict[str, str]] = {
     },
     "de": {
         "aurora.motion": "Sanfte Bewegung im Aurora-Hintergrund",
+        "aurora.welcome_hint": "Stell eine Frage oder wähle unten eine Aktion.",
+        "aurora.history_toggle": "Verlauf",
         "aurora.tools_search": "Werkzeug suchen…",
         "aurora.tools_empty": "Keine passenden Werkzeuge",
         "aurora.placeholder": "Schreiben Sie Noah…",
@@ -265,6 +271,8 @@ STRINGS: dict[str, dict[str, str]] = {
     },
     "fr": {
         "aurora.motion": "Mouvement doux en arrière-plan Aurora",
+        "aurora.welcome_hint": "Posez une question ou choisissez une action ci-dessous.",
+        "aurora.history_toggle": "Historique",
         "aurora.tools_search": "Chercher un outil…",
         "aurora.tools_empty": "Aucun outil correspondant",
         "aurora.placeholder": "Écrivez à Noah…",
@@ -352,6 +360,8 @@ STRINGS: dict[str, dict[str, str]] = {
     },
     "es": {
         "aurora.motion": "Movimiento suave en el fondo de Aurora",
+        "aurora.welcome_hint": "Haz una pregunta o elige una acción de abajo.",
+        "aurora.history_toggle": "Historial",
         "aurora.tools_search": "Buscar una herramienta…",
         "aurora.tools_empty": "No se encontraron herramientas",
         "aurora.placeholder": "Escribe a Noah…",
@@ -439,6 +449,8 @@ STRINGS: dict[str, dict[str, str]] = {
     },
     "uk": {
         "aurora.motion": "Плавний рух світла на тлі Aurora",
+        "aurora.welcome_hint": "Поставте запитання або виберіть одну з дій нижче.",
+        "aurora.history_toggle": "Історія",
         "aurora.tools_search": "Знайти інструмент…",
         "aurora.tools_empty": "Нічого не знайдено",
         "aurora.placeholder": "Напишіть Ною…",
@@ -526,6 +538,8 @@ STRINGS: dict[str, dict[str, str]] = {
     },
     "kk": {
         "aurora.motion": "Aurora фонындағы жарықтың баяу қозғалысы",
+        "aurora.welcome_hint": "Сұрақ қойыңыз немесе төмендегі әрекеттердің бірін таңдаңыз.",
+        "aurora.history_toggle": "Тарих",
         "aurora.tools_search": "Құралды табу…",
         "aurora.tools_empty": "Құралдар табылмады",
         "aurora.placeholder": "Нойға жазыңыз…",

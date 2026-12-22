@@ -525,8 +525,6 @@ class _PanelNavigationHomeMixin:
 
         side = QFrame()
         side.setObjectName("auroraHistory")
-        # v0.9.2: история диалогов больше НЕ прячется на узком окне —
-        # плавно сжимается до 168 px и возвращается до 260
         side.setMinimumWidth(168)
         side.setMaximumWidth(260)
         self.chat_side = side
@@ -577,6 +575,14 @@ class _PanelNavigationHomeMixin:
 
         # Open-WebUI UX: верхняя панель выбора модели, безлимита, режима агента, ветки и артефакта
         top_bar = FlowLayout(margin=0, spacing=8)
+        history = self._reg_i18n(QPushButton(), "aurora.history_toggle")
+        history.setText(self._aurora_text("aurora.history_toggle"))
+        history.setObjectName("auroraTool")
+        history.setCheckable(True)
+        history.setChecked(True)
+        history.toggled.connect(side.setVisible)
+        self._aurora_history_toggle = history
+        top_bar.addWidget(history)
         self.chat_model_cb = QComboBox()
         self.chat_model_cb.setMinimumWidth(130)
         self.chat_model_cb.setToolTip("Быстрое переключение активной модели прямо в диалоге")

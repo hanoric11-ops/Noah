@@ -6,7 +6,7 @@ from noah import APP_NAME, RESOURCE_DIR, __version__
 from noah.ui.panel_helpers import sphere_pixmap, FlowLayout, _qicon
 from noah.ui.icons import qicon
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QFrame, QScrollArea, QLineEdit, QMenu, QToolButton
-from PySide6.QtGui import QAction, QIcon, QColor, QCursor, QPixmap
+from PySide6.QtGui import QAction, QIcon, QColor, QCursor, QPixmap, QShortcut
 from PySide6.QtCore import Qt, QTimer, QSize, QPoint
 from noah import i18n as i18nmod
 
@@ -208,7 +208,15 @@ class _PanelShellControlsMixin:
         greeting = self._reg_i18n(QLabel(self._aurora_text("aurora.greeting")), "aurora.greeting")
         greeting.setObjectName("auroraGreeting")
         greeting.setWordWrap(True)
-        content.addWidget(greeting)
+        intro = QVBoxLayout()
+        intro.setSpacing(4)
+        intro.addWidget(greeting)
+        subtitle = self._reg_i18n(QLabel(), "aurora.welcome_hint")
+        subtitle.setText(self._aurora_text("aurora.welcome_hint"))
+        subtitle.setStyleSheet("color: #dac9e8; font-size: 15px;")
+        subtitle.setWordWrap(True)
+        intro.addWidget(subtitle)
+        content.addLayout(intro)
         self._aurora_composer_slot = QVBoxLayout()
         self._aurora_composer_slot.setContentsMargins(0, 0, 0, 0)
         content.addLayout(self._aurora_composer_slot)
@@ -320,7 +328,12 @@ class _PanelShellControlsMixin:
         layout.setSpacing(12)
         title = self._reg_i18n(QLabel(self._aurora_text("aurora.tools")), "aurora.tools")
         title.setObjectName("page")
-        layout.addWidget(title)
+        header = QHBoxLayout()
+        header.addWidget(title, 1)
+        self._aurora_tools_count = QLabel()
+        self._aurora_tools_count.setObjectName("auroraToolCount")
+        header.addWidget(self._aurora_tools_count)
+        layout.addLayout(header)
         search = self._reg_i18n(QLineEdit(), "aurora.tools_search", "placeholder")
         search.setPlaceholderText(self._aurora_text("aurora.tools_search"))
         self._reg_i18n(search, "aurora.tools_search", "accessible")
@@ -397,11 +410,26 @@ class _PanelShellControlsMixin:
         actions.addStretch()
         layout.addLayout(actions)
         search.textChanged.connect(self._filter_aurora_tools)
+        search.returnPressed.connect(self._open_single_aurora_tool)
+        reset = QShortcut(Qt.Key_Escape, search)
+        reset.setContext(Qt.WidgetShortcut)
+        reset.activated.connect(search.clear)
+        self._filter_aurora_tools("")
         return page
+
+    def _focus_aurora_tools(self) -> None:
+        self._switch_page(self.PAGE_AURORA_TOOLS)
+        self._aurora_tools_search.setFocus()
+        self._aurora_tools_search.selectAll()
+
+    def _open_single_aurora_tool(self) -> None:
+        matches = [button for button in self._aurora_tool_buttons.values() if not button.isHidden()]
+        if len(matches) == 1:
+            matches[0].click()
 
     def _filter_aurora_tools(self, query: str) -> None:
         words = query.casefold().split()
-        has_results = False
+        count = 0
         for group, heading, buttons in self._aurora_tool_groups:
             visible = False
             for button in buttons:
@@ -409,9 +437,10 @@ class _PanelShellControlsMixin:
                 match = all(word in label for word in words)
                 button.setVisible(match)
                 visible |= match
+                count += int(match)
             group.setVisible(visible)
-            has_results |= visible
-        self._aurora_tools_empty.setVisible(not has_results)
+        self._aurora_tools_count.setText(f"{count} / {len(self._aurora_tool_buttons)}")
+        self._aurora_tools_empty.setVisible(count == 0)
 
     def _build_aurora_navigation(self) -> QWidget:
         dock = QFrame()
@@ -428,7 +457,7 @@ class _PanelShellControlsMixin:
         self._aurora_buttons = {}
         for name, key, icon, callback in (
             ("chat", "nav.chat", "chat", self._focus_aurora_chat),
-            ("tools", "aurora.tools", "puzzle", lambda: self._switch_page(self.PAGE_AURORA_TOOLS)),
+            ("tools", "aurora.tools", "puzzle", self._focus_aurora_tools),
             ("settings", "nav.settings", "settings", lambda: self._switch_page(self.PAGE_SETTINGS)),
         ):
             button = self._reg_i18n(QToolButton(), key)

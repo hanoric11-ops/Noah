@@ -197,6 +197,10 @@ QPushButton#auroraTool {
     background: rgba(70, 53, 94, 0.45); border: 1px solid transparent;
     border-radius: 17px; color: @TEXT0@; padding: 10px 14px; text-align: left;
 }
+QLabel#auroraToolCount, QPushButton#auroraTool:checked {
+    background: rgba(113, 77, 146, 0.48); color: @TEXT0@;
+    border-radius: 14px; padding: 6px 12px;
+}
 QPushButton#auroraTool:hover, QPushButton#auroraTool:focus {
     border-color: @ACCENT_LIGHT@; background: rgba(70, 53, 94, 0.80);
 }

@@ -689,6 +689,38 @@ def test_aurora_tools_directory_exposes_every_legacy_section(panel):
         search.clear()
 
 
+def test_aurora_tools_keyboard_and_chat_history_toggle(panel):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    p, app = panel
+    p.show()
+    p._focus_aurora_tools()
+    app.processEvents()
+    search = p._aurora_tools_search
+    assert search.hasFocus()
+    search.setText("no-such-tool-xyz")
+    QTest.keyClick(search, Qt.Key_Return)
+    assert p.stack.currentIndex() == p.PAGE_AURORA_TOOLS
+    assert p._aurora_tools_count.text().startswith("0 /")
+    QTest.keyClick(search, Qt.Key_Escape)
+    assert not search.text()
+    search.setText(p._aurora_tool_buttons[p.PAGE_FILES].text())
+    assert p._aurora_tools_count.text().startswith("1 /")
+    QTest.keyClick(search, Qt.Key_Return)
+    assert p.stack.currentIndex() == p.PAGE_FILES
+    search.clear()
+
+    p._switch_page(p.PAGE_CHAT)
+    composer = p.input
+    toggle = p._aurora_history_toggle
+    toggle.click()
+    assert p.chat_side.isHidden()
+    assert p.input is composer
+    toggle.click()
+    assert not p.chat_side.isHidden()
+
+
 def test_aurora_background_keeps_proportions_and_can_pause(panel):
     from PySide6.QtTest import QTest
     from noah.ui.panel_components import Backdrop
