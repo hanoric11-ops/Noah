@@ -142,7 +142,7 @@ class EvolutionWorkerRuntime:
         self.profile = _validate_profile(profile)
         self._mind_factory = mind_factory or _default_mind_factory
         self._output = output_stream
-        self._output_lock = threading.Lock()
+        self._output_lock = threading.RLock()
         self._state_lock = threading.RLock()
         self._job_lock = threading.Lock()
         self._jobs: list[threading.Thread] = []
@@ -244,6 +244,7 @@ class EvolutionWorkerRuntime:
         job_holder: list[threading.Thread] = []
 
         def _run() -> None:
+            message = None
             try:
                 mind = self._ensure_mind()
                 evolution = getattr(mind, "evolution", None)
@@ -283,18 +284,19 @@ class EvolutionWorkerRuntime:
                 message = (_reply(request_id, ok=False, error="cycle_failed") if wait_for_result
                            else _event(request_id, event_name, ok=False, error="cycle_failed"))
             finally:
-                # A completion frame can wake the parent immediately. Release
-                # the engine before notifying it, or its next request can see
-                # a spurious busy status even though the work already finished.
-                self._job_lock.release()
-            try:
-                self._write(message)
-            finally:
-                if job_holder:
-                    try:
-                        self._jobs.remove(job_holder[0])
-                    except ValueError:
-                        pass
+                try:
+                    # Release before notifying the parent, but serialize the
+                    # notification ahead of replies that observe the idle state.
+                    with self._output_lock:
+                        self._job_lock.release()
+                        if message is not None:
+                            self._write(message)
+                finally:
+                    if job_holder:
+                        try:
+                            self._jobs.remove(job_holder[0])
+                        except ValueError:
+                            pass
 
         thread = threading.Thread(
             target=_run,
