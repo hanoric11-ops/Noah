@@ -1,7 +1,8 @@
 """ Panelsessionsmixin feature mixin."""
 from __future__ import annotations
 
-from noah import APP_NAME
+from noah import APP_NAME, i18n as i18nmod
+from noah.ui.panel_components import AuroraHistoryDelegate
 from PySide6.QtWidgets import QMessageBox, QMenu, QListWidgetItem
 from PySide6.QtCore import Qt
 import time
@@ -24,7 +25,6 @@ class _PanelSessionsMixin:
         self._clear_chat()
         self._current_session = ""
         self._set_status("idle")
-        self._append_bubble("noah", "Начинаем новый диалог. Чем могу помочь?", brain="система")
         self._switch_page(self.PAGE_CHAT)
         self._sessions_refresh.start()
 
@@ -125,9 +125,6 @@ class _PanelSessionsMixin:
         self._last_user_prompt = ""
         self._regen_answers = []
         self._regen_variant_num = 1
-        if not items:
-            self._append_bubble("noah", "(в этом диалоге пока нет сообщений)", brain="система")
-            return
         for m in items:
             role = m.get("role", "assistant")
             txt = str(m.get("content", "") or "")
@@ -151,7 +148,11 @@ class _PanelSessionsMixin:
             title = it.get("title", "Диалог")
             mark = "● " if it["session"] == self._current_session else ""
             when = time.strftime("%d.%m %H:%M", time.localtime(it.get("started", time.time())))
-            row = QListWidgetItem(f"{mark}{title}\n   {when} · сообщений: {it.get('messages', 0)}")
+            row = QListWidgetItem(f"{mark}{title}")
+            count = it.get("messages", 0)
+            row.setData(AuroraHistoryDelegate.metadata_role(), f"{when} · {count}")
+            row.setData(Qt.AccessibleDescriptionRole, i18nmod.tr(
+                "aurora.history_metadata", getattr(self, "_ui_lang", "ru"), time=when, count=count))
             row.setData(Qt.UserRole, it["session"])
             row.setToolTip(title)
             self.sessions_list.addItem(row)

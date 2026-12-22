@@ -46,11 +46,11 @@ from PySide6.QtWidgets import (
     QSizePolicy, QSlider, QSpinBox, QTabWidget,
 )
 
-from PySide6.QtGui import QShortcut
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtCore import (Qt, Signal, QObject, QTimer, QPoint, QEvent, QUrl,
                             QDir, QRect, QPointF, QRectF, QSize, QStandardPaths)
 
-from noah.ui.panel_components import AuroraTranscript
+from noah.ui.panel_components import AuroraHistoryDelegate, AuroraModelCombo, AuroraTranscript
 from noah.ui.panel_components import (
     _AdaptiveScrollArea, Backdrop, CursorGlow, NotificationBubble, TitleBar,
     _KeyTestWorker, _ModelPickWorker, BusBridge,
@@ -519,6 +519,76 @@ class _PanelNavigationHomeMixin:
     def _brain_name(self) -> str:
         return str(getattr(self, "_brain_v", "подключение…"))
 
+    def _reflow_aurora_chat_actions(self, width: int, *, translated: bool = False) -> None:
+        buttons = getattr(self, "_aurora_chat_action_buttons", ())
+        if not buttons:
+            return
+        scale = max(.8, self._ui_scale / 100)
+        compact = width < 850 * scale
+        if self._aurora_chat_compact == compact and not translated:
+            return
+        self._aurora_chat_compact = compact
+        for button, key in buttons:
+            label = self._aurora_text(key)
+            button.setAccessibleName(label)
+            if button in (self._aurora_transcript_trigger, self._aurora_chat_options):
+                suffix = " (Ctrl+F)" if button is self._aurora_transcript_trigger else ""
+                button.setToolTip(f"{label}{suffix}")
+            icon_only = compact and not button.icon().isNull()
+            button.setMinimumWidth(round(40 * scale) if icon_only else 0)
+            button.setMaximumWidth(round(40 * scale) if icon_only else 16777215)
+            button.setText("" if icon_only else label)
+        self.chat_model_cb.setMaximumWidth(round((182 if compact else 280) * scale))
+
+    def _build_aurora_transcript_search(self, parent: QWidget) -> QFrame:
+        bar = QFrame(parent)
+        bar.setObjectName("auroraToolGroup")
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(8, 6, 8, 6)
+        row.setSpacing(6)
+        search = QLineEdit()
+        key = "aurora.transcript_search"
+        search.setPlaceholderText(self._aurora_text(key))
+        search.setClearButtonEnabled(True)
+        self._reg_i18n(search, key, "placeholder")
+        self._reg_i18n(search, key, "accessible")
+        search.setAccessibleName(self._aurora_text(key))
+        self._aurora_transcript_query = search
+        row.addWidget(search, 1)
+        key = "aurora.transcript_no_match"
+        self._aurora_transcript_no_match = self._reg_i18n(QLabel(self._aurora_text(key)), key)
+        self._aurora_transcript_no_match.setObjectName("pageSub")
+        row.addWidget(self._aurora_transcript_no_match)
+        for name, symbol, key, callback in (
+            ("previous", "↑", "aurora.transcript_previous",
+             lambda: self._refresh_aurora_transcript_search(reveal=True, step=-1)),
+            ("next", "↓", "aurora.transcript_next",
+             lambda: self._refresh_aurora_transcript_search(reveal=True, step=1)),
+            ("close", "×", "aurora.transcript_close", self._close_aurora_transcript_search),
+        ):
+            button = QPushButton(symbol)
+            button.setObjectName("auroraTool")
+            button.setMinimumWidth(40)
+            button.setAccessibleName(self._aurora_text(key))
+            button.setToolTip(self._aurora_text(key))
+            self._reg_i18n(button, key, "accessible")
+            self._reg_i18n(button, key, "tooltip")
+            button.clicked.connect(callback)
+            setattr(self, f"_aurora_transcript_{name}", button)
+            row.addWidget(button)
+        self._aurora_transcript_position = None
+        self._aurora_transcript_find = bar
+        search.textChanged.connect(self._aurora_transcript_query_changed)
+        search.returnPressed.connect(lambda: self._refresh_aurora_transcript_search(reveal=True, step=1))
+        escape = QShortcut(Qt.Key_Escape, bar)
+        escape.setContext(Qt.WidgetWithChildrenShortcut)
+        escape.activated.connect(self._close_aurora_transcript_search)
+        find = QShortcut(QKeySequence.StandardKey.Find, parent)
+        find.setContext(Qt.WidgetWithChildrenShortcut)
+        find.activated.connect(self._focus_aurora_transcript_search)
+        bar.hide()
+        return bar
+
     def _chat_page(self) -> QWidget:
         w = QWidget()
         h = QHBoxLayout(w)
@@ -528,7 +598,7 @@ class _PanelNavigationHomeMixin:
         side = QFrame()
         side.setObjectName("auroraHistory")
         side.setMinimumWidth(168)
-        side.setMaximumWidth(260)
+        side.setMaximumWidth(228)
         self.chat_side = side
         sv = QVBoxLayout(side)
         sv.setContentsMargins(12, 14, 12, 12)
@@ -563,6 +633,8 @@ class _PanelNavigationHomeMixin:
         self._aurora_history_no_match = empty
         sv.addWidget(empty)
         self.sessions_list = QListWidget()
+        self.sessions_list.setItemDelegate(AuroraHistoryDelegate(self.sessions_list))
+        self.sessions_list.setUniformItemSizes(True)
         self.sessions_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.sessions_list.setTextElideMode(Qt.ElideRight)
         self.sessions_list.itemClicked.connect(self._on_session_clicked)
@@ -576,17 +648,15 @@ class _PanelNavigationHomeMixin:
         self.sessions_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.sessions_list.customContextMenuRequested.connect(self._session_menu)
         sv.addWidget(self.sessions_list, 1)
-        # v0.19.0: удалить ВСЕ диалоги — сдержанная опасная кнопка с подтверждением
-        del_all_btn = QPushButton("Удалить все диалоги")
-        del_all_btn.setObjectName("danger")
-        del_all_btn.setStyleSheet("padding: 7px 12px; font-size: 12px;")
-        del_all_btn.setCursor(Qt.PointingHandCursor)
-        del_all_btn.setToolTip("Стереть ВСЮ историю диалогов этого профиля.\n"
-                               "Сначала спросим подтверждение — действие\n"
-                               "необратимо (диалоги других профилей не трогаем).")
-        del_all_btn.clicked.connect(self._delete_all_sessions)
-        self._reg_i18n(del_all_btn, "chat.delete_all", "text")
-        sv.addWidget(del_all_btn)
+        key = "aurora.history_actions"
+        history_actions = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
+        history_actions.setObjectName("ghost")
+        history_menu = QMenu(history_actions)
+        remove_all = history_menu.addAction(self._aurora_text("chat.delete_all"))
+        self._reg_i18n(remove_all, "chat.delete_all")
+        remove_all.triggered.connect(self._delete_all_sessions)
+        history_actions.setMenu(history_menu)
+        sv.addWidget(history_actions)
         h.addWidget(side)
 
         chatw = QWidget()
@@ -598,7 +668,7 @@ class _PanelNavigationHomeMixin:
         cv.setSpacing(10)
 
         # Open-WebUI UX: верхняя панель выбора модели, безлимита, режима агента, ветки и артефакта
-        top_bar = FlowLayout(margin=0, spacing=8)
+        top_bar = FlowLayout(margin=0, spacing=8, combo_padding=0)
         history = self._reg_i18n(QPushButton(), "aurora.history_toggle")
         history.setText(self._aurora_text("aurora.history_toggle"))
         history.setObjectName("auroraTool")
@@ -609,12 +679,16 @@ class _PanelNavigationHomeMixin:
         history.toggled.connect(side.setVisible)
         self._aurora_history_toggle = history
         top_bar.addWidget(history)
-        self.chat_model_cb = QComboBox()
+        self.chat_model_cb = AuroraModelCombo()
+        self._reg_i18n(self.chat_model_cb, "aurora.model", "accessible")
+        self.chat_model_cb.setAccessibleName(self._aurora_text("aurora.model"))
         self.chat_model_cb.setMinimumWidth(130)
+        _fit_combo_popup(self.chat_model_cb, min_width=130)
         self.chat_model_cb.setToolTip("Быстрое переключение активной модели прямо в диалоге")
         self.chat_model_cb.addItem("auto")
         _no_wheel(self.chat_model_cb)
         self.chat_model_cb.currentTextChanged.connect(self._on_chat_model_picked)
+        self.chat_model_cb.currentTextChanged.connect(self.chat_model_cb.setToolTip)
         top_bar.addWidget(self.chat_model_cb)
 
         self.chat_unlimited_cb = QCheckBox("Безлимит")
@@ -623,12 +697,12 @@ class _PanelNavigationHomeMixin:
         self.chat_unlimited_cb.setChecked(_unlim_init)
         self.chat_unlimited_cb.toggled.connect(self._on_chat_unlimited_toggled)
         self._reg_i18n(self.chat_unlimited_cb, "chat.unlimited", "text")
-        top_bar.addWidget(self.chat_unlimited_cb)
+
 
         self.agent_mode_cb = QCheckBox("Агент-планировщик")
         self.agent_mode_cb.setToolTip("Запускать Planner + AgentPool для многошаговых задач")
         self._reg_i18n(self.agent_mode_cb, "chat.agent_mode", "text")
-        top_bar.addWidget(self.agent_mode_cb)
+
 
         self.regen_btn = QPushButton("Вариант")
         self.regen_btn.setObjectName("ghost")
@@ -639,7 +713,6 @@ class _PanelNavigationHomeMixin:
         self.regen_btn.setCursor(Qt.PointingHandCursor)
         self.regen_btn.setToolTip("Сгенерировать альтернативный вариант ответа (ветка диалога)")
         self.regen_btn.clicked.connect(self._regen_last_prompt)
-        self._reg_i18n(self.regen_btn, "chat.regen", "text")
         top_bar.addWidget(self.regen_btn)
 
         self.artifact_toggle_btn = QPushButton("Артефакт")
@@ -651,7 +724,6 @@ class _PanelNavigationHomeMixin:
         self.artifact_toggle_btn.setCursor(Qt.PointingHandCursor)
         self.artifact_toggle_btn.setToolTip("Показать/скрыть панель превью кода, HTML, SVG или диаграмм")
         self.artifact_toggle_btn.clicked.connect(self._toggle_artifact_panel)
-        self._reg_i18n(self.artifact_toggle_btn, "chat.artifact", "text")
         top_bar.addWidget(self.artifact_toggle_btn)
 
         self.copy_last_btn = QPushButton("Копировать")
@@ -663,9 +735,45 @@ class _PanelNavigationHomeMixin:
         self.copy_last_btn.setCursor(Qt.PointingHandCursor)
         self.copy_last_btn.setToolTip("Скопировать последний ответ Ноя в буфер обмена")
         self.copy_last_btn.clicked.connect(self._copy_last_reply)
-        self._reg_i18n(self.copy_last_btn, "chat.copy", "text")
         top_bar.addWidget(self.copy_last_btn)
+        key = "aurora.transcript_search"
+        find_button = QPushButton(self._aurora_text(key))
+        find_icon = _qicon("search")
+        if find_icon is not None:
+            find_button.setIcon(find_icon)
+        find_button.setObjectName("ghost")
+        find_button.setToolTip("Ctrl+F")
+        find_button.clicked.connect(self._focus_aurora_transcript_search)
+        top_bar.addWidget(find_button)
+        key = "aurora.chat_options"
+        options = QPushButton(self._aurora_text(key))
+        options_icon = _qicon("settings")
+        if options_icon is not None:
+            options.setIcon(options_icon)
+        options.setObjectName("auroraTool")
+        options.setCheckable(True)
+        top_bar.addWidget(options)
         cv.addLayout(top_bar)
+
+        options_panel = QFrame()
+        options_panel.setObjectName("auroraToolGroup")
+        options_flow = FlowLayout(options_panel, margin=9, spacing=14)
+        options_flow.addWidget(self.chat_unlimited_cb)
+        options_flow.addWidget(self.agent_mode_cb)
+        options.toggled.connect(options_panel.setVisible)
+        self._aurora_chat_options = options
+        self._aurora_transcript_trigger = find_button
+        self._aurora_chat_action_buttons = (
+            (self.regen_btn, "chat.regen"), (self.artifact_toggle_btn, "chat.artifact"),
+            (self.copy_last_btn, "chat.copy"), (find_button, "aurora.transcript_search"),
+            (options, "aurora.chat_options"),
+        )
+        self._aurora_chat_compact = None
+        self._reflow_aurora_chat_actions(chatw.width())
+        self._aurora_chat_options_panel = options_panel
+        options_panel.hide()
+        cv.addWidget(options_panel)
+        cv.addWidget(self._build_aurora_transcript_search(w))
 
         chat_split = QSplitter(Qt.Horizontal)
         self.chat_split = chat_split
@@ -678,6 +786,14 @@ class _PanelNavigationHomeMixin:
         self.chat_view.installEventFilter(self)
         self.chat_view.setObjectName("auroraTranscript")
         self.chat_view.document().setDocumentMargin(14)
+        key = "aurora.jump_latest"
+        jump = self.chat_view.add_latest_button(self._aurora_text(key))
+        self._reg_i18n(jump, key, "tooltip")
+        self._reg_i18n(jump, key, "accessible")
+        title_key, hint_key = "aurora.chat_empty_title", "aurora.chat_empty_hint"
+        heading, hint = self.chat_view.add_empty_state(self._aurora_text(title_key), self._aurora_text(hint_key))
+        self._reg_i18n(heading, "aurora.chat_empty_title")
+        self._reg_i18n(hint, "aurora.chat_empty_hint")
         chat_split.addWidget(self.chat_view)
 
         self.artifact_panel = QFrame()
@@ -710,31 +826,24 @@ class _PanelNavigationHomeMixin:
         cv.addWidget(chat_split, 1)
 
         self.attach_bar = QFrame()
-        self.attach_bar.setStyleSheet(
-            "background:rgba(168, 111, 208,0.12); border:1px solid rgba(216, 175, 244,0.32); border-radius:10px;")
-        ab_lay = QHBoxLayout(self.attach_bar)
-        ab_lay.setContentsMargins(10, 5, 8, 5)
-        ab_lay.setSpacing(8)
-        self.attach_lbl = QLabel("")
-        self.attach_lbl.setWordWrap(True)
-        self.attach_lbl.setStyleSheet("border:none; background:transparent;")
-        self.attach_clear_btn = QPushButton()
-        _ac_ic = _qicon("close")
-        if _ac_ic is not None:
-            self.attach_clear_btn.setIcon(_ac_ic)
-            self.attach_clear_btn.setIconSize(QSize(12, 12))
-        else:
-            self.attach_clear_btn.setText("✕")
-        self.attach_clear_btn.setObjectName("ghost")
+        self.attach_bar.setObjectName("auroraToolGroup")
+        ab_lay = QVBoxLayout(self.attach_bar)
+        ab_lay.setContentsMargins(10, 6, 10, 8)
+        ab_lay.setSpacing(4)
+        attach_header = QHBoxLayout()
+        self.attach_lbl = QLabel()
+        self.attach_lbl.setObjectName("pageSub")
+        attach_header.addWidget(self.attach_lbl, 1)
+        key = "aurora.attach_clear"
+        self.attach_clear_btn = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
+        self.attach_clear_btn.setObjectName("auroraCategory")
         self.attach_clear_btn.setCursor(Qt.PointingHandCursor)
-        self.attach_clear_btn.setFixedSize(26, 26)
-        self.attach_clear_btn.setStyleSheet("padding: 0px;")
-        self.attach_clear_btn.setToolTip("Убрать прикреплённые файлы")
         self.attach_clear_btn.clicked.connect(self._clear_attachments)
-        ab_lay.addWidget(self.attach_lbl, 1)
-        ab_lay.addWidget(self.attach_clear_btn, 0)
-        self.attach_bar.setVisible(False)
-        cv.addWidget(self.attach_bar)
+        attach_header.addWidget(self.attach_clear_btn)
+        ab_lay.addLayout(attach_header)
+        self._aurora_attachment_flow = FlowLayout(margin=0, spacing=6)
+        ab_lay.addLayout(self._aurora_attachment_flow)
+        self.attach_bar.hide()
 
         self.chat_followups_bar = QFrame()
         self.chat_followups_bar.setObjectName("chatFollowupsBar")
@@ -851,20 +960,18 @@ class _PanelNavigationHomeMixin:
         row.addWidget(self.input, 1)
         row.addWidget(self.cancel_btn)
         row.addWidget(self.send_btn)
-        self._chat_composer = composer
+        composer_group = QWidget()
+        composer_stack = QVBoxLayout(composer_group)
+        composer_stack.setContentsMargins(0, 0, 0, 0)
+        composer_stack.setSpacing(7)
+        composer_stack.addWidget(self.attach_bar)
+        composer_stack.addWidget(composer)
+        self._chat_composer = composer_group
         self._conversation_composer_slot = QVBoxLayout()
         self._conversation_composer_slot.setContentsMargins(0, 0, 0, 0)
-        self._conversation_composer_slot.addWidget(composer)
+        self._conversation_composer_slot.addWidget(composer_group)
         cv.addLayout(self._conversation_composer_slot)
 
-        self._append_bubble("noah",
-                            f"Привет! Я — Ной, ваш живой ассистент (v{__version__}).\n"
-                            "Могу, например:\n"
-                            "• «что на экране?» — я посмотрю и расскажу (локально)\n"
-                            "• «открой калькулятор» / «запусти браузер»\n"
-                            "• «сколько места на диске?» / «какая батарея?»\n"
-                            "• «напомни через час позвонить в сервис»",
-                            brain="система")
         h.addWidget(chatw, 1)
         self._aurora_dialogue_view = QStackedWidget()
         self._aurora_conversation_page = w

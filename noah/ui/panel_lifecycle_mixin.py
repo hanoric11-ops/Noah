@@ -290,6 +290,7 @@ class _PanelLifecycleMixin:
     def _build_ui(self) -> None:
         central = Backdrop()
         self._aurora_backdrop = central
+        central.set_scene_strength(self.cfg.get("ui", {}).get("aurora_artwork", 100))
         central.set_ambient_motion(bool(self.cfg.get("ui", {}).get("aurora_motion", True)))
         v = QVBoxLayout(central)
         v.setContentsMargins(0, 0, 0, 0)

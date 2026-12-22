@@ -1,9 +1,10 @@
 """ Panelchatinputmixin feature mixin."""
 from __future__ import annotations
 
-from noah import APP_NAME
+from noah import APP_NAME, i18n as i18nmod
 from pathlib import Path
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QFileDialog, QPushButton
 import time
 from noah import voice_engine as ve
 
@@ -11,7 +12,7 @@ from noah import voice_engine as ve
 class _PanelChatInputMixin:
     """Panel implementation for chat, proactive UI, and session workflows."""
 
-    def _attach_files_clicked(self) -> None:
+    def _attach_files_clicked(self) -> bool:
         try:
             paths, _ = QFileDialog.getOpenFileNames(
                 self,
@@ -21,12 +22,14 @@ class _PanelChatInputMixin:
             )
         except Exception:
             paths = []
-        if paths:
-            self._add_attachments(paths)
+        return self._add_attachments(paths) if paths else False
 
-    def _add_attachments(self, paths: list[str]) -> None:
+    def _add_attachments(self, paths: list[str]) -> bool:
         existing = {a.get("path") for a in self._pending_attachments}
+        added = False
         for raw in paths:
+            if len(self._pending_attachments) >= 6:
+                break
             p_str = str(raw or "").strip()
             if not p_str or p_str in existing:
                 continue
@@ -35,24 +38,49 @@ class _PanelChatInputMixin:
                 continue
             self._pending_attachments.append({"path": str(p), "name": p.name})
             existing.add(str(p))
-            if len(self._pending_attachments) >= 6:
-                break
-        self._refresh_attach_bar()
+            added = True
+        if added:
+            self._refresh_attach_bar()
+        return added
 
     def _clear_attachments(self) -> None:
         self._pending_attachments.clear()
         self._refresh_attach_bar()
 
+    def _remove_attachment(self, path: str) -> None:
+        self._pending_attachments[:] = [item for item in self._pending_attachments if item.get("path") != path]
+        self._refresh_attach_bar()
+        self.input.setFocus(Qt.OtherFocusReason)
+
     def _refresh_attach_bar(self) -> None:
-        if not hasattr(self, "attach_bar"):
+        flow = getattr(self, "_aurora_attachment_flow", None)
+        if flow is None:
             return
-        if not self._pending_attachments:
-            self.attach_bar.setVisible(False)
-            self.attach_lbl.setText("")
+        while flow.count():
+            chip = flow.takeAt(0).widget()
+            chip.hide()
+            chip.deleteLater()
+        files = self._pending_attachments
+        if not files:
+            self.attach_bar.hide()
+            self.attach_lbl.clear()
             return
-        names = ", ".join(a.get("name", "файл") for a in self._pending_attachments)
-        self.attach_lbl.setText(f"Прикреплено ({len(self._pending_attachments)}): {names}")
-        self.attach_bar.setVisible(True)
+        lang = getattr(self, "_ui_lang", "ru")
+        self.attach_lbl.setText(i18nmod.tr("aurora.attach_count", lang, count=len(files)))
+        for entry in files:
+            path = entry.get("path", "")
+            name = entry.get("name") or Path(path).name
+            chip = QPushButton()
+            chip.setObjectName("auroraCategory")
+            label = chip.fontMetrics().elidedText(name, Qt.ElideMiddle, 180)
+            chip.setText(label.replace("&", "&&") + "  ×")
+            chip.setCursor(Qt.PointingHandCursor)
+            description = i18nmod.tr("aurora.attach_remove", lang, name=name)
+            chip.setAccessibleName(description)
+            chip.setToolTip(f"{description}\n{path}")
+            chip.clicked.connect(lambda _=False, remove=path: self._remove_attachment(remove))
+            flow.addWidget(chip)
+        self.attach_bar.show()
 
     def _send(self, channel: str | None = None) -> None:
         text = self.input.text().strip()

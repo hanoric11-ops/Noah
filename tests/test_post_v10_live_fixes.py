@@ -464,7 +464,8 @@ def test_studio_appgen_n8n_and_panel_contracts(tmp_path, monkeypatch):
         "_regen_answers",
         "Созданные приложения (клик — выбрать, двойной клик — запустить):",
         "📂 Папка",
-        "lambda _=False: self._send()",
+        "self.send_btn.clicked.connect(self._send_from_composer)",
+        "self.input.returnPressed.connect(self._send_from_composer)",
         "elif idx == self.PAGE_SETTINGS:",
         "AdjustToMinimumContentsLengthWithIcon",
     ):

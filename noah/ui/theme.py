@@ -206,6 +206,22 @@ QPushButton#auroraTool:hover, QPushButton#auroraTool:focus {
     border-color: @ACCENT_LIGHT@; background: rgba(70, 53, 94, 0.80);
 }
 
+QLabel#auroraEmptyTitle { color: @TEXT0@; font-family: Georgia, serif; font-size: 28px; }
+QPushButton#auroraLatest {
+    background: #40304f; color: @TEXT0@; border: 1px solid @BORDER_STRONG@;
+    border-radius: 18px; padding: 0px; font-size: 18px;
+}
+QPushButton#auroraLatest:hover, QPushButton#auroraLatest:focus {
+    background: #523b67; border-color: @ACCENT_LIGHT@;
+}
+QPushButton#auroraCategory {
+    background: transparent; color: @TEXT1@; border: 1px solid transparent;
+    border-radius: 14px; padding: 6px 12px;
+}
+QPushButton#auroraCategory:checked { background: #40304f; color: @TEXT0@; }
+QPushButton#auroraCategory:hover, QPushButton#auroraCategory:focus { border-color: @ACCENT_LIGHT@; }
+QGroupBox[auroraSettingTarget="true"] { border-color: @ACCENT_LIGHT@; }
+
 QTextBrowser#auroraTranscript { background: transparent; border: none; padding: 0; }
 
 /* Shared glass composer, used on landing and in the dialog. */

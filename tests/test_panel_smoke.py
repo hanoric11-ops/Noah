@@ -128,11 +128,18 @@ def test_settings_whitelist_is_text(panel):
         assert "', '" not in line, f"в тексте кортеж: {line!r}"
 
 
-def test_all_icons_render(panel):
-    """Иконки боковой панели: каждая отрисована (не ValueError в fill)."""
-    from noah.ui import icons
-    for name in icons.icon_names():
-        assert icons.qicon(name) is not None, name
+def test_all_icons_render():
+    """Use a clean Qt process; other tests may replace Qt modules with doubles."""
+    code = """
+from PySide6.QtWidgets import QApplication
+from noah.ui import icons
+app = QApplication([])
+for name in icons.icon_names():
+    icon = icons.qicon(name)
+    assert icon is not None and not icon.isNull(), name
+"""
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
 
 
 def test_tray_icon_and_sphere(panel):
@@ -356,6 +363,9 @@ def _settings_restart_phase(phase):
             else:
                 assert widget.isChecked() == expected[i], tabs.tabText(i)
         if phase == "write":
+            tabs.setCurrentIndex(1)
+            p.sl_aurora_artwork.setValue(67)
+            QTest.qWait(850)
             assert p.cb_settings_simple.isChecked()
             for query, expected_tab in (("контекст", 0), ("mobile", 1),
                                         ("microphone", 2), ("backup", 3), ("privacy", 4)):
@@ -374,7 +384,10 @@ def _settings_restart_phase(phase):
             QTest.qWait(850)
         else:
             assert not p.cb_settings_simple.isChecked()
+            assert p.sl_aurora_artwork.value() == 67
+            assert p._aurora_backdrop._scene_strength == .67
         cfg = config.load()
+        assert cfg["ui"]["aurora_artwork"] == 67
         assert cfg["ui"]["settings_simple"] is False
         assert cfg["user_name"] == expected[0]
         assert cfg["ui"]["island_minimal"] is expected[1]
@@ -818,6 +831,224 @@ def test_aurora_recent_tools_are_unique_and_do_not_affect_search(panel):
     p._aurora_recent_buttons[1].click()
     assert p.stack.currentIndex() == pages[4]
     assert p._aurora_recent_pages[0] == pages[4]
+
+
+def test_aurora_empty_chat_is_not_a_model_reply(panel):
+    p, app = panel
+    p.show()
+    p._switch_page(p.PAGE_CHAT)
+    p._new_session()
+    app.processEvents()
+    view = p.chat_view
+    assert view.document().isEmpty()
+    assert view._empty_panel.isVisible()
+    assert not p._chat_records
+    p._append_bubble("user", "Где файл?")
+    assert view._empty_panel.isHidden()
+    assert [entry["who"] for entry in p._chat_records] == ["user"]
+    p._render_history([])
+    assert view.document().isEmpty() and view._empty_panel.isVisible()
+
+
+def test_aurora_transcript_preserves_reading_position_during_stream(panel):
+    from PySide6.QtTest import QTest
+
+    p, app = panel
+    p.show()
+    p.resize(1000, 660)
+    p._switch_page(p.PAGE_CHAT)
+    p._clear_chat()
+    for i in range(30):
+        p._append_bubble("noah", f"Ответ {i}. " + "Текст длинного сообщения. " * 8)
+    QTest.qWait(55)
+    view = p.chat_view
+    scroll = view.verticalScrollBar()
+    assert scroll.maximum() > 500
+    assert scroll.value() == scroll.maximum()
+    cursor = view.document().find("длинного сообщения")
+    view.setTextCursor(cursor)
+    scroll.setValue(135)
+    chosen = view.textCursor().selectedText()
+    p._stream_text = "Отвечаю… " * 120
+    p._flush_chat()
+    assert scroll.value() == 135
+    assert view.textCursor().selectedText() == chosen
+    button = view._latest_button
+    assert not button.isHidden()
+    assert view.viewport().rect().contains(button.geometry())
+    button.click()
+    assert scroll.value() == scroll.maximum() and button.isHidden()
+    scroll.setValue(135)
+    p._append_bubble("user", "Новое сообщение")
+    assert scroll.value() == scroll.maximum()
+    p._clear_chat()
+    assert view.toPlainText() == "" and button.isHidden()
+
+
+def test_aurora_chat_find_and_response_controls(panel):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    p, app = panel
+    p.show()
+    p.resize(960, 630)
+    p._switch_page(p.PAGE_CHAT)
+    p._aurora_history_toggle.setChecked(True)
+    p._clear_chat()
+    app.processEvents()
+    assert p._aurora_chat_compact
+    find_button = p._aurora_transcript_trigger
+    label = find_button.accessibleName()
+    assert label
+    assert find_button.text() == (label if find_button.icon().isNull() else "")
+    options = p._aurora_chat_options
+    assert p._aurora_chat_options_panel.isHidden()
+    options.click()
+    assert p.agent_mode_cb.isVisible() and p.chat_unlimited_cb.isVisible()
+    p.agent_mode_cb.setChecked(True)
+    options.click()
+    assert p._aurora_chat_options_panel.isHidden() and p.agent_mode_cb.isChecked()
+    p._append_bubble("noah", "First Aurora marker")
+    p._append_bubble("user", "Second aurora marker")
+    p.input.setText("Черновик")
+    p.input.setFocus()
+    QTest.keyClick(p.input, Qt.Key_F, Qt.ControlModifier)
+    assert p._aurora_transcript_query.hasFocus()
+    search = p._aurora_transcript_query
+    search.setText("AURORA MARKER")
+    first = p._aurora_transcript_position
+    assert first and len(p.chat_view.extraSelections()) == 1
+    QTest.keyClick(search, Qt.Key_Return)
+    second = p._aurora_transcript_position
+    assert second and second[0] > first[0]
+    p._stream_text = "An incoming message"
+    p._flush_chat()
+    assert p._aurora_transcript_position == second
+    QTest.keyClick(search, Qt.Key_Return)
+    assert p._aurora_transcript_position == first
+    p._aurora_transcript_previous.click()
+    assert p._aurora_transcript_position == second
+    search.setText("no matching phrase")
+    assert p._aurora_transcript_no_match.isVisible()
+    assert not p._aurora_transcript_next.isEnabled()
+    QTest.keyClick(search, Qt.Key_Escape)
+    assert p._aurora_transcript_find.isHidden()
+    assert not p.chat_view.extraSelections() and p.input.text() == "Черновик"
+    p._focus_aurora_transcript_search()
+    search.setText("marker")
+    p._clear_chat()
+    assert p._aurora_transcript_find.isHidden() and not search.text()
+
+
+def test_aurora_attachment_tray_keeps_one_draft_and_removes_files_individually(panel, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+
+    p, app = panel
+    p._clear_attachments()
+    p._switch_page(p.PAGE_AURORA)
+    p.input.setText("draft")
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", lambda *a: ([], ""))
+    p._aurora_attach()
+    assert p._aurora_welcome and p.input.text() == "draft"
+    files = [tmp_path / f"document-{i}.txt" for i in range(8)]
+    for file in files:
+        file.write_text("attachment example", encoding="utf8")
+    assert p._add_attachments([str(f) for f in files[:6]])
+    assert not p._add_attachments([str(files[6])])
+    assert len(p._pending_attachments) == p._aurora_attachment_flow.count() == 6
+    assert p.attach_bar.parent() is p._chat_composer and not p.attach_bar.isHidden()
+    p._aurora_attachment_flow.itemAt(0).widget().click()
+    assert len(p._pending_attachments) == 5
+    assert p._pending_attachments[0]["path"] == str(files[1])
+    assert p.input.text() == "draft"
+    start = len(p.bus.sent)
+    p._aurora_send()
+    app.processEvents()
+    assert not p._aurora_welcome and p.input.text() == "draft"
+    assert not any(msg["type"] == "chat.user" for msg in p.bus.sent[start:])
+    p._send_from_composer()
+    outbound = [msg for msg in p.bus.sent[start:] if msg["type"] == "chat.user"]
+    assert len(outbound) == 1
+    assert [item["path"] for item in outbound[0]["attachments"]] == [str(file) for file in files[1:6]]
+    assert p.attach_bar.isHidden()
+    p.input.setText("draft")
+    assert p._add_attachments([str(files[7])])
+    p.attach_clear_btn.click()
+    assert p.attach_bar.isHidden() and p._aurora_attachment_flow.count() == 0
+    assert p.input.text() == "draft"
+    p.input.clear()
+
+
+def test_aurora_tool_categories_combine_with_search_and_keep_back_context(panel):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    p, app = panel
+    p.show()
+    p._focus_aurora_tools()
+    search = p._aurora_tools_search
+    category = next(i for i, (_, tools) in enumerate(p._ALL_GROUPS_SPEC, 1)
+                    if any(page == p.PAGE_FILES for page, _, _ in tools))
+    p._aurora_tools_categories.button(category).click()
+    assert not p._aurora_tool_buttons[p.PAGE_FILES].isHidden()
+    assert p._aurora_tool_buttons[p.PAGE_STUDIO].isHidden()
+    search.setText(p._aurora_tool_buttons[p.PAGE_STUDIO].text())
+    assert not p._aurora_tools_empty_card.isHidden()
+    p._aurora_tools_reset.click()
+    assert p._aurora_tools_categories.checkedId() == 0 and not search.text()
+    p._aurora_tools_categories.button(category).click()
+    search.setText(p._aurora_tool_buttons[p.PAGE_FILES].text())
+    search.setFocus()
+    app.processEvents()
+    QTest.keyClick(search, Qt.Key_Down)
+    assert p._aurora_tool_buttons[p.PAGE_FILES].hasFocus()
+    QTest.keyClick(p._aurora_tool_buttons[p.PAGE_FILES], Qt.Key_Space)
+    assert p.stack.currentIndex() == p.PAGE_FILES
+    p._aurora_section_back.click()
+    assert p._aurora_tools_categories.checkedId() == category
+    assert search.text() == p._aurora_tool_buttons[p.PAGE_FILES].text()
+    QTest.keyClick(search, Qt.Key_Escape)
+    assert p._aurora_tools_categories.checkedId() == 0 and not search.text()
+
+
+def test_aurora_settings_search_keyboard_and_live_appearance(panel):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    p, app = panel
+    p.show()
+    p.resize(900, 640)
+    p._switch_page(p.PAGE_SETTINGS)
+    p.cb_settings_simple.setFocus()
+    app.processEvents()
+    QTest.keyClick(p.cb_settings_simple, Qt.Key_F, Qt.ControlModifier)
+    search = p._settings_search
+    assert search.hasFocus()
+    search.setText("no-such-option")
+    assert p._settings_result_count.text() == "0"
+    QTest.keyClick(search, Qt.Key_Escape)
+    assert not search.text() and p._settings_matches.isHidden()
+    search.setText("и")
+    assert p._settings_matches.count() > 1
+    QTest.keyClick(search, Qt.Key_Down)
+    assert p._settings_matches.currentRow() == 1
+    QTest.keyClick(search, Qt.Key_Up)
+    assert p._settings_matches.currentRow() == 0
+    search.setText("backdrop")
+    QTest.keyClick(search, Qt.Key_Return)
+    app.processEvents()
+    assert p._settings_tabs.currentIndex() == 1
+    assert p._settings_highlight.property("auroraSettingTarget") is True
+    assert p._settings_highlight.isAncestorOf(p.sl_aurora_artwork)
+    assert not search.text()
+    p.sl_aurora_artwork.setValue(35)
+    assert p._aurora_backdrop._scene_strength == .35
+    p.cb_aurora_motion.setChecked(False)
+    assert not p._aurora_backdrop._ambient_timer.isActive()
+    p.cb_aurora_motion.setChecked(True)
+    assert p._aurora_backdrop._ambient_timer.isActive()
+    p._clear_settings_highlight()
+    assert p._settings_highlight is None
 
 
 def test_aurora_background_is_shared_across_sections(panel):

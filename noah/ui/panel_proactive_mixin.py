@@ -4,6 +4,7 @@ from __future__ import annotations
 from noah import APP_NAME
 from PySide6.QtWidgets import QPushButton
 from PySide6.QtCore import Qt, QSize
+from noah.ui.icons import followup_label
 from noah.ui.panel_helpers import _qicon
 from noah import i18n as i18nmod
 
@@ -35,10 +36,15 @@ class _PanelProactiveMixin:
             return
 
         for entry in clean[:3]:
-            lbl = str(entry["label"])[:28]
+            label, name = followup_label(str(entry["label"]))
+            icon = _qicon(name) if name else None
+            lbl = label[:28]
             pr = str(entry["prompt"])
             b = QPushButton(lbl)
             b.setObjectName("heroChipBtn")
+            if icon is not None:
+                b.setIcon(icon)
+                b.setIconSize(QSize(13, 13))
             b.setCursor(Qt.PointingHandCursor)
             b.setToolTip(pr[:180])
             b.clicked.connect(lambda _=False, prompt=pr: self._quick_ask_prompt(prompt))

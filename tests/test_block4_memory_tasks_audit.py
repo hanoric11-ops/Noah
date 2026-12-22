@@ -258,8 +258,8 @@ def test_panel_memory_remind_contacts_handlers_headless():
     # Извлекаем _switch_page, _contact_edit, _contact_add_clicked, _contact_delete
     panel_classes = [n for n in tree.body if isinstance(n, ast.ClassDef)
                      and (n.name == "Panel" or n.name.endswith("Mixin"))]
-    wanted = {"_switch_page", "_sync_aurora_navigation", "_contact_edit",
-              "_contact_add_clicked", "_contact_delete"}
+    wanted = {"_switch_page", "_sync_aurora_navigation", "_sync_aurora_section_path",
+              "_remember_aurora_tool", "_contact_edit", "_contact_add_clicked", "_contact_delete"}
     fn_nodes = [n for cls in panel_classes for n in cls.body
                 if isinstance(n, ast.FunctionDef) and n.name in wanted]
     mod = ast.Module(body=fn_nodes, type_ignores=[])
@@ -342,6 +342,8 @@ def test_panel_memory_remind_contacts_handlers_headless():
 
         _switch_page = ns["_switch_page"]
         _sync_aurora_navigation = ns["_sync_aurora_navigation"]
+        _sync_aurora_section_path = ns["_sync_aurora_section_path"]
+        _remember_aurora_tool = ns["_remember_aurora_tool"]
         _contact_edit = ns["_contact_edit"]
         _contact_add_clicked = ns["_contact_add_clicked"]
         _contact_delete = ns["_contact_delete"]

@@ -58,6 +58,10 @@ class _PanelWindowMixin:
 
 
     def eventFilter(self, obj, ev) -> bool:  # noqa: N802
+        if obj is getattr(self, "_chat_panel", None) and ev.type() == QEvent.Resize:
+            self._reflow_aurora_chat_actions(ev.size().width())
+            if getattr(self, "chat_split", None) is not None:
+                self._relayout_chat_split()
         if obj in (getattr(self, "chat_view", None), getattr(self, "input", None), getattr(self, "_chat_panel", None)):
             et = ev.type()
             if et in (QEvent.DragEnter, QEvent.DragMove):

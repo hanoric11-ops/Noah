@@ -166,6 +166,7 @@ def test_panel_home_tasks_chat_and_notifications_layout(tmp_path: Path):
             w = Panel(port=port)
             try:
                 w.resize(1280, 860)
+                w._switch_page(w.PAGE_HOME)
                 w.show()
                 for _ in range(50):
                     app.processEvents()
@@ -201,5 +202,9 @@ def test_panel_home_tasks_chat_and_notifications_layout(tmp_path: Path):
                 for _ in range(15):
                     app.processEvents()
                 assert w.chat_split.orientation() == Qt.Vertical
+                w.resize(1440, 900)
+                for _ in range(15):
+                    app.processEvents()
+                assert w.chat_split.orientation() == Qt.Horizontal
             finally:
                 w.close()

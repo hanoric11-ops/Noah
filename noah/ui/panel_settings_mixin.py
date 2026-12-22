@@ -67,6 +67,12 @@ class _PanelSettingsMixin:
         # основное, второстепенное — за «Подробно». Чтобы раздел не
         # захлёстнул пользователя кучей полей.
         self._settings_extra: list = []
+        header = QHBoxLayout()
+        key = "nav.settings"
+        title = self._reg_i18n(QLabel(self._aurora_text(key)), key)
+        title.setObjectName("page")
+        header.addWidget(title, 1)
+        v.addLayout(header)
         _simple_row = QHBoxLayout()
         self.cb_settings_simple = QCheckBox("Простые настройки — только основное")
         self.cb_settings_simple.setChecked(bool(self.cfg.get("ui", {}).get("settings_simple", True)))
@@ -79,10 +85,17 @@ class _PanelSettingsMixin:
         self._settings_search.setClearButtonEnabled(True)
         self._reg_i18n(self._settings_search, "settings.search.placeholder", "placeholder")
         self._settings_search.setPlaceholderText(i18nmod.tr("settings.search.placeholder", getattr(self, "_ui_lang", "ru")))
+        self._reg_i18n(self._settings_search, "settings.search.placeholder", "accessible")
+        self._settings_search.setAccessibleName(self._settings_search.placeholderText())
         _simple_row.addWidget(self._settings_search, 1)
+        self._settings_result_count = QLabel()
+        self._settings_result_count.setObjectName("auroraToolCount")
+        self._settings_result_count.hide()
+        _simple_row.addWidget(self._settings_result_count)
         v.addLayout(_simple_row)
         self._settings_matches = QListWidget()
-        self._settings_matches.setMaximumHeight(125)
+        self._settings_matches.setMaximumHeight(140)
+        self._settings_matches.setObjectName("auroraSettingsResults")
         self._settings_matches.hide()
         v.addWidget(self._settings_matches)
 
@@ -109,6 +122,7 @@ class _PanelSettingsMixin:
 
         gb_voice = self._build_settings_voice_section(iv)
 
+        self._build_settings_aurora_section(iv_isl)
         self._build_settings_appearance_section(iv_isl)
 
         # v0.9.0: проводник — файловый индекс
@@ -373,6 +387,7 @@ class _PanelSettingsMixin:
             self._privacy_pause_btn: "приватность пауза разрешения privacy permissions pause",
             self.ed_user_name: "имя пользователь name profile",
             self.cb_island_minimal: "островок мобильный телефон обучение island mobile teach",
+            self.cb_aurora_motion: "фон робот анимация оформление background backdrop theme motion",
             self.ed_num_ctx: "контекст токены модель context tokens model ollama llama cpp",
         }
         for tab, layout in enumerate((iv_main, iv_isl, iv_voice, iv_sys, iv_access)):
@@ -382,6 +397,21 @@ class _PanelSettingsMixin:
                     keywords = " ".join(text for target, text in aliases.items()
                                         if target is group or group.isAncestorOf(target))
                     self._settings_search_sections.append((tab, group, keywords))
+        self._settings_highlight = None
+        self._settings_highlight_timer = QTimer(w)
+        self._settings_highlight_timer.setSingleShot(True)
+        self._settings_highlight_timer.timeout.connect(self._clear_settings_highlight)
+        find = QShortcut(QKeySequence.StandardKey.Find, w)
+        find.setContext(Qt.WidgetWithChildrenShortcut)
+        find.activated.connect(self._focus_settings_search)
+        for key, action in (
+            (Qt.Key_Down, lambda: self._step_settings_match(1)),
+            (Qt.Key_Up, lambda: self._step_settings_match(-1)),
+            (Qt.Key_Escape, self._settings_search.clear),
+        ):
+            shortcut = QShortcut(key, self._settings_search)
+            shortcut.setContext(Qt.WidgetShortcut)
+            shortcut.activated.connect(action)
         self._settings_search.textChanged.connect(self._find_settings_sections)
         self._settings_search.returnPressed.connect(self._open_settings_match)
         self._settings_matches.itemClicked.connect(self._open_settings_match)
@@ -407,9 +437,27 @@ class _PanelSettingsMixin:
         self.cb_settings_simple.toggled.connect(self._schedule_settings_save)
         return w
 
+    def _focus_settings_search(self) -> None:
+        self._settings_search.setFocus(Qt.ShortcutFocusReason)
+        self._settings_search.selectAll()
+
+    def _step_settings_match(self, step: int) -> None:
+        results = self._settings_matches
+        if results.isHidden() or not results.count():
+            return
+        row = (results.currentRow() + step) % results.count()
+        item = results.item(row)
+        if item.data(Qt.ItemDataRole.UserRole) is not None:
+            results.setCurrentRow(row)
+            results.scrollToItem(item)
+
     def _find_settings_sections(self, query: str) -> None:
         results = self._settings_matches
         results.clear()
+        self._settings_result_count.setVisible(bool(query.strip()))
+        if not query.strip():
+            results.hide()
+            return
         for index, (tab, group, keywords) in enumerate(self._settings_search_sections):
             # Search captions only, never saved values (keys, paths or addresses).
             captions = [widget.text() for widget in group.findChildren(QCheckBox)]
@@ -425,13 +473,14 @@ class _PanelSettingsMixin:
                 item.setData(Qt.ItemDataRole.UserRole, index)
                 item.setToolTip(title)
                 results.addItem(item)
+        self._settings_result_count.setText(str(results.count()))
         if results.count():
             results.setCurrentRow(0)
-        elif query.strip():
+        else:
             item = QListWidgetItem(i18nmod.tr("settings.search.empty", getattr(self, "_ui_lang", "ru")))
             item.setFlags(Qt.ItemFlag.NoItemFlags)
             results.addItem(item)
-        results.setVisible(bool(query.strip()))
+        results.show()
 
     def _open_settings_match(self, item=None) -> None:
         item = item if item is not None else self._settings_matches.currentItem()
@@ -444,7 +493,30 @@ class _PanelSettingsMixin:
         self._settings_tabs.setCurrentIndex(tab)
         self._settings_search.clear()
         scroll = self._settings_tabs.widget(tab)
-        QTimer.singleShot(0, lambda: scroll.ensureWidgetVisible(target, 0, 12))
+        self._clear_settings_highlight()
+        self._settings_highlight = target
+        self._style_settings_target(target, True)
+        self._settings_highlight_timer.start(1800)
+        QTimer.singleShot(0, target, lambda: self._scroll_to_settings_group(scroll, target))
+
+    @staticmethod
+    def _scroll_to_settings_group(scroll, target) -> None:
+        if not scroll.isVisible() or not target.isVisible():
+            return
+        y = target.mapTo(scroll.widget(), QPoint()).y()
+        scroll.verticalScrollBar().setValue(max(0, y - 8))
+
+    @staticmethod
+    def _style_settings_target(target, active: bool) -> None:
+        target.setProperty("auroraSettingTarget", active)
+        target.style().unpolish(target)
+        target.style().polish(target)
+        target.update()
+
+    def _clear_settings_highlight(self) -> None:
+        if self._settings_highlight is not None:
+            self._style_settings_target(self._settings_highlight, False)
+            self._settings_highlight = None
 
     def _build_access_overview(self, layout) -> None:
         """Single-page, read-only overview of currently enabled privacy access."""
@@ -647,6 +719,7 @@ class _PanelSettingsMixin:
             cmb.currentIndexChanged.connect(self._schedule_settings_save)
             if cmb.isEditable():
                 cmb.editTextChanged.connect(self._schedule_settings_save)
+        self.sl_aurora_artwork.valueChanged.connect(self._schedule_settings_save)
         for spin in (self.sp_usage_idle, self.sp_usage_retention):
             spin.valueChanged.connect(self._schedule_settings_save)
 

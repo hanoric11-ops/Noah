@@ -152,6 +152,22 @@ _ICONS = {
 }
 
 
+_FOLLOWUP_PREFIXES = {
+    "💡": "sparkle", "⚡": "zap", "📋": "clipboard", "🧪": "code",
+    "🔍": "search", "🔎": "search", "✨": "sparkle", "📊": "chart",
+    "🧹": "broom", "🛡": "shield", "📝": "list", "⏰": "clock",
+    "🎯": "check", "🌐": "translate", "📌": "park",
+}
+
+
+def followup_label(label: str) -> tuple[str, str | None]:
+    """Adapt a legacy follow-up prefix to a font-independent SVG icon."""
+    label = label.strip()
+    prefix, _, text = label.partition(" ")
+    icon = _FOLLOWUP_PREFIXES.get(prefix.rstrip("\ufe0f"))
+    return (text.strip(), icon) if icon and text.strip() else (label, None)
+
+
 def svg(name: str, size: int = 24, color: str = "currentColor") -> str:
     """Вернуть SVG-строку иконки `name` размером size×size."""
     paths = _ICONS.get(name)

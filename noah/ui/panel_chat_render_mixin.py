@@ -8,8 +8,8 @@ log = logging.getLogger("noah.ui.panel")
 from noah.ui.theme import ACCENT_LIGHT, ACCENT_TEXT, BG2, TEXT2
 from noah import APP_NAME, BASE_DIR
 from pathlib import Path
-from PySide6.QtWidgets import QApplication
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import QApplication, QTextEdit
+from PySide6.QtGui import QColor, QDesktopServices, QTextCursor, QTextDocument
 from PySide6.QtCore import Qt, QUrl
 import html
 import re
@@ -157,18 +157,14 @@ class _PanelChatRenderMixin:
         self._bubbles.append(
             self._bubble_html(who, text, brain, ts, trace=trace, trace_id=trace_id, cards=cards)
         )
-        self._flush_chat()
+        self._flush_chat(follow_new_message=who == "user")
 
-    def _flush_chat(self) -> None:
+    def _flush_chat(self, *, follow_new_message: bool = False) -> None:
         parts = list(self._bubbles)
         if self._stream_text is not None:
             parts.append(self._bubble_html("stream", self._stream_text or "…"))
-        if parts:
-            self.chat_view.setHtml("".join(parts))
-        else:
-            self.chat_view.clear()
-        sb = self.chat_view.verticalScrollBar()
-        sb.setValue(sb.maximum())
+        self.chat_view.replace_messages("".join(parts), follow_new_message=follow_new_message)
+        self._refresh_aurora_transcript_search(reveal=False)
 
     def _flush_chat_now(self) -> None:
         """v0.30.4: throttled flush — обнуляем флаг, собираем HTML.
@@ -176,6 +172,68 @@ class _PanelChatRenderMixin:
         """
         self._flush_pending = False
         self._flush_chat()
+
+    def _focus_aurora_transcript_search(self) -> None:
+        # Ctrl+F does not take over other sections or the welcome composer.
+        if self.stack.currentIndex() != self.PAGE_CHAT or self._aurora_welcome:
+            return
+        self._aurora_transcript_find.show()
+        self._aurora_transcript_query.setFocus(Qt.ShortcutFocusReason)
+        self._aurora_transcript_query.selectAll()
+        self._refresh_aurora_transcript_search(reveal=False)
+
+    def _close_aurora_transcript_search(self, *, restore_focus: bool = True) -> None:
+        bar = getattr(self, "_aurora_transcript_find", None)
+        if bar is None or bar.isHidden():
+            return
+        bar.hide()
+        self._aurora_transcript_query.clear()
+        self.chat_view.setExtraSelections([])
+        self._aurora_transcript_position = None
+        if restore_focus:
+            self.chat_view.setFocus(Qt.ShortcutFocusReason)
+
+    def _aurora_transcript_query_changed(self, _text: str) -> None:
+        self._aurora_transcript_position = None
+        self._refresh_aurora_transcript_search(reveal=True)
+
+    def _refresh_aurora_transcript_search(self, *, reveal: bool, step: int = 0) -> None:
+        bar = getattr(self, "_aurora_transcript_find", None)
+        if bar is None or bar.isHidden():
+            return
+        query = self._aurora_transcript_query.text().strip()
+        doc = self.chat_view.document()
+        found = QTextCursor()
+        location = self._aurora_transcript_position
+        flags = QTextDocument.FindBackward if step < 0 else QTextDocument.FindFlag(0)
+        if query:
+            if location is None:
+                start = doc.characterCount() - 1 if step < 0 else 0
+            else:
+                start = location[1] if step > 0 else location[0]
+            found = doc.find(query, min(start, doc.characterCount() - 1), flags)
+            if found.isNull():
+                edge = doc.characterCount() - 1 if step < 0 else 0
+                found = doc.find(query, edge, flags)
+        match = not found.isNull()
+        self._aurora_transcript_previous.setEnabled(match)
+        self._aurora_transcript_next.setEnabled(match)
+        self._aurora_transcript_no_match.setVisible(bool(query) and not match)
+        self._aurora_transcript_position = (found.selectionStart(), found.selectionEnd()) if match else None
+        if match:
+            highlight = QTextEdit.ExtraSelection()
+            highlight.cursor = found
+            highlight.format.setBackground(QColor("#ba96d6"))
+            highlight.format.setForeground(QColor("#201526"))
+            self.chat_view.setExtraSelections([highlight])
+            if reveal:
+                self.chat_view.pause_following_layout()
+                cursor = QTextCursor(found)
+                cursor.clearSelection()
+                self.chat_view.setTextCursor(cursor)
+                self.chat_view.ensureCursorVisible()
+        else:
+            self.chat_view.setExtraSelections([])
 
     def _clear_chat(self) -> None:
         self._bubbles = []
@@ -192,6 +250,7 @@ class _PanelChatRenderMixin:
         self._voice_stream_spoken = False
         self._flush_pending = False
         self.chat_view.clear()
+        self._close_aurora_transcript_search(restore_focus=False)
         self._set_chat_followups([])
         self._last_artifact_raw = ""
         if hasattr(self, "artifact_view") and self.artifact_view is not None:
@@ -209,8 +268,12 @@ class _PanelChatRenderMixin:
         self_w = self.width() if hasattr(self, "width") else 0
         if not isinstance(sp_w, (int, float)) or not isinstance(self_w, (int, float)):
             return
-        w = sp_w if sp_w > 0 else max(300, self_w - 480)
-        want_ori = Qt.Vertical if w < 620 else Qt.Horizontal
+        panel = getattr(self, "_chat_panel", None)
+        width = panel.width() if panel is not None else sp_w
+        width = width if width > 0 else max(300, self_w - 480)
+        # Reserve useful reading widths for both panes (and scale with the UI).
+        threshold = round(720 * max(.8, getattr(self, "_ui_scale", 100) / 100))
+        want_ori = Qt.Vertical if width < threshold else Qt.Horizontal
         if sp.orientation() != want_ori:
             sp.setOrientation(want_ori)
             if want_ori == Qt.Vertical:

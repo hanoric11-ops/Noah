@@ -98,10 +98,11 @@ class FlowLayout(QLayout):
     перестраиваются по свободному месту окна, ничего не пропадает.
     """
 
-    def __init__(self, parent=None, margin: int = 0, spacing: int = 8) -> None:
+    def __init__(self, parent=None, margin: int = 0, spacing: int = 8, *, combo_padding: int = 68) -> None:
         super().__init__(parent)
         self.setContentsMargins(margin, margin, margin, margin)
         self._spacing = spacing
+        self._combo_padding = combo_padding
         self._items: list = []
 
     # --- служебное -------------------------------------------------------
@@ -143,7 +144,7 @@ class FlowLayout(QLayout):
             sh = it.sizeHint()
             base_w = sh.width()
             if _iw is not None and isinstance(_iw, QComboBox):
-                base_w += 68
+                base_w = min(base_w + self._combo_padding, _iw.maximumWidth())
             w = min(base_w, avail)
             h = it.heightForWidth(w) if it.hasHeightForWidth() else sh.height()
             nx = x + w

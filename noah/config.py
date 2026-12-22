@@ -266,6 +266,7 @@ DEFAULTS: dict = {
         "avatar_click_through": True,# мышь проходит насквозь мимо силуэта эмблемы
         "welcome_wizard_done": False,# мастер первичных настроек и согласия выполнен
         "clip_history": True,        # локальная история буфера обмена («помнит буфер»)
+        "aurora_artwork": 100,       # illustration opacity, independent of ambient motion
         "aurora_motion": True,      # slow ambient light throughout Aurora
         "aurora_chat_history": True, # show the history panel when opening a conversation
         "cursor_glow": True,         # v0.9.1: мягкое свечение рядом с курсором (наш «огонёк»)

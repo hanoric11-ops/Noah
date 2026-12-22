@@ -5,7 +5,7 @@ from noah.ui.theme import ACCENT, ACCENT_LIGHT
 from noah import APP_NAME, RESOURCE_DIR, __version__
 from noah.ui.panel_helpers import sphere_pixmap, FlowLayout, _qicon
 from noah.ui.icons import qicon
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QFrame, QScrollArea, QLineEdit, QMenu, QStyle, QToolButton
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QFrame, QScrollArea, QLineEdit, QMenu, QStyle, QToolButton, QButtonGroup
 from PySide6.QtGui import QAction, QIcon, QColor, QCursor, QPixmap, QShortcut
 from PySide6.QtCore import Qt, QTimer, QSize, QPoint
 from noah import i18n as i18nmod
@@ -296,19 +296,17 @@ class _PanelShellControlsMixin:
         self.input.setFocus()
 
     def _aurora_send(self) -> None:
-        if not self._aurora_input.text().strip():
-            return
         if self._pending_attachments:
-            # The landing composer does not show attachments. Review them in chat
-            # before sending, instead of silently carrying files into a new request.
+            # Keep the explicit review step before a welcome draft sends files.
             self._switch_page(self.PAGE_CHAT)
             self.input.setFocus()
             return
-        self._send()
+        if self._aurora_input.text().strip():
+            self._send()
 
     def _aurora_attach(self) -> None:
-        self._switch_page(self.PAGE_CHAT)
-        self._attach_files_clicked()
+        if self._attach_files_clicked():
+            self._switch_page(self.PAGE_CHAT)
         self.input.setFocus()
 
     def _aurora_task(self) -> None:
@@ -341,6 +339,16 @@ class _PanelShellControlsMixin:
         search.setClearButtonEnabled(True)
         self._aurora_tools_search = search
         layout.addWidget(search)
+        categories = FlowLayout(margin=0, spacing=6)
+        self._aurora_tools_categories = QButtonGroup(page)
+        for index, key in enumerate(("aurora.tools_all", *(key for key, _ in self._ALL_GROUPS_SPEC))):
+            button = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
+            button.setObjectName("auroraCategory")
+            button.setCheckable(True)
+            self._aurora_tools_categories.addButton(button, index)
+            categories.addWidget(button)
+        self._aurora_tools_categories.button(0).setChecked(True)
+        layout.addLayout(categories)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
@@ -414,7 +422,7 @@ class _PanelShellControlsMixin:
         listing.addStretch()
         scroll.setWidget(content)
         layout.addWidget(scroll, 1)
-        actions = QHBoxLayout()
+        actions = FlowLayout(margin=0, spacing=8)
         for key, name, handler in (
             ("aurora.classic", "classic", self._set_aurora_classic_menu),
             ("aurora.controls", "controls", lambda visible: self._command_dock.setVisible(visible)),
@@ -436,17 +444,23 @@ class _PanelShellControlsMixin:
         profile_menu.aboutToShow.connect(load_profiles)
         profiles.setMenu(profile_menu)
         actions.addWidget(profiles)
-        actions.addStretch()
         layout.addLayout(actions)
         search.textChanged.connect(self._filter_aurora_tools)
+        self._aurora_tools_categories.idToggled.connect(
+            lambda _index, checked: checked and self._filter_aurora_tools(search.text()))
         search.returnPressed.connect(self._open_single_aurora_tool)
         reset = QShortcut(Qt.Key_Escape, search)
         reset.setContext(Qt.WidgetShortcut)
-        reset.activated.connect(search.clear)
+        reset.activated.connect(self._reset_aurora_tools_search)
+        first = QShortcut(Qt.Key_Down, search)
+        first.setContext(Qt.WidgetShortcut)
+        first.activated.connect(self._focus_first_aurora_tool)
+        self._aurora_tools_scroll = scroll
         self._filter_aurora_tools("")
         return page
 
     def _reset_aurora_tools_search(self) -> None:
+        self._aurora_tools_categories.button(0).setChecked(True)
         self._aurora_tools_search.clear()
         self._aurora_tools_search.setFocus()
 
@@ -455,19 +469,32 @@ class _PanelShellControlsMixin:
         self._aurora_tools_search.setFocus()
         self._aurora_tools_search.selectAll()
 
+    def _matching_aurora_tools(self) -> list[QPushButton]:
+        return [button for button in self._aurora_tool_buttons.values() if not button.isHidden()]
+
+    def _focus_first_aurora_tool(self) -> None:
+        matches = self._matching_aurora_tools()
+        if matches:
+            matches[0].setFocus(Qt.ShortcutFocusReason)
+            self._aurora_tools_scroll.ensureWidgetVisible(matches[0])
+        else:
+            self._aurora_tools_reset.setFocus(Qt.ShortcutFocusReason)
+
     def _open_single_aurora_tool(self) -> None:
-        matches = [button for button in self._aurora_tool_buttons.values() if not button.isHidden()]
+        matches = self._matching_aurora_tools()
         if len(matches) == 1:
             matches[0].click()
 
     def _filter_aurora_tools(self, query: str) -> None:
         words = query.casefold().split()
         count = 0
-        for group, heading, buttons in self._aurora_tool_groups:
+        category = self._aurora_tools_categories.checkedId()
+        for index, (group, heading, buttons) in enumerate(self._aurora_tool_groups, start=1):
+            in_category = category in (0, index)
             visible = False
             for button in buttons:
                 label = f"{heading.text()} {button.text()}".casefold()
-                match = all(word in label for word in words)
+                match = in_category and all(word in label for word in words)
                 button.setVisible(match)
                 visible |= match
                 count += int(match)
@@ -497,7 +524,9 @@ class _PanelShellControlsMixin:
                 button.show()
             else:
                 button.hide()
-        self._aurora_recent_group.setVisible(bool(pages) and not self._aurora_tools_search.text().strip())
+        self._aurora_recent_group.setVisible(
+            bool(pages) and self._aurora_tools_categories.checkedId() == 0
+            and not self._aurora_tools_search.text().strip())
 
     def _build_aurora_navigation(self) -> QWidget:
         dock = QFrame()

@@ -301,6 +301,11 @@ class _PanelAvatarSetupMixin(_PanelAvatarProvisioningMixin):
                     wdg.setText(val)
             except Exception:
                 pass
+        if getattr(self, "_pending_attachments", None):
+            self._refresh_attach_bar()
+        if getattr(self, "_aurora_chat_action_buttons", None):
+            self._reflow_aurora_chat_actions(self._chat_panel.width(), translated=True)
+            self.chat_view._position_empty_state()
         if getattr(self, "_aurora_section_path", None) is not None:
             self._sync_aurora_section_path(self.stack.currentIndex())
             self._filter_aurora_tools(self._aurora_tools_search.text())

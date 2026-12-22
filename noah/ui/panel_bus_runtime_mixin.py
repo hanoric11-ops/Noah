@@ -335,6 +335,8 @@ class _PanelBusRuntimeMixin:
         cfg["ui"]["cursor_glow"] = self.cb_glow.isChecked()
         if hasattr(self, "cb_aurora_motion"):
             cfg["ui"]["aurora_motion"] = self.cb_aurora_motion.isChecked()
+        if hasattr(self, "sl_aurora_artwork"):
+            cfg["ui"]["aurora_artwork"] = self.sl_aurora_artwork.value()
         cfg["ui"]["notify_bubble"] = self.cb_bubble.isChecked()
         # v0.9.4: голос — рот и уши (применяем сразу, без перезапуска)
         cfg["ui"]["voice_reminders"] = self.cb_voice_rem.isChecked()
@@ -508,6 +510,7 @@ class _PanelBusRuntimeMixin:
             pass
         backdrop = getattr(self, "_aurora_backdrop", None)
         if backdrop is not None:
+            backdrop.set_scene_strength(cfg.get("ui", {}).get("aurora_artwork", 100))
             backdrop.set_ambient_motion(bool(cfg.get("ui", {}).get("aurora_motion", True)))
         # свет у курсора — включается/выключается сразу, без перезапуска
         try:

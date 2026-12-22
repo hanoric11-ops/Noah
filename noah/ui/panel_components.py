@@ -24,8 +24,8 @@ from PySide6.QtCore import (Qt, Signal, QObject, QTimer, QPoint, QEvent, QUrl, Q
                             QDir, QRect, QPointF, QRectF, QSize, QStandardPaths)
 
 from PySide6.QtGui import (
-    QFont, QIcon, QPixmap, QPainter, QColor, QRadialGradient, QShortcut,
-    QKeySequence, QDesktopServices, QCursor, QPainterPath, QPen, QTextTable,
+    QFont, QFontMetrics, QIcon, QPixmap, QPainter, QColor, QRadialGradient, QShortcut,
+    QKeySequence, QDesktopServices, QCursor, QPainterPath, QPen, QTextCursor, QTextTable,
 )
 
 from PySide6.QtWidgets import (
@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon, QMenu, QStackedWidget, QFrame, QListWidget,
     QListWidgetItem, QScrollArea, QSizeGrip, QInputDialog, QDialog,
     QFileDialog, QTreeView, QFileSystemModel, QSplitter, QHeaderView, QLayout,
-    QSizePolicy, QSlider, QSpinBox, QTabWidget,
+    QSizePolicy, QSlider, QSpinBox, QTabWidget, QStyle, QStyleOptionComboBox, QStyleOptionViewItem, QStylePainter, QStyledItemDelegate,
 )
 
 from noah.ui import icons as _icons
@@ -150,12 +150,203 @@ class _AdaptiveScrollArea(QScrollArea):
         super().showEvent(event)
         QTimer.singleShot(0, self._fit_content_width)
 
+class AuroraModelCombo(QComboBox):
+    """Leave room for other chat actions while keeping model IDs recognizable."""
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        width = self.style().subControlRect(QStyle.CC_ComboBox, option, QStyle.SC_ComboBoxEditField, self).width()
+        option.currentText = self.fontMetrics().elidedText(option.currentText, Qt.ElideMiddle, max(0, width - 10))
+        painter = QStylePainter(self)
+        painter.drawComplexControl(QStyle.CC_ComboBox, option)
+        painter.drawControl(QStyle.CE_ComboBoxLabel, option)
+        painter.end()
+
+
+class AuroraHistoryDelegate(QStyledItemDelegate):
+    """Lay out the title and quieter metadata on independent elided rows."""
+
+    @staticmethod
+    def metadata_role() -> int:
+        return Qt.UserRole + 1
+
+    @staticmethod
+    def _secondary_font(font):
+        font = QFont(font)
+        if font.pixelSize() > 0:
+            font.setPixelSize(max(9, round(font.pixelSize() * .84)))
+        else:
+            font.setPointSizeF(max(7, font.pointSizeF() * .84))
+        return font
+
+    def sizeHint(self, option, index):  # noqa: N802
+        hint = super().sizeHint(option, index)
+        metrics = QFontMetrics(self._secondary_font(option.font))
+        return QSize(hint.width(), option.fontMetrics.height() + metrics.height() + 15)
+
+    def paint(self, painter, option, index):
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        title = opt.text
+        opt.text = ""
+        style = opt.widget.style() if opt.widget else QApplication.style()
+        style.drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
+        painter.save()
+        rect = opt.rect.adjusted(11, 5, -9, -5)
+        painter.setClipRect(opt.rect)
+        painter.setFont(opt.font)
+        painter.setPen(QColor(TEXT0))
+        title_metrics = QFontMetrics(opt.font)
+        painter.drawText(rect, Qt.AlignTop | Qt.AlignLeft,
+                         title_metrics.elidedText(title, Qt.ElideRight, max(0, rect.width())))
+        rect.adjust(0, title_metrics.height() + 1, 0, 0)
+        small = self._secondary_font(opt.font)
+        painter.setFont(small)
+        painter.setPen(QColor(TEXT2))
+        info = str(index.data(self.metadata_role()) or "")
+        painter.drawText(rect, Qt.AlignTop | Qt.AlignLeft,
+                         QFontMetrics(small).elidedText(info, Qt.ElideRight, max(0, rect.width())))
+        painter.restore()
+
+
 class AuroraTranscript(QTextBrowser):
     """Keep native text selection and links, paint soft corners behind messages."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._card_fills = {}
+        self._latest_button = None
+        self._empty_panel = None
+        self._follow_layout = QTimer(self)
+        self._follow_layout.setSingleShot(True)
+        self._follow_layout.timeout.connect(self._follow_maximum)
+        scroll = self.verticalScrollBar()
+        scroll.valueChanged.connect(self._position_latest_button)
+        scroll.rangeChanged.connect(self._position_latest_button)
+        scroll.rangeChanged.connect(self._restore_follow_after_range_change)
+        scroll.actionTriggered.connect(self._follow_layout.stop)
+
+    def add_empty_state(self, title: str, subtitle: str) -> tuple[QLabel, QLabel]:
+        panel = QWidget(self.viewport())
+        panel.setAttribute(Qt.WA_TransparentForMouseEvents)
+        box = QVBoxLayout(panel)
+        box.setContentsMargins(6, 6, 6, 6)
+        box.setSpacing(7)
+        heading = QLabel(title)
+        heading.setObjectName("auroraEmptyTitle")
+        hint = QLabel(subtitle)
+        hint.setObjectName("pageSub")
+        for label in (heading, hint):
+            label.setWordWrap(True)
+            label.setAlignment(Qt.AlignCenter)
+            box.addWidget(label)
+        self._empty_panel = panel
+        self.document().contentsChanged.connect(self._position_empty_state)
+        self._position_empty_state()
+        return heading, hint
+
+    def _position_empty_state(self) -> None:
+        panel = getattr(self, "_empty_panel", None)
+        if panel is None:
+            return
+        empty = self.document().isEmpty()
+        if empty:
+            area = self.viewport().rect()
+            width = min(460, max(1, area.width() - 20))
+            height = min(area.height(), panel.layout().heightForWidth(width))
+            panel.setGeometry((area.width() - width) // 2, (area.height() - height) // 2, width, height)
+        panel.setVisible(empty)
+
+    def add_latest_button(self, text: str) -> QPushButton:
+        button = QPushButton("↓", self.viewport())
+        button.setAccessibleName(text)
+        button.setToolTip(text)
+        button.setMinimumSize(36, 36)
+        button.setObjectName("auroraLatest")
+        button.setCursor(Qt.PointingHandCursor)
+        button.clicked.connect(self.jump_to_latest)
+        self._latest_button = button
+        self._position_latest_button()
+        return button
+
+    def _position_latest_button(self, *_args) -> None:
+        button = getattr(self, "_latest_button", None)
+        if button is None:
+            return
+        scroll = self.verticalScrollBar()
+        button.setVisible(scroll.maximum() - scroll.value() > 36)
+        if not button.isHidden():
+            button.adjustSize()
+            area = self.viewport().rect()
+            button.move(max(0, area.width() - button.width() - 12),
+                        max(0, area.height() - button.height() - 12))
+            button.raise_()
+
+    def viewportEvent(self, event) -> bool:  # noqa: N802
+        result = super().viewportEvent(event)
+        if event.type() == QEvent.Resize:
+            self._position_latest_button()
+            self._position_empty_state()
+        return result
+
+    def _follow_maximum(self) -> None:
+        scroll = self.verticalScrollBar()
+        scroll.setValue(scroll.maximum())
+
+    def _restore_follow_after_range_change(self, _minimum: int, _maximum: int) -> None:
+        if self._follow_layout.isActive():
+            self._follow_maximum()
+
+    def pause_following_layout(self) -> None:
+        self._follow_layout.stop()
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        self.pause_following_layout()
+        super().wheelEvent(event)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        scroll = self.verticalScrollBar()
+        follow = scroll.maximum() - scroll.value() <= 36 and not self.document().isEmpty()
+        super().resizeEvent(event)
+        if follow:
+            self._follow_layout.start(24)
+            self._follow_maximum()
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        self.pause_following_layout()
+        super().keyPressEvent(event)
+
+    def jump_to_latest(self) -> None:
+        self._follow_maximum()
+        self.setFocus()
+
+    def replace_messages(self, text: str, *, follow_new_message: bool = False) -> None:
+        scroll = self.verticalScrollBar()
+        position = scroll.value()
+        follow = follow_new_message or self._follow_layout.isActive() or scroll.maximum() - position <= 36
+        if follow:
+            self._follow_layout.start(24)
+        cursor = self.textCursor()
+        selection = cursor.selectedText()
+        anchor, end = cursor.anchor(), cursor.position()
+        if text:
+            self.setHtml(text)
+        else:
+            self.clear()
+        if selection and not follow_new_message and max(anchor, end) < self.document().characterCount():
+            restored = QTextCursor(self.document())
+            restored.setPosition(anchor)
+            restored.setPosition(end, QTextCursor.KeepAnchor)
+            if restored.selectedText() == selection:
+                self.setTextCursor(restored)
+        if follow and not self.textCursor().hasSelection():
+            tail = QTextCursor(self.document())
+            tail.movePosition(QTextCursor.End)
+            self.setTextCursor(tail)
+        # Force the document layout before restoring a position after setHtml.
+        self.document().documentLayout().documentSize()
+        scroll.setValue(scroll.maximum() if follow else position)
 
     def setHtml(self, text: str) -> None:  # noqa: N802
         super().setHtml(text)
@@ -205,6 +396,7 @@ class Backdrop(QWidget):
         self._scene = QPixmap(str(RESOURCE_DIR / "assets" / "aurora" / "scene.jpg"))
         self._scene_cache = QPixmap()
         self._scene_target = QSize()
+        self._scene_strength = 1.0
         self._ambient_timer = QTimer(self)
         self._ambient_timer.setInterval(80)
         self._ambient_timer.timeout.connect(self._advance_ambient)
@@ -223,6 +415,14 @@ class Backdrop(QWidget):
     def hideEvent(self, event) -> None:  # noqa: N802
         self._ambient_timer.stop()
         super().hideEvent(event)
+
+    def set_scene_strength(self, percent: int) -> None:
+        try:
+            value = min(100, max(0, int(percent)))
+        except (TypeError, ValueError, OverflowError):
+            value = 100
+        self._scene_strength = value / 100.0
+        self.update()
 
     def set_ambient_motion(self, enabled: bool) -> None:
         self._motion_enabled = bool(enabled)
@@ -243,8 +443,21 @@ class Backdrop(QWidget):
     def _advance_ambient(self) -> None:
         self._phase = (self._phase + 0.033) % math.tau
         target = self._scene_dim_target
-        self._scene_dim += min(36, max(-36, target - self._scene_dim))
-        self.update()
+        if self._scene_dim != target:
+            self._scene_dim += min(36, max(-36, target - self._scene_dim))
+            self.update()
+            return
+        # After a fade, only the moving light's footprint needs repainting.
+        center, radius = self._glow_geometry(self.rect())
+        radius += 4
+        self.update(QRect(center.x() - radius, center.y() - radius, 2 * radius, 2 * radius))
+
+    def _glow_geometry(self, rect) -> tuple[QPoint, int]:
+        return (
+            QPoint(int(rect.width() * .82 + math.sin(self._phase) * 24),
+                   int(rect.height() * .58 + math.cos(self._phase) * 14)),
+            max(180, int(rect.width() * .30)),
+        )
 
     def paintEvent(self, event) -> None:  # noqa: N802
         p = QPainter(self)
@@ -259,12 +472,12 @@ class Backdrop(QWidget):
                 self._scene_cache = self._scene.scaled(target, Qt.KeepAspectRatio, Qt.SmoothTransformation)
             x = area.right() + 1 - target.width()
             y = area.y() + (area.height() - target.height()) // 2
-            p.drawPixmap(x, y, self._scene_cache)
+            if self._scene_strength:
+                p.setOpacity(self._scene_strength)
+                p.drawPixmap(x, y, self._scene_cache)
+                p.setOpacity(1.0)
             # Only the glow drifts. The artwork and text remain stationary.
-            glow = QRadialGradient(QPoint(
-                int(r.width() * .82 + math.sin(self._phase) * 24),
-                int(r.height() * .58 + math.cos(self._phase) * 14)),
-                max(180, int(r.width() * .30)))
+            glow = QRadialGradient(*self._glow_geometry(r))
             glow.setColorAt(0, QColor(192, 127, 232, 25 if self._scene_dim_target == 0 else 18))
             glow.setColorAt(1, QColor(192, 127, 232, 0))
             p.fillRect(r, glow)
