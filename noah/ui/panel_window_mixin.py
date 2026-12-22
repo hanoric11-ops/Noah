@@ -226,11 +226,39 @@ class _PanelWindowMixin:
               for key, icon in (("aurora.settings_look", "eye"), ("aurora.settings_audio", "mic"),
                                 ("aurora.settings_privacy", "lock"))
               if key in self._settings_starter_buttons),
+            ("aurora.search_compose", "chat", self._focus_aurora_chat),
+            ("aurora.search_address", "folder", lambda: self._search_in_page(
+                self.PAGE_FILES, self._fs_focus_address)),
+            *((f"aurora.search_{name}", icon, lambda page=page, field=field:
+                self._search_in_page(page, lambda: self._focus_search_field(field)))
+              for name, icon, page, field in (
+                  ("contact", "users", self.PAGE_CONTACTS, self.ct_name),
+                  ("project", "folder", self.PAGE_PROJECTS, self.pr_name),
+                  ("fact", "brain", self.PAGE_MIND, self.mind_note_text),
+                  ("idea", "sparkle", self.PAGE_MIND, self.mind_idea_text),
+                  ("studio", "sparkle", self.PAGE_STUDIO, self.studio_prompt),
+                  ("activity", "list", self.PAGE_LOG, self._activity_search),
+                  ("policies", "settings", self.PAGE_ACTIONS, self.actions_filter),
+              )),
+            ("aurora.settings_name", "users", lambda: self._search_in_page(
+                self.PAGE_SETTINGS, self._settings_starter_buttons["aurora.settings_name"].click)),
         )
 
     def _search_in_page(self, page, focus) -> None:
         self._switch_page(page)
         focus()
+
+    @staticmethod
+    def _focus_search_field(field) -> None:
+        from PySide6.QtWidgets import QScrollArea
+
+        field.setFocus(Qt.ShortcutFocusReason)
+        parent = field.parentWidget()
+        while parent is not None:
+            if isinstance(parent, QScrollArea):
+                parent.ensureWidgetVisible(field)
+                break
+            parent = parent.parentWidget()
 
     def _open_reminder_from_search(self, tab: int) -> None:
         self._switch_page(self.PAGE_REMIND)

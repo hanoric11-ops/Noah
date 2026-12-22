@@ -2248,7 +2248,7 @@ def test_aurora_global_search_workflows(panel, monkeypatch):
         p._switch_page(p.PAGE_AURORA)
         app.processEvents()
         QTest.keyClick(p, Qt.Key_K, Qt.ControlModifier)
-        assert len(header._matches("")) == 10
+        assert len(header._matches("")) == 20
         assert header.popup.isVisible()
         QTest.keyClick(search, Qt.Key_Down)
         assert header.popup.currentRow() == 1
@@ -2327,7 +2327,7 @@ def test_aurora_global_search_localization_and_bounds(panel):
                 assert header.popup.currentItem().text() == tr("aurora.search_archive", locale)
                 assert p.rect().contains(header.popup.geometry())
             header.search.clear()
-            assert header.popup.count() == 10
+            assert header.popup.count() == 20
     finally:
         header.search.clear()
         header.popup.hide()
@@ -2335,3 +2335,61 @@ def test_aurora_global_search_localization_and_bounds(panel):
         p.setStyleSheet(qss)
         p.resize(size)
         p._apply_ui_language(locale)
+
+
+def test_aurora_global_search_extended_routes_and_scopes(panel, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from noah.i18n import tr
+
+    p, app = panel
+    header = p.titlebar
+    original_language = p._ui_lang
+    sent = []
+    monkeypatch.setattr(p.bus, "send", sent.append)
+    monkeypatch.setattr(p, "_sessions", {"sample": {"title": "Atlas"}})
+    monkeypatch.setattr(p, "_actions_cache", [{"name": "atlas.inspect", "description": "Atlas"}])
+    routes = (
+        ("compose", p.PAGE_CHAT, p.input), ("address", p.PAGE_FILES, p.fs_address),
+        ("contact", p.PAGE_CONTACTS, p.ct_name), ("project", p.PAGE_PROJECTS, p.pr_name),
+        ("fact", p.PAGE_MIND, p.mind_note_text), ("idea", p.PAGE_MIND, p.mind_idea_text),
+        ("studio", p.PAGE_STUDIO, p.studio_prompt), ("activity", p.PAGE_LOG, p._activity_search),
+        ("policies", p.PAGE_ACTIONS, p.actions_filter),
+    )
+    drafts = [(field, field.text()) for _, _, field in routes]
+
+    def open_result(query):
+        p._focus_search()
+        header.search.setText(query)
+        assert header.popup.currentItem() is not None, query
+        QTest.keyClick(header.search, Qt.Key_Return)
+        app.processEvents()
+        assert not header.popup.isVisible()
+
+    try:
+        p._apply_ui_language("en")
+        p.show()
+        p.activateWindow()
+        app.processEvents()
+        assert len(header._matches(">")) == 20
+        assert len(header._matches("#")) == len(p.PAGE_LABELS)
+        assert [row[0] for row in header._matches("@ Atlas")] == [f"{tr('nav.chat', 'en')} · Atlas"]
+        assert [row[0] for row in header._matches("! Atlas")] == ["atlas.inspect · Atlas"]
+        assert not header._matches("# Atlas")
+        assert not header._matches("> Atlas")
+        for key, page, field in routes:
+            field.setText(f"draft-{key}")
+            open_result("> " + tr(f"aurora.search_{key}", "en"))
+            assert p.stack.currentIndex() == page
+            assert field.hasFocus(), key
+            assert field.text() == f"draft-{key}", key
+        open_result("> " + tr("aurora.settings_name", "en"))
+        assert p.stack.currentIndex() == p.PAGE_SETTINGS
+        assert p._settings_highlight is not None
+        assert not any(message.get("type") in {"chat.user", "chat.ask", "action.run"} for message in sent)
+    finally:
+        for field, draft in drafts:
+            field.setText(draft)
+        header.search.clear()
+        header.popup.hide()
+        p._apply_ui_language(original_language)

@@ -935,37 +935,38 @@ class TitleBar(QFrame):
             self.popup.hide()
 
     def _matches(self, query: str):
-        from noah.ui.aurora_search import match_score
+        from noah.ui.aurora_search import match_score, split_scope
 
         p = self.panel
-        routes = p._aurora_search_routes()
-        query = query.strip()
-        if not query:
-            return [(p._aurora_text(key), icon, callback) for key, icon, callback in routes]
+        scope, query = split_scope(query)
         scored = []
 
         def add(title, icon, callback, *aliases, label=None):
-            score = match_score(query, title, *aliases)
+            score = match_score(query, title, *aliases) if query else 1
             if score:
                 scored.append((score, label or title, icon, callback))
 
-        for key, icon, callback in routes:
-            add(p._aurora_text(key), icon, callback, i18nmod.tr(key, "en"))
-        for idx, label in p.PAGE_LABELS:
-            key = p._PAGE_I18N_KEYS.get(idx)
-            title = p._aurora_text(key) if key else label
-            add(title, "list", lambda idx=idx: p._switch_page(idx), label,
-                i18nmod.tr(key, "en") if key else "")
-        for sid, session in p._sessions.items():
-            title = str(session.get("title") or p._aurora_text("nav.chat"))
-            add(title, "chat", lambda sid=sid: p._open_session_by_id(sid) if sid in p._sessions else None,
-                label=f"{p._aurora_text('nav.chat')} · {title}")
-        for action in p._actions_cache:
-            name = str(action.get("name") or "")
-            description = str(action.get("description") or "")
-            if name:
-                add(name, "zap", lambda name=name: p._inspect_action_from_search(name),
-                    description, label=f"{name} · {description}" if description else name)
+        if scope in (None, "workflow"):
+            for key, icon, callback in p._aurora_search_routes():
+                add(p._aurora_text(key), icon, callback, i18nmod.tr(key, "en"))
+        if scope == "page" or (scope is None and query):
+            for idx, label in p.PAGE_LABELS:
+                key = p._PAGE_I18N_KEYS.get(idx)
+                title = p._aurora_text(key) if key else label
+                add(title, "list", lambda idx=idx: p._switch_page(idx), label,
+                    i18nmod.tr(key, "en") if key else "")
+        if scope == "session" or (scope is None and query):
+            for sid, session in p._sessions.items():
+                title = str(session.get("title") or p._aurora_text("nav.chat"))
+                add(title, "chat", lambda sid=sid: p._open_session_by_id(sid) if sid in p._sessions else None,
+                    label=f"{p._aurora_text('nav.chat')} · {title}")
+        if scope == "action" or (scope is None and query):
+            for action in p._actions_cache:
+                name = str(action.get("name") or "")
+                description = str(action.get("description") or "")
+                if name:
+                    add(name, "zap", lambda name=name: p._inspect_action_from_search(name),
+                        description, label=f"{name} · {description}" if description else name)
         scored.sort(key=lambda row: -row[0])
         return [(title, icon, callback) for _, title, icon, callback in scored[:30]]
 

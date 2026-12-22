@@ -18,3 +18,14 @@ def match_score(query: str, title: str, *aliases: str) -> int:
     ):
         return 1
     return 0
+
+
+SEARCH_SCOPES = {">": "workflow", "#": "page", "@": "session", "!": "action"}
+
+
+def split_scope(query: str) -> tuple[str | None, str]:
+    """An optional leading symbol narrows the list, including empty queries."""
+    text = query.strip()
+    if text and text[0] in SEARCH_SCOPES:
+        return SEARCH_SCOPES[text[0]], text[1:].strip()
+    return None, text

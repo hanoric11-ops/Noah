@@ -236,7 +236,8 @@ class _PanelAvatarSetupMixin(_PanelAvatarProvisioningMixin):
                 if hasattr(self.titlebar, "search"):
                     search_text = i18nmod.tr("title.search", code)
                     self.titlebar.search.setPlaceholderText(search_text)
-                    self.titlebar.search.setToolTip(search_text)
+                    self.titlebar.search.setToolTip(
+                        f"{search_text}\n{i18nmod.tr('aurora.search_scopes', code)}")
                     self.titlebar.search.setAccessibleName(search_text)
                     if self.titlebar.popup.isVisible():
                         self.titlebar._on_search(self.titlebar.search.text())
