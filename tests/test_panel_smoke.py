@@ -1671,3 +1671,58 @@ def test_aurora_artifact_preview_copies_source_and_keeps_transcript_selection(pa
     assert p.chat_split.orientation() in (Qt.Horizontal, Qt.Vertical)
     p._clear_chat()
     assert not p._last_artifact_raw and all(not button.isEnabled() for button in p._aurora_artifact_actions)
+
+
+def test_aurora_files_search_keeps_results_scoped_and_requires_explicit_smart_request(panel, tmp_path, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QMessageBox
+
+    p, app = panel
+    p.show()
+    p.activateWindow()
+    p._switch_page(p.PAGE_FILES)
+    app.processEvents()
+    p._fs_set_root(str(tmp_path))
+    p.fs_address.setText(str(tmp_path / "selected-file.txt"))
+    search = p.files_search
+    p.fs_address.setFocus()
+    QTest.keyClick(p.fs_address, Qt.Key_F, Qt.ControlModifier)
+    assert search.hasFocus()
+    search.setText("draft")
+    p._files_find_button.click()
+    first = p.bus.sent[-1]
+    assert first["type"] == "files.search" and first["current_dir"] == str(tmp_path)
+    search.setText("invoice")
+    QTest.keyClick(search, Qt.Key_Return)
+    latest = p.bus.sent[-1]
+    assert latest["request_id"] != first["request_id"]
+    item = {"path": str(tmp_path / "invoice.txt"), "name": "invoice.txt", "dir": str(tmp_path)}
+    p._handle_bus_files_results({"items": [item], "request_id": first["request_id"]}, "files.results")
+    assert not p.files_list.count()
+    before = len(p.bus.sent)
+    p._handle_bus_files_results({"items": [], "request_id": latest["request_id"]}, "files.results")
+    assert len(p.bus.sent) == before and p._files_smart_button.isVisible()
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.No)
+    p._files_smart_button.click()
+    assert len(p.bus.sent) == before
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Yes)
+    p._files_smart_button.click()
+    smart = p.bus.sent[-1]
+    assert smart["type"] == "files.smart_search"
+    p._handle_bus_files_results({"items": [item], "smart": True, "request_id": smart["request_id"]}, "files.results")
+    assert p.files_list.count() == 1 and not p._files_result_actions[0].isEnabled()
+    p.files_list.setCurrentRow(0)
+    assert all(button.isEnabled() for button in p._files_result_actions)
+    p._files_result_actions[0].click()
+    assert p.bus.sent[-1] == {"type": "files.open", "path": item["path"]}
+    p._handle_bus_files_results({"items": [], "status": {"opened": item["path"]}}, "files.results")
+    assert p.files_list.count() == 1
+    p._switch_page(p.PAGE_CHAT)
+    start = len(p.bus.sent)
+    p._switch_page(p.PAGE_FILES)
+    assert p.files_list.count() == 1
+    assert not any(msg["type"] == "files.search" for msg in p.bus.sent[start:])
+    search.clear()
+    assert not p.files_list.count() and not p._files_find_button.isEnabled()
+    p._fs_goto("")

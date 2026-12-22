@@ -308,7 +308,8 @@ class _PanelBusCoreStateHandlersMixin:
     def _handle_bus_files_results(self, msg: dict, mtype: str) -> None:
         self._fill_files(msg.get("items") or [], msg.get("status"),
                          smart=bool(msg.get("smart")),
-                         smart_query=str(msg.get("smart_query", "")))
+                         smart_query=str(msg.get("smart_query", "")),
+                         request_id=str(msg.get("request_id") or ""))
 
     def _handle_bus_files_status(self, msg: dict, mtype: str) -> None:
         self._files_status = msg.get("status") or {}

@@ -297,6 +297,10 @@ QPushButton#auroraCategory:checked { background: #40304f; color: @TEXT0@; }
 QPushButton#auroraCategory:hover, QPushButton#auroraCategory:focus { border-color: @ACCENT_LIGHT@; }
 QGroupBox[auroraSettingTarget="true"] { border-color: @ACCENT_LIGHT@; }
 
+QStackedWidget#auroraFileSearchPane, QTreeView#auroraFileTree {
+    background: rgba(43, 32, 56, 0.70); border: 1px solid transparent; border-radius: 15px;
+}
+QListWidget#auroraFileResults { background: transparent; border: none; padding: 3px; }
 QFrame#auroraArtifact { background: rgba(43, 32, 56, 0.85); border: none; border-radius: 19px; }
 QTextBrowser#auroraArtifactView { background: rgba(18, 12, 25, 0.68); border: none;
     border-radius: 11px; padding: 8px; }

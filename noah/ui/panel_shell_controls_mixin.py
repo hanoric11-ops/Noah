@@ -6,7 +6,7 @@ from noah.ui.theme import ACCENT, ACCENT_LIGHT
 from noah import APP_NAME, RESOURCE_DIR, __version__
 from noah.ui.panel_helpers import sphere_pixmap, FlowLayout, _qicon
 from noah.ui.icons import qicon
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QFrame, QScrollArea, QLineEdit, QMenu, QStyle, QToolButton, QButtonGroup
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QFrame, QScrollArea, QLineEdit, QMenu, QToolButton, QButtonGroup
 from PySide6.QtGui import QAction, QIcon, QColor, QCursor, QPixmap, QShortcut
 from PySide6.QtCore import Qt, QTimer, QSize, QPoint
 from noah import i18n as i18nmod
@@ -615,7 +615,9 @@ class _PanelShellControlsMixin:
         back = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
         self._aurora_section_back = back
         back.setObjectName("auroraTool")
-        back.setIcon(back.style().standardIcon(QStyle.SP_ArrowBack))
+        icon = _qicon("puzzle")
+        if icon is not None:
+            back.setIcon(icon)
         back.clicked.connect(self._focus_aurora_tools)
         row.addWidget(back)
         self._aurora_section_name = QLabel()

@@ -457,7 +457,7 @@ def test_panel_ui_invariants_and_fixes():
     assert "self.sk_steps.setFixedHeight(132)" in src
     assert "self.mind_notes_list.setWordWrap(True)" in src
     assert "self.mind_ideas_list.setWordWrap(True)" in src
-    assert '"current_dir": self.fs_address.text().strip()' in src
+    assert '"current_dir": self._fs_root_dir' in src
     assert "self._sync_avatar_overlap()" in src
     assert 'if self.status_label.text().startswith("Подключение"):' in src
 

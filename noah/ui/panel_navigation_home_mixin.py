@@ -265,10 +265,6 @@ class _PanelNavigationHomeMixin:
             self._reflow_memory_grids()
         elif idx == self.PAGE_FILES:
             self.bus.send({"type": "files.status"})
-            if self.files_search.text().strip():
-                self.bus.send({"type": "files.search",
-                               "query": self.files_search.text().strip(),
-                               "current_dir": self.fs_address.text().strip()})
         elif idx == self.PAGE_MIND:
             self._refresh_mind()
         elif idx == self.PAGE_STUDIO:
