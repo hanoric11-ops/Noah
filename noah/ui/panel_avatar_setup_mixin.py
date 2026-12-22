@@ -301,6 +301,8 @@ class _PanelAvatarSetupMixin(_PanelAvatarProvisioningMixin):
                     wdg.setText(val)
             except Exception:
                 pass
+        if hasattr(self, "_reminder_tabs"):
+            self._refresh_reminder_language()
         if hasattr(self, "fs_navigation_notice"):
             self._refresh_explorer_language()
         if getattr(self, "_pending_attachments", None):

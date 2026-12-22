@@ -2025,3 +2025,113 @@ def test_aurora_explorer_folder_scope_requires_explicit_search_and_discards_stal
     p._files_find_button.click()
     assert 'scope' not in p.bus.sent[-1] and p.bus.sent[-1]['current_dir'] == ''
     p.files_search.clear()
+
+
+def test_aurora_reminder_preview_keeps_draft_until_matching_confirmation(panel):
+    import time
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    p, app = panel
+    p._reset_reminders_for_profile()
+    p.show()
+    p.activateWindow()
+    p._switch_page(p.PAGE_REMIND)
+    app.processEvents()
+    p.rem_text.setFocus()
+    p.rem_text.setText('Проверить письмо · 25:00')
+    start = len(p.bus.sent)
+    p._reminder_add.click()
+    assert len(p.bus.sent) == start and p.rem_text.text().endswith('25:00')
+    draft = 'Проверить письмо · +15m'
+    p.rem_text.setText(draft)
+    assert p._reminder_preview.text().startswith(p._aurora_text('remind.preview_short').split('{')[0])
+    if not p._reminder_compact:
+        assert 'Проверить письмо' in p._reminder_preview.text()
+    assert len(p.bus.sent) == start
+    QTest.keyClick(p.rem_text, Qt.Key_Return)
+    request = p.bus.sent[-1]
+    assert request['type'] == 'reminders.add' and request['text'] == 'Проверить письмо'
+    assert request['profile'] == p._profile_v
+    assert 895 < float(request['when']) - time.time() < 905
+    assert p.rem_text.text() == draft and not p._reminder_add.isEnabled()
+    QTest.keyClick(p.rem_text, Qt.Key_Return)
+    assert len(p.bus.sent) == start + 1
+    p._handle_bus_reminders_result({'ok': True, 'request_id': 'old'}, 'reminders.result')
+    assert p.rem_text.text() == draft and not p._reminder_add.isEnabled()
+    p._handle_bus_reminders_result({'ok': False, 'request_id': request['request_id']}, 'reminders.result')
+    assert p.rem_text.text() == draft and p._reminder_add.isEnabled()
+    assert p.remind_result.text() == p._aurora_text('remind.failed')
+    p._reminder_add.click()
+    request = p.bus.sent[-1]
+    p.rem_text.setText('Новый черновик · 18:30')
+    p._handle_bus_reminders_result({'ok': True, 'request_id': request['request_id']}, 'reminders.result')
+    assert p.rem_text.text() == 'Новый черновик · 18:30'
+    p._reminder_add.click()
+    request = p.bus.sent[-1]
+    p._handle_bus_reminders_result({'ok': True, 'request_id': request['request_id']}, 'reminders.result')
+    assert p.rem_text.text() == '' and p.remind_result.text() == p._aurora_text('remind.saved')
+
+
+def test_aurora_reminder_archive_and_selection_are_profile_scoped(panel, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QMessageBox
+
+    p, app = panel
+    p._reset_reminders_for_profile()
+    p._switch_page(p.PAGE_REMIND)
+    app.processEvents()
+    profile = p._profile_v
+    first = {'id': 11, 'due_ts': 1770000000, 'text': 'First reminder'}
+    second = {'id': 12, 'due_ts': 1770050000, 'text': 'Second reminder'}
+    p._handle_bus_reminders_list({'profile': profile, 'items': [second, first]}, 'reminders.list')
+    assert p.remind_list.item(0).data(Qt.UserRole) == 11
+    p.remind_list.setCurrentRow(1)
+    earlier = {'id': 10, 'due_ts': 1769000000, 'text': 'New earlier reminder'}
+    p._handle_bus_reminders_list({'profile': profile, 'items': [earlier, first, second]}, 'reminders.list')
+    assert p.remind_list.currentItem().data(Qt.UserRole) == 12 and p._reminder_delete.isEnabled()
+    p._handle_bus_reminders_list({'profile': 'other-profile', 'items': []}, 'reminders.list')
+    assert p.remind_list.count() == 3
+    note = {'id': 101, 'ts': 1770000100, 'text': 'Delivered'}
+    p._handle_bus_notifications_list({'profile': profile, 'items': [note]}, 'notifications.list')
+    p._handle_bus_notifications_list({'profile': 'other-profile', 'items': []}, 'notifications.list')
+    assert p.notify_list.count() == 1
+    assert p._reminder_tabs.count() == 2
+    p._reminder_tabs.setCurrentIndex(1)
+    assert not p.rem_text.isVisible()
+    monkeypatch.setattr(QMessageBox, 'question', lambda *_: QMessageBox.No)
+    start = len(p.bus.sent)
+    p._reminder_clear.click()
+    assert len(p.bus.sent) == start
+    monkeypatch.setattr(QMessageBox, 'question', lambda *_: QMessageBox.Yes)
+    p._reminder_clear.click()
+    assert p.bus.sent[-1] == {'type': 'notifications.clear', 'profile': profile}
+    p._reminder_tabs.setCurrentIndex(0)
+    p._reminder_delete.click()
+    assert p.bus.sent[-1]['id'] == 12
+    assert p.bus.sent[-1]['profile'] == profile
+    p._reset_reminders_for_profile()
+    assert not p.remind_list.count() and not p.notify_list.count()
+
+
+def test_aurora_reminder_compact_preview_does_not_overlap_the_editor(panel):
+    from PySide6.QtCore import QPoint
+
+    p, app = panel
+    previous = p.size()
+    p._reset_reminders_for_profile()
+    p.show()
+    p._switch_page(p.PAGE_REMIND)
+    p._reminder_tabs.setCurrentIndex(0)
+    try:
+        p.resize(860, 560)
+        p.rem_text.setText('Сверить отчёт · 18:30')
+        app.processEvents()
+        assert p._reminder_compact
+        assert '\n' not in p._reminder_preview.text()
+        bottom = p.rem_text.mapToGlobal(QPoint(0, p.rem_text.height())).y()
+        top = p._reminder_preview.mapToGlobal(QPoint()).y()
+        assert top >= bottom
+    finally:
+        p._reset_reminders_for_profile()
+        p.resize(previous)

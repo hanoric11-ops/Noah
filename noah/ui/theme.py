@@ -304,6 +304,16 @@ QGroupBox[auroraSettingTarget="true"] { border-color: @ACCENT_LIGHT@; }
 
 QCheckBox#auroraFileScope { color: @TEXT1@; padding: 0 4px; }
 QCheckBox#auroraFileScope:disabled { color: @TEXT2@; }
+QFrame#auroraReminderComposer, QStackedWidget#auroraReminderCards {
+    background: rgba(43, 32, 56, 0.76); border-radius: 14px; }
+QLabel#auroraReminderPreview { color: @ACCENT_LIGHT@; background: transparent; }
+QPushButton#auroraReminderDelete { background: rgba(239, 68, 68, 0.12);
+    color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.38); }
+QPushButton#auroraReminderDelete:disabled { background: #21192a; color: @TEXT2@;
+    border: 1px solid @BORDER@; }
+QListWidget#auroraReminderList { background: transparent; border: none; }
+QListWidget#auroraReminderList::item { padding: 7px 12px; margin: 3px 5px; border-radius: 10px; }
+QListWidget#auroraReminderList::item:selected { background: #49345b; color: @TEXT0@; }
 QLabel#auroraFileStateTitle { background: transparent; color: @TEXT0@;
     font-family: Georgia, "Times New Roman", serif; font-size: 23px; }
 QStackedWidget#auroraFileSearchPane, QTreeView#auroraFileTree {

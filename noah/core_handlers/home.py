@@ -18,6 +18,8 @@ def handle_home(
             bus.send({"type": "audio.beat", "level": float(res.get("beat_level") or 0.0)})
         if str(res.get("action") or "") == "reminder_done" and res.get("ok"):
             items = core._reminders.pending(limit=30) if core._reminders else []
-            bus.send({"type": "reminders.list", "items": items})
+            profile = getattr(core._reminders, "profile", None)
+            profile_tag = {"profile": profile} if isinstance(profile, str) and profile else {}
+            bus.send({"type": "reminders.list", "items": items, **profile_tag})
             bus.send(core._stats_payload())
         return

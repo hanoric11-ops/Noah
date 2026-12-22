@@ -181,6 +181,17 @@ def parse_reminder_input(text: str) -> tuple[str, str | None]:
     t = str(text or "").strip()
     if not t:
         return "", None
+    # A portable time suffix works with any language in the task itself.
+    # Once the separator is used, never reinterpret an invalid time as prose.
+    task, separator, clock = t.rpartition(" · ")
+    if separator:
+        clock = clock.strip()
+        try:
+            if task.strip() and parse_due(clock) is not None:
+                return task.strip(), clock
+        except (OverflowError, ValueError, OSError):
+            pass
+        return t, None
     body = _REMIND_PREFIX_RE.sub("", t, count=1).strip() or t
     due: str | None = None
     day_m = _DAY_RE.search(body)

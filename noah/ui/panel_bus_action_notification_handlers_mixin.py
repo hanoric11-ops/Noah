@@ -77,7 +77,8 @@ class _PanelBusActionNotificationHandlersMixin:
                 pass
 
     def _handle_bus_notifications_list(self, msg: dict, mtype: str) -> None:
-        self._fill_notifications(msg.get("items") or [])
+        if self._reminder_profile_matches(msg):
+            self._fill_notifications(msg.get("items") or [])
 
     def _handle_bus_action_executed(self, msg: dict, mtype: str) -> None:
         ok = "✔" if msg.get("ok") else "✖"

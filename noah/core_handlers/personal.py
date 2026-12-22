@@ -92,7 +92,9 @@ def handle_personal(
             bus.send({"type": "personal.list", "kind": _k,
                       "items": core._personal_list(_k)})
         if msg_type == "skills.run" and core._reminders is not None:
+            profile = getattr(core._reminders, "profile", None)
+            profile_tag = {"profile": profile} if isinstance(profile, str) and profile else {}
             bus.send({"type": "reminders.list",
-                      "items": core._reminders.pending(limit=30)})
+                      "items": core._reminders.pending(limit=30), **profile_tag})
         bus.send(core._stats_payload())
         return

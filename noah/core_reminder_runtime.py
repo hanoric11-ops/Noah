@@ -124,10 +124,12 @@ def poll_due_reminders(
     try:
         bus.send({
             "type": "reminders.list",
+            "profile": self._reminders.profile,
             "items": self._reminders.pending(limit=30),
         })
         bus.send({
             "type": "notifications.list",
+            "profile": self._reminders.profile,
             "items": self._reminders.notifications(limit=60),
         })
         bus.send(self._stats_payload())

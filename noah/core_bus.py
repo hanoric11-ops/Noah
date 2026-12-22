@@ -544,6 +544,13 @@ def process_bus_message(
                 payload["quick"] = True
             bus.send(payload)
             return
+        if msg_type in ("reminders.add", "reminders.remove"):
+            rid = message.get("request_id")
+            correlation = {"request_id": rid} if isinstance(rid, str) and rid else {}
+            bus.send({"type": "reminders.result", "ok": False,
+                      "message": "Не удалось изменить напоминание.", **correlation})
+            return
+
         if msg_type in ("files.status", "files.search", "files.smart_search", "files.rescan"):
             rid = message.get("request_id")
             correlation = {"request_id": rid} if isinstance(rid, str) and rid else {}
