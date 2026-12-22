@@ -256,31 +256,19 @@ class EvolutionWorkerRuntime:
                         user_busy=payload["user_busy"],
                     )
                     summary = self._task_summary(result)
-                    if wait_for_result:
-                        self._write(_reply(request_id, ok=True, result=summary))
-                    else:
-                        self._write(_event(request_id, event_name, ok=True, result=summary))
+                    message = (_reply(request_id, ok=True, result=summary) if wait_for_result
+                               else _event(request_id, event_name, ok=True, result=summary))
                 else:
                     text = evolution.review_now(
                         trigger=payload["trigger"],
                         background=False,
                     )
                     if wait_for_result:
-                        # Bound the synchronous answer so one child response can
-                        # never exceed the IPC frame limit.
+                        # Keep the synchronous answer within the IPC frame limit.
                         answer = str(text or "")[:6000]
-                        self._write(_reply(
-                            request_id,
-                            ok=True,
-                            result={"text": answer},
-                        ))
+                        message = _reply(request_id, ok=True, result={"text": answer})
                     else:
-                        self._write(_event(
-                            request_id,
-                            event_name,
-                            ok=True,
-                            result={"status": "complete"},
-                        ))
+                        message = _event(request_id, event_name, ok=True, result={"status": "complete"})
             except Exception:
                 _jlog = None
                 try:
@@ -292,26 +280,21 @@ class EvolutionWorkerRuntime:
                         _jlog("разум", "evolution_worker_task_error", detail=task, level="e")
                     except Exception:
                         pass
-                if wait_for_result:
-                    self._write(_reply(
-                        request_id,
-                        ok=False,
-                        error="cycle_failed",
-                    ))
-                else:
-                    self._write(_event(
-                        request_id,
-                        event_name,
-                        ok=False,
-                        error="cycle_failed",
-                    ))
+                message = (_reply(request_id, ok=False, error="cycle_failed") if wait_for_result
+                           else _event(request_id, event_name, ok=False, error="cycle_failed"))
+            finally:
+                # A completion frame can wake the parent immediately. Release
+                # the engine before notifying it, or its next request can see
+                # a spurious busy status even though the work already finished.
+                self._job_lock.release()
+            try:
+                self._write(message)
             finally:
                 if job_holder:
                     try:
                         self._jobs.remove(job_holder[0])
                     except ValueError:
                         pass
-                self._job_lock.release()
 
         thread = threading.Thread(
             target=_run,
