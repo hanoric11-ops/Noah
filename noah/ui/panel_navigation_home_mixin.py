@@ -46,6 +46,7 @@ from PySide6.QtWidgets import (
     QSizePolicy, QSlider, QSpinBox, QTabWidget,
 )
 
+from PySide6.QtGui import QShortcut
 from PySide6.QtCore import (Qt, Signal, QObject, QTimer, QPoint, QEvent, QUrl,
                             QDir, QRect, QPointF, QRectF, QSize, QStandardPaths)
 
@@ -568,6 +569,9 @@ class _PanelNavigationHomeMixin:
         self.sessions_list.itemActivated.connect(self._on_session_clicked)
         search.textChanged.connect(self._filter_aurora_history)
         search.returnPressed.connect(self._open_filtered_aurora_history)
+        escape = QShortcut(Qt.Key_Escape, search)
+        escape.setContext(Qt.WidgetShortcut)
+        escape.activated.connect(self._leave_aurora_history_search)
         # v0.19.0: правый клик по диалогу — меню «Удалить диалог»
         self.sessions_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.sessions_list.customContextMenuRequested.connect(self._session_menu)
@@ -599,7 +603,9 @@ class _PanelNavigationHomeMixin:
         history.setText(self._aurora_text("aurora.history_toggle"))
         history.setObjectName("auroraTool")
         history.setCheckable(True)
-        history.setChecked(True)
+        history.setToolTip("Ctrl+H")
+        history.setChecked(self.cfg.get("ui", {}).get("aurora_chat_history", True) is not False)
+        side.setVisible(history.isChecked())
         history.toggled.connect(side.setVisible)
         self._aurora_history_toggle = history
         top_bar.addWidget(history)

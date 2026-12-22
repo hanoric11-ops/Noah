@@ -768,6 +768,38 @@ def test_aurora_history_search_survives_refresh_and_opens_unique_match(panel, mo
     assert p.recent_list.count() == 2
 
 
+def test_aurora_history_keyboard_focus_and_preference(panel, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from noah.ui import panel_window_mixin
+
+    p, app = panel
+    p.show()
+    p._switch_page(p.PAGE_CHAT)
+    p._aurora_history_toggle.setChecked(False)
+    p._switch_page(p.PAGE_AURORA)
+    app.processEvents()
+    search = p._aurora_history_search
+    search.setText("draft filter")
+    QTest.keyClick(p, Qt.Key_H, Qt.ControlModifier)
+    assert not p._aurora_welcome
+    assert not p.chat_side.isHidden()
+    assert search.hasFocus() and search.selectedText() == "draft filter"
+    QTest.keyClick(search, Qt.Key_Escape)
+    assert not search.text() and search.hasFocus()
+    QTest.keyClick(search, Qt.Key_Escape)
+    assert p.input.hasFocus()
+    p._aurora_history_toggle.setChecked(False)
+    fresh = {"ui": {"welcome_wizard_done": True}}
+    with monkeypatch.context() as mp:
+        mp.setattr(panel_window_mixin.cfgmod, "load", lambda: fresh)
+        saved = []
+        mp.setattr(panel_window_mixin.cfgmod, "save", saved.append)
+        p._remember_geometry()
+        assert saved and saved[0]["ui"]["aurora_chat_history"] is False
+        assert saved[0]["ui"]["welcome_wizard_done"] is True
+
+
 def test_aurora_recent_tools_are_unique_and_do_not_affect_search(panel):
     p, _ = panel
     pages = list(p._aurora_tool_buttons)[:5]

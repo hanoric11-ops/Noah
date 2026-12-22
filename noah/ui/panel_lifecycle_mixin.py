@@ -225,6 +225,8 @@ class _PanelLifecycleMixin:
         self._island_media_timer.timeout.connect(self._island_media_tick)
         self._island_media_timer.start()
 
+        QShortcut(QKeySequence("Ctrl+H"), self).activated.connect(
+            self._focus_aurora_history)
         QShortcut(QKeySequence("Ctrl+K"), self).activated.connect(
             self._focus_search)
         QShortcut(QKeySequence("Alt+T"), self).activated.connect(

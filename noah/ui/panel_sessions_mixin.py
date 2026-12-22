@@ -79,6 +79,18 @@ class _PanelSessionsMixin:
             return
         self._open_session_by_id(sid)
 
+    def _focus_aurora_history(self) -> None:
+        self._switch_page(self.PAGE_CHAT)
+        self._aurora_history_toggle.setChecked(True)
+        self._aurora_history_search.setFocus(Qt.ShortcutFocusReason)
+        self._aurora_history_search.selectAll()
+
+    def _leave_aurora_history_search(self) -> None:
+        if self._aurora_history_search.text():
+            self._aurora_history_search.clear()
+        else:
+            self.input.setFocus(Qt.ShortcutFocusReason)
+
     def _filter_aurora_history(self, query: str) -> None:
         words = query.casefold().split()
         matches = 0

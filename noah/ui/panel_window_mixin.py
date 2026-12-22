@@ -183,7 +183,7 @@ class _PanelWindowMixin:
         self.setMinimumSize(int(860 * sc), int(560 * sc))
 
     def _remember_geometry(self) -> None:
-        """Запомнить размер окна при закрытии.
+        """Запомнить размер окна и видимость панелей при закрытии.
 
         ФИКС v0.9.18 (повторное «знакомство» при перезапуске): раньше здесь
         сохранялась УСТАРЕВШАЯ копия self.cfg из момента старта панели — и
@@ -195,7 +195,8 @@ class _PanelWindowMixin:
             fresh = cfgmod.load()
             fresh.setdefault("ui", {})["window"] = {
                 "w": self.width(), "h": self.height(), "max": self.isMaximized()}
-            for key, widget_name in (("classic_navigation", "_sidebar_widget"),
+            for key, widget_name in (("aurora_chat_history", "chat_side"),
+                                     ("classic_navigation", "_sidebar_widget"),
                                      ("auxiliary_controls", "_command_dock")):
                 widget = getattr(self, widget_name, None)
                 if widget is not None:
