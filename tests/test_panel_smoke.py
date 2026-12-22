@@ -2135,3 +2135,85 @@ def test_aurora_reminder_compact_preview_does_not_overlap_the_editor(panel):
     finally:
         p._reset_reminders_for_profile()
         p.resize(previous)
+
+
+def test_aurora_reminder_editor_retains_creation_draft_and_updates_same_id(panel):
+    import time
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    p, app = panel
+    p._reset_reminders_for_profile()
+    p.show()
+    p.activateWindow()
+    p._switch_page(p.PAGE_REMIND)
+    p._reminder_tabs.setCurrentIndex(0)
+    stamp = time.time() + 2700.375
+    original = {'id': 73, 'due_ts': stamp, 'text': 'Разобрать документы'}
+    p._fill_reminders([original])
+    p.rem_text.setText('Несохранённый текст · +15m')
+    p.remind_list.setCurrentRow(0)
+    p.remind_list.setFocus()
+    app.processEvents()
+    outgoing = len(p.bus.sent)
+    QTest.keyClick(p.remind_list, Qt.Key_F2)
+    editor = p._reminder_editor
+    assert editor is not None and editor.isVisible() and editor.due.calendarPopup()
+    assert not editor.save.isEnabled()
+    editor.soon.click()
+    assert editor.save.isEnabled() and len(p.bus.sent) == outgoing
+    editor.cancel.click()
+    assert p._reminder_editor is None and len(p.bus.sent) == outgoing
+    p._reminder_edit.click()
+    editor = p._reminder_editor
+    editor.task.setText('Разобрать документы к встрече')
+    editor.save.click()
+    sent = p.bus.sent[-1]
+    assert sent['type'] == 'reminders.update' and sent['id'] == 73
+    assert sent['expected_text'] == original['text'] and sent['text'] != original['text']
+    assert sent['expected_due_ts'] == stamp and float(sent['when']) == stamp
+    assert not editor.cancel.isEnabled() and not editor.save.isEnabled()
+    editor.reject()
+    assert p._reminder_editor is editor
+    p._handle_bus_reminders_result({'ok': True, 'request_id': 'unrelated'}, 'reminders.result')
+    assert p._reminder_editor is editor
+    p._handle_bus_reminders_result({'ok': True, 'request_id': sent['request_id']}, 'reminders.result')
+    assert p._reminder_editor is None
+    assert p.rem_text.text() == 'Несохранённый текст · +15m'
+    p._fill_reminders([{**original, 'text': sent['text']}])
+    assert p.remind_list.currentItem().data(Qt.UserRole) == 73
+    assert sent['text'] in p.remind_list.currentItem().text()
+    p._reset_reminders_for_profile()
+
+
+def test_aurora_reminder_editor_disables_stale_snapshot_and_preserves_edits(panel):
+    import time
+
+    p, app = panel
+    p._reset_reminders_for_profile()
+    p._switch_page(p.PAGE_REMIND)
+    p._reminder_tabs.setCurrentIndex(0)
+    due = time.time() + 2700
+    row = {'id': 42, 'due_ts': due, 'text': 'Original'}
+    p._fill_reminders([row])
+    p.remind_list.setCurrentRow(0)
+    p._reminder_edit.click()
+    app.processEvents()
+    editor = p._reminder_editor
+    editor.task.setText('My unsaved revision')
+    p._fill_reminders([{**row, 'due_ts': due + 3600}])
+    assert editor.task.text() == 'My unsaved revision' and not editor.save.isEnabled()
+    assert editor.notice.text() == p._aurora_text('remind.edit_conflict')
+    editor.cancel.click()
+    p._reminder_edit.click()
+    editor = p._reminder_editor
+    editor.hour.click()
+    editor.save.click()
+    request = p.bus.sent[-1]
+    assert request['type'] == 'reminders.update' and request['id'] == 42
+    p._handle_bus_reminders_result({'ok': False, 'request_id': request['request_id'],
+                                    'reason': 'conflict'}, 'reminders.result')
+    assert p._reminder_editor is editor and not editor.save.isEnabled()
+    assert editor.notice.text() == p._aurora_text('remind.edit_conflict')
+    p._reset_reminders_for_profile()
+    assert p._reminder_editor is None and not p.remind_list.count()

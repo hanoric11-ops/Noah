@@ -35,3 +35,40 @@ def test_reminder_mutations_and_archive_clear_do_not_follow_a_profile_switch(tmp
         assert not store.notifications() and replies[-1]['cleared'] == 1
     finally:
         store.close()
+
+
+def test_edit_updates_same_pending_reminder_and_rejects_stale_or_delivered_rows(tmp_path):
+    import time
+    from noah.core_reminder_runtime import mutate_reminder
+
+    store = ReminderStore(tmp_path / 'reminders.db', profile='work')
+    core = SimpleNamespace(_reminders=store)
+    now = time.time()
+    try:
+        first_due = now + 1800.25
+        rid = store.add('Old title', first_due)
+        message = {'id': rid, 'profile': 'work', 'expected_text': 'Old title', 'expected_due_ts': first_due,
+                   'text': 'Moved meeting', 'when': str(now + 3600)}
+
+        def update(**fields):
+            return mutate_reminder(core, 'reminders.update', {**message, **fields}, journal_log=lambda *_a, **_kw: None)
+
+        assert not update(profile='personal')['ok']
+        assert not update(when='NaN')['ok']
+        assert not update(expected_due_ts=first_due + 1)['ok']
+        assert not update(when=now - 5)['ok']
+        assert store.get(rid)['text'] == 'Old title'
+        assert update()['id'] == rid
+        assert store.pending() == [{'id': rid, 'text': 'Moved meeting', 'due_ts': now + 3600}]
+        assert update(text='Overwrite with stale copy')['reason'] == 'conflict'
+        assert not store.notifications()
+        store.mark_done(rid)
+        assert not update(expected_text='Moved meeting', expected_due_ts=now + 3600)['ok']
+        assert store.get(rid)['done'] == 1
+        past_due = now - 3
+        past = store.add('About to be delivered', past_due)
+        assert not update(id=past, expected_due_ts=past_due, expected_text='About to be delivered')['ok']
+        assert store.complete_due(past, 'work')
+        assert len(store.notifications()) == 1
+    finally:
+        store.close()

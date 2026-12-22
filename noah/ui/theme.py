@@ -306,6 +306,19 @@ QCheckBox#auroraFileScope { color: @TEXT1@; padding: 0 4px; }
 QCheckBox#auroraFileScope:disabled { color: @TEXT2@; }
 QFrame#auroraReminderComposer, QStackedWidget#auroraReminderCards {
     background: rgba(43, 32, 56, 0.76); border-radius: 14px; }
+QDialog#auroraReminderEditor { background: #1b1424; }
+QLabel#auroraReminderEditorHeading { color: @TEXT0@; font-family: Georgia, "Times New Roman", serif;
+    font-size: 23px; }
+QDateTimeEdit#auroraReminderDate { color: @TEXT0@; background: #261c31;
+    border: 1px solid @BORDER@; border-radius: 10px; padding: 7px 10px; }
+QDateTimeEdit#auroraReminderDate::drop-down { subcontrol-origin: padding;
+    subcontrol-position: center right; width: 30px; border: none; }
+QDateTimeEdit#auroraReminderDate::down-arrow { width: 13px; height: 13px; @CHEVRON_ARROW@ }
+QPushButton#auroraReminderPreset { background: #2b2038; color: @TEXT1@;
+    border: 1px solid @BORDER@; border-radius: 12px; padding: 3px 10px; }
+QPushButton#auroraReminderPreset:hover { background: #49345b; }
+QPushButton#auroraReminderPreset:focus { border-color: @ACCENT_LIGHT@; }
+QDateTimeEdit#auroraReminderDate:focus { border-color: @ACCENT_LIGHT@; }
 QLabel#auroraReminderPreview { color: @ACCENT_LIGHT@; background: transparent; }
 QPushButton#auroraReminderDelete { background: rgba(239, 68, 68, 0.12);
     color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.38); }

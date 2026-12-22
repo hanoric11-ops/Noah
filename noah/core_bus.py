@@ -53,7 +53,7 @@ _KNOWN_TYPES = frozenset((
     "contacts.add", "contacts.delete", "contacts.import", "contacts.export",
     "skills.add", "skills.delete", "skills.run",
     "projects.add", "projects.delete", "projects.open",
-    "reminders.list", "reminders.add", "reminders.remove",
+    "reminders.list", "reminders.add", "reminders.update", "reminders.remove",
     "notifications.list", "notifications.clear",
     "profile.switch", "profiles.edit", "profiles.delete",
     "quick.run", "files.open", "files.search", "files.smart_search",
@@ -374,7 +374,7 @@ def process_bus_message(
             return
 
         if msg_type in {
-            "reminders.list", "reminders.add", "reminders.remove",
+            "reminders.list", "reminders.add", "reminders.update", "reminders.remove",
             "notifications.list", "notifications.clear",
         }:
             from noah.core_handlers.reminders import handle_reminders
@@ -544,7 +544,7 @@ def process_bus_message(
                 payload["quick"] = True
             bus.send(payload)
             return
-        if msg_type in ("reminders.add", "reminders.remove"):
+        if msg_type in ("reminders.add", "reminders.update", "reminders.remove"):
             rid = message.get("request_id")
             correlation = {"request_id": rid} if isinstance(rid, str) and rid else {}
             bus.send({"type": "reminders.result", "ok": False,

@@ -16,7 +16,7 @@ def handle_reminders(core: Any, bus: Any, message: dict) -> None:
         bus.send({"type": "reminders.list", "items": items, **profile_tag})
         return
 
-    if msg_type in ("reminders.add", "reminders.remove"):
+    if msg_type in ("reminders.add", "reminders.update", "reminders.remove"):
         _r = ({"ok": False, "message": "Активный профиль изменился."} if profile_changed
               else core._reminder_mutate(msg_type, message))
         rid = message.get("request_id")

@@ -9,6 +9,7 @@ import time
 from itertools import count
 
 from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QLayout, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
     QPushButton, QSizePolicy, QStackedWidget, QTabWidget, QVBoxLayout, QWidget,
@@ -45,6 +46,7 @@ class _PanelContentMixin:
 
         self._reminder_compact = False
         self._reminder_pending = None
+        self._reminder_editor = None
         self._reminder_feedback_key = None
         self._notifications_cache = []
         self._reminder_deadline = QTimer(w)
@@ -103,12 +105,20 @@ class _PanelContentMixin:
         self.remind_list, self._reminder_cards = self._reminder_list_pane("remind.empty", "remind.active")
         agenda.addWidget(self._reminder_cards, 1)
         self._reminder_count = self._reminder_label()
+        self._reminder_edit = self._reg_i18n(QPushButton(self._aurora_text("remind.edit")), "remind.edit")
+        self._reminder_edit.setObjectName("ghost")
+        self._reminder_edit.clicked.connect(self._edit_selected_reminder)
+        self.remind_list.itemActivated.connect(self._edit_selected_reminder)
+        edit_shortcut = QShortcut(QKeySequence("F2"), self.remind_list)
+        edit_shortcut.setContext(Qt.WidgetShortcut)
+        edit_shortcut.activated.connect(self._edit_selected_reminder)
         self._reminder_delete = self._reg_i18n(QPushButton(self._aurora_text("remind.del")), "remind.del")
         self._reminder_delete.setObjectName("auroraReminderDelete")
         self._reminder_delete.clicked.connect(self._remove_reminder_clicked)
         self.remind_list.currentItemChanged.connect(lambda *_: self._sync_reminder_buttons())
         agenda_row = QHBoxLayout()
         agenda_row.addWidget(self._reminder_count, 1)
+        agenda_row.addWidget(self._reminder_edit)
         agenda_row.addWidget(self._reminder_delete)
         agenda.addLayout(agenda_row)
 
@@ -212,7 +222,9 @@ class _PanelContentMixin:
     def _sync_reminder_buttons(self) -> None:
         pending = self._reminder_pending is not None
         self._reminder_add.setEnabled(not pending and bool(self.rem_text.text().strip()))
-        self._reminder_delete.setEnabled(not pending and self.remind_list.currentItem() is not None)
+        selected = self.remind_list.currentItem() is not None
+        self._reminder_edit.setEnabled(not pending and selected)
+        self._reminder_delete.setEnabled(not pending and selected)
         self._reminder_clear.setEnabled(bool(self._notifications_cache))
 
     def _send_reminder_mutation(self, action: str, *, draft="", **fields) -> None:
@@ -235,6 +247,49 @@ class _PanelContentMixin:
             self._set_reminder_feedback("remind.invalid")
             self._reminder_preview.hide()
             self.rem_text.setFocus()
+
+    def _edit_selected_reminder(self, item=None) -> None:
+        if self._reminder_pending is not None or self._reminder_editor is not None:
+            return
+        item = self.remind_list.currentItem() if item is None or isinstance(item, bool) else item
+        rid = item.data(Qt.UserRole) if item is not None else None
+        row = next((r for r in self._reminders_cache if r.get("id") == rid), None) if rid else None
+        if row is None or not row.get("due_ts"):
+            return
+        from noah.ui.reminder_editor import ReminderEditor
+
+        editor = ReminderEditor(self, {**row, "profile": self._profile_v})
+        self._reminder_editor = editor
+        editor.submitted.connect(lambda changes: self._save_reminder_edit(editor, changes))
+        editor.finished.connect(lambda _code: self._finish_reminder_edit(editor))
+        editor.open()
+
+    def _save_reminder_edit(self, editor, changes: dict) -> None:
+        if (editor is not self._reminder_editor or editor.snapshot["profile"] != self._profile_v
+                or self._reminder_pending is not None):
+            return
+        editor.set_busy(True)
+        self._send_reminder_mutation("reminders.update", **changes)
+
+    def _finish_reminder_edit(self, editor) -> None:
+        if self._reminder_editor is editor:
+            self._reminder_editor = None
+        editor.deleteLater()
+
+    def _cancel_reminder_editor_for_profile(self) -> None:
+        editor = self._reminder_editor
+        if editor is not None:
+            editor.set_busy(False)
+            editor.reject()
+
+    def _check_open_reminder_snapshot(self) -> None:
+        editor = self._reminder_editor
+        if editor is None or self._reminder_pending is not None:
+            return
+        previous = editor.snapshot
+        row = next((r for r in self._reminders_cache if r.get("id") == previous["id"]), None)
+        if row is None or row.get("text") != previous["text"] or row.get("due_ts") != previous["due_ts"]:
+            editor.show_problem("remind.edit_conflict", stale=True)
 
     def _remove_reminder_clicked(self) -> None:
         if self._reminder_pending is not None:
@@ -259,8 +314,12 @@ class _PanelContentMixin:
     def _reminder_timed_out(self) -> None:
         if self._reminder_pending is None:
             return
+        _, action, _ = self._reminder_pending
         self._reminder_pending = None
-        self._set_reminder_feedback("remind.timeout")
+        if action == "reminders.update" and self._reminder_editor is not None:
+            self._reminder_editor.show_problem("remind.timeout")
+        else:
+            self._set_reminder_feedback("remind.timeout")
         self._sync_reminder_buttons()
         self.bus.send({"type": "reminders.list"})
 
@@ -281,6 +340,17 @@ class _PanelContentMixin:
             if ok and self.rem_text.text() == draft:
                 self.rem_text.clear()
             self._set_reminder_feedback("remind.saved" if ok else "remind.failed")
+        elif action == "reminders.update":
+            editor = self._reminder_editor
+            if editor is not None:
+                if ok:
+                    editor.set_busy(False)
+                    editor.accept()
+                    self._set_reminder_feedback("remind.edit_updated")
+                elif message.get("reason") == "conflict":
+                    editor.show_problem("remind.edit_conflict", stale=True)
+                else:
+                    editor.show_problem("remind.edit_error")
         else:
             self._set_reminder_feedback("remind.removed" if ok else "remind.remove_failed")
         self._sync_reminder_buttons()
@@ -288,6 +358,7 @@ class _PanelContentMixin:
     def _reset_reminders_for_profile(self) -> None:
         self._reminder_deadline.stop()
         self._reminder_pending = None
+        self._cancel_reminder_editor_for_profile()
         self.rem_text.clear()
         self._set_reminder_feedback()
         self._fill_reminders([])
@@ -325,12 +396,15 @@ class _PanelContentMixin:
         self._render_reminder_counts()
         self._render_reminder_preview()
         self._set_reminder_feedback(self._reminder_feedback_key)
+        if self._reminder_editor is not None:
+            self._reminder_editor.retranslate(self._ui_lang)
 
     def _fill_reminders(self, items: list[dict]) -> None:
         ordered = sorted(items, key=lambda r: r.get("due_ts") or 0)
         if self._reminders_cache != ordered:
             self._reminders_cache = ordered
             self._render_reminder_rows(self.remind_list, ordered, "due_ts")
+            self._check_open_reminder_snapshot()
         self._render_reminder_counts()
         near = ordered[:3]
         if hasattr(self, "btn_home_rem_done"):
