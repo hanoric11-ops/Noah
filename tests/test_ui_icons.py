@@ -23,6 +23,10 @@ import sys
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# Qt can be installed in a separate dependency directory in CI. Use the same
+# environment for the availability probe and each clean render subprocess;
+# other integration tests may change process-wide import paths afterwards.
+_QT_CHILD_ENV = dict(os.environ)
 
 
 def _qt_works() -> bool:
@@ -37,7 +41,7 @@ def _qt_works() -> bool:
             "assert not QPixmap(4, 4).isNull()")
     try:
         r = subprocess.run([sys.executable, "-c", code], capture_output=True,
-                           text=True, timeout=60, env=dict(os.environ))
+                           text=True, timeout=60, env=_QT_CHILD_ENV)
     except Exception:
         return False
     return r.returncode == 0
@@ -55,7 +59,8 @@ from noah.ui import icons  # noqa: E402
 
 def _in_qt_process(body: str) -> None:
     setup = "from PySide6.QtWidgets import QApplication\nfrom noah.ui import icons\napp = QApplication([])\n"
-    result = subprocess.run([sys.executable, "-c", setup + body], capture_output=True, text=True, timeout=30)
+    result = subprocess.run([sys.executable, "-c", setup + body], capture_output=True, text=True, timeout=30,
+                            env=_QT_CHILD_ENV)
     assert result.returncode == 0, result.stderr
 
 
