@@ -29,7 +29,8 @@ TEXT2 = "#ad9cb8"
 BORDER = "rgba(216, 175, 244, 0.24)"
 BORDER_STRONG = "rgba(196, 154, 227, 0.42)"
 SURFACE_GLASS = (
-    f"qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {BG3}, stop:1 {BG2})"
+    "qlineargradient(x1:0, y1:0, x2:0, y2:1, "
+    "stop:0 rgba(43, 32, 56, 0.82), stop:1 rgba(35, 25, 47, 0.80))"
 )
 
 # Шаблон темы 2026: токены @...@ заменяются на значения выше.
@@ -316,7 +317,7 @@ QPushButton#subtab:hover { background: rgba(216, 175, 244, 0.14); color: @TEXT0@
 QPushButton#subtab:checked { background: rgba(168, 111, 208, 0.22); color: #ffffff;
                            border: 1px solid rgba(216, 175, 244, 0.48); }
 QTabWidget#settingsTabs::pane { border: 1px solid @BORDER@; border-radius: 14px;
-                               background: rgba(33, 23, 45, 0.50); top: -1px; }
+                               background: rgba(33, 23, 45, 0.18); top: -1px; }
 QTabWidget#settingsTabs QTabBar::tab { background: rgba(43, 32, 56, 0.72); color: @TEXT2@;
                                        border: 1px solid @BORDER@; border-bottom: none;
                                        border-top-left-radius: 11px; border-top-right-radius: 11px;

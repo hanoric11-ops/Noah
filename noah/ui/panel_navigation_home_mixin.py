@@ -218,7 +218,7 @@ class _PanelNavigationHomeMixin:
         self._sync_aurora_navigation(idx)
         backdrop = getattr(self, "_aurora_backdrop", None)
         if backdrop is not None:
-            backdrop.set_aurora_landing(idx == self.PAGE_CHAT, welcome=welcome)
+            backdrop.set_aurora_section(welcome=welcome, dialogue=idx == self.PAGE_CHAT)
         titlebar = getattr(self, "titlebar", None)
         if titlebar is not None:
             titlebar.set_aurora_landing(idx == self.PAGE_CHAT and unified)

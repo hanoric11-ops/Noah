@@ -198,11 +198,10 @@ class Backdrop(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._landing = False
-        self._welcome = False
+        self._scene_dim_target = 181
         self._motion_enabled = True
         self._phase = 0.0
-        self._scene_dim = 0
+        self._scene_dim = self._scene_dim_target
         self._scene = QPixmap(str(RESOURCE_DIR / "assets" / "aurora" / "scene.jpg"))
         self._scene_cache = QPixmap()
         self._scene_target = QSize()
@@ -211,7 +210,7 @@ class Backdrop(QWidget):
         self._ambient_timer.timeout.connect(self._advance_ambient)
 
     def _sync_ambient(self) -> None:
-        if self._landing and self._motion_enabled and self.isVisible():
+        if not self._scene.isNull() and self._motion_enabled and self.isVisible():
             if not self._ambient_timer.isActive():
                 self._ambient_timer.start()
         else:
@@ -229,29 +228,28 @@ class Backdrop(QWidget):
         self._motion_enabled = bool(enabled)
         if not self._motion_enabled:
             self._phase = 0.0
-            self._scene_dim = 0 if self._welcome else 181
+            self._scene_dim = self._scene_dim_target
         self._sync_ambient()
         self.update()
 
-    def set_aurora_landing(self, enabled: bool, *, welcome: bool = True) -> None:
-        entering = enabled and not self._landing
-        self._landing = enabled
-        self._welcome = welcome
-        if entering or not self._motion_enabled or not self.isVisible():
-            self._scene_dim = 0 if welcome else 181
-        self._sync_ambient()
+    def set_aurora_section(self, *, welcome: bool = False, dialogue: bool = False) -> None:
+        # Keep the same artwork and animation phase across navigation. Dense
+        # sections get a slightly darker scrim than the conversation.
+        self._scene_dim_target = 0 if welcome else 181 if dialogue else 198
+        if not self._motion_enabled or not self.isVisible():
+            self._scene_dim = self._scene_dim_target
         self.update()
 
     def _advance_ambient(self) -> None:
         self._phase = (self._phase + 0.033) % math.tau
-        target = 0 if self._welcome else 181
+        target = self._scene_dim_target
         self._scene_dim += min(36, max(-36, target - self._scene_dim))
         self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802
         p = QPainter(self)
         r = self.rect()
-        if self._landing and not self._scene.isNull():
+        if not self._scene.isNull():
             p.fillRect(r, QColor(BG0))
             area = r.adjusted(0, 52, 0, 0)
             # Fit and cache at source aspect ratio; the robot never stretches.
@@ -267,7 +265,7 @@ class Backdrop(QWidget):
                 int(r.width() * .82 + math.sin(self._phase) * 24),
                 int(r.height() * .58 + math.cos(self._phase) * 14)),
                 max(180, int(r.width() * .30)))
-            glow.setColorAt(0, QColor(192, 127, 232, 25 if self._welcome else 14))
+            glow.setColorAt(0, QColor(192, 127, 232, 25 if self._scene_dim_target == 0 else 18))
             glow.setColorAt(1, QColor(192, 127, 232, 0))
             p.fillRect(r, glow)
             if self._scene_dim:

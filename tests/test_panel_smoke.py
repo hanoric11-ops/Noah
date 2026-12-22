@@ -660,9 +660,9 @@ def test_aurora_chat_uses_real_qt_message_cards(panel):
     assert cards[1].cellAt(0, 0).format().background().color() == QColor(BG2)
     assert "<local input>" in doc.toPlainText()
     p._switch_page(p.PAGE_AURORA)
-    assert p._aurora_backdrop._landing
+    assert p._aurora_backdrop._scene_dim_target == 0
     p._switch_page(p.PAGE_CHAT)
-    assert p._aurora_backdrop._landing and not p._aurora_backdrop._welcome
+    assert p._aurora_backdrop._scene_dim_target == 181
 
 
 def test_aurora_tools_directory_exposes_every_legacy_section(panel):
@@ -721,6 +721,27 @@ def test_aurora_tools_keyboard_and_chat_history_toggle(panel):
     assert not p.chat_side.isHidden()
 
 
+def test_aurora_background_is_shared_across_sections(panel):
+    p, app = panel
+    p.show()
+    app.processEvents()
+    backdrop = p._aurora_backdrop
+    p._switch_page(p.PAGE_AURORA)
+    backdrop.grab()
+    scene = backdrop._scene_cache.cacheKey()
+    for index in (p.PAGE_CHAT, p.PAGE_AURORA_TOOLS, p.PAGE_FILES, p.PAGE_SETTINGS):
+        p._switch_page(index)
+        backdrop.grab()
+        assert p._aurora_backdrop is backdrop
+        assert backdrop._scene_cache.cacheKey() == scene
+        assert backdrop._ambient_timer.isActive()
+        assert backdrop._scene_dim_target == (181 if index == p.PAGE_CHAT else 198)
+    backdrop.set_ambient_motion(False)
+    assert backdrop._scene_dim == 198
+    assert not backdrop._ambient_timer.isActive()
+    backdrop.set_ambient_motion(True)
+
+
 def test_aurora_background_keeps_proportions_and_can_pause(panel):
     from PySide6.QtTest import QTest
     from noah.ui.panel_components import Backdrop
@@ -729,7 +750,7 @@ def test_aurora_background_keeps_proportions_and_can_pause(panel):
     backdrop = Backdrop()
     try:
         backdrop.resize(1010, 680)
-        backdrop.set_aurora_landing(True)
+        backdrop.set_aurora_section(welcome=True)
         backdrop.show()
         backdrop.grab()
         a, b = backdrop._scene.size(), backdrop._scene_cache.size()
