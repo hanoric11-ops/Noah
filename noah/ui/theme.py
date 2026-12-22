@@ -110,6 +110,9 @@ QPushButton#help_mode_btn:checked {
 }
 QListWidget#searchPop { background: @BG2@; border: 1px solid @BORDER_STRONG@;
                         border-radius: 12px; color: @TEXT0@; }
+QListWidget#searchPop::item { padding: 7px 10px; border-radius: 7px; }
+QListWidget#searchPop::item:selected { background: #533b67; color: #ffffff; }
+QListWidget#searchPop::item:hover:!selected { background: #352745; }
 
 /* ---------- левый navigation rail ---------- */
 QFrame#sidebar { background: rgba(22, 15, 32, 0.92); border: none; border-right: 1px solid @BORDER@; }

@@ -209,10 +209,54 @@ class _PanelWindowMixin:
         except Exception:
             pass
 
+    def _aurora_search_routes(self):
+        return (
+            ("chat.history_group", "chat", self._focus_aurora_history),
+            ("aurora.transcript_search", "chat", lambda: self._search_in_page(
+                self.PAGE_CHAT, self._focus_aurora_transcript_search)),
+            ("aurora.files_idle", "folder", lambda: self._search_in_page(
+                self.PAGE_FILES, self._focus_files_search)),
+            ("aurora.tools_search", "list", self._focus_aurora_tools),
+            ("aurora.search_reminder", "timer", lambda: self._open_reminder_from_search(0)),
+            ("aurora.search_archive", "timer", lambda: self._open_reminder_from_search(1)),
+            ("aurora.search_settings", "settings", lambda: self._search_in_page(
+                self.PAGE_SETTINGS, self._focus_settings_search)),
+            *((key, icon, lambda key=key: self._search_in_page(
+                self.PAGE_SETTINGS, self._settings_starter_buttons[key].click))
+              for key, icon in (("aurora.settings_look", "eye"), ("aurora.settings_audio", "mic"),
+                                ("aurora.settings_privacy", "lock"))
+              if key in self._settings_starter_buttons),
+        )
+
+    def _search_in_page(self, page, focus) -> None:
+        self._switch_page(page)
+        focus()
+
+    def _open_reminder_from_search(self, tab: int) -> None:
+        self._switch_page(self.PAGE_REMIND)
+        self._reminder_tabs.setCurrentIndex(tab)
+        target = self.rem_text if tab == 0 else self._reminder_tabs.tabBar()
+        target.setFocus(Qt.ShortcutFocusReason)
+
+    def _inspect_action_from_search(self, name: str) -> None:
+        self._switch_page(self.PAGE_ACTIONS)
+        self.actions_filter.setText(name)
+        for index in range(self.actions_list.count()):
+            item = self.actions_list.item(index)
+            if item.data(Qt.UserRole) == name:
+                self.actions_list.setCurrentItem(item)
+                break
+        self.actions_filter.setFocus(Qt.ShortcutFocusReason)
+        self.actions_filter.selectAll()
+
     def _focus_search(self) -> None:
         self.titlebar.set_aurora_landing(False)
-        self.titlebar.search.setFocus()
-        self.titlebar.search.selectAll()
+        search = self.titlebar.search
+        if search.hasFocus():
+            self.titlebar._on_search(search.text())
+        else:
+            search.setFocus(Qt.ShortcutFocusReason)
+        search.selectAll()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)

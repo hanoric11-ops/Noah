@@ -2217,3 +2217,121 @@ def test_aurora_reminder_editor_disables_stale_snapshot_and_preserves_edits(pane
     assert editor.notice.text() == p._aurora_text('remind.edit_conflict')
     p._reset_reminders_for_profile()
     assert p._reminder_editor is None and not p.remind_list.count()
+
+
+def test_aurora_global_search_workflows(panel, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from noah.i18n import tr
+
+    p, app = panel
+    header = p.titlebar
+    search = header.search
+    messages = []
+    monkeypatch.setattr(p.bus, "send", messages.append)
+    monkeypatch.setattr(p, "_actions_cache", [{"name": "test.inspect_only", "description": "Inspection"}])
+    p.show()
+    p.activateWindow()
+    original_language = p._ui_lang
+    p._apply_ui_language("fr")
+    original_reminder = p.rem_text.text()
+
+    def activate(key):
+        p._focus_search()
+        search.setText(tr(key, "fr"))
+        assert header.popup.currentItem() is not None
+        QTest.keyClick(search, Qt.Key_Return)
+        app.processEvents()
+        assert not header.popup.isVisible()
+
+    try:
+        p._switch_page(p.PAGE_AURORA)
+        app.processEvents()
+        QTest.keyClick(p, Qt.Key_K, Qt.ControlModifier)
+        assert len(header._matches("")) == 10
+        assert header.popup.isVisible()
+        QTest.keyClick(search, Qt.Key_Down)
+        assert header.popup.currentRow() == 1
+        QTest.keyClick(search, Qt.Key_Up)
+        assert header.popup.currentRow() == 0
+        QTest.keyClick(search, Qt.Key_Escape)
+        assert not header.popup.isVisible()
+        activate("chat.history_group")
+        assert p._aurora_history_toggle.isChecked()
+        activate("aurora.transcript_search")
+        assert p._aurora_transcript_find.isVisible()
+        activate("aurora.files_idle")
+        assert p.stack.currentIndex() == p.PAGE_FILES
+        assert p.files_search.hasFocus()
+        activate("aurora.tools_search")
+        assert p.stack.currentIndex() == p.PAGE_AURORA_TOOLS
+        p.rem_text.setText("Un brouillon")
+        activate("aurora.search_reminder")
+        assert p._reminder_tabs.currentIndex() == 0 and p.rem_text.hasFocus()
+        activate("aurora.search_archive")
+        assert p._reminder_tabs.currentIndex() == 1 and p.rem_text.text() == "Un brouillon"
+        activate("aurora.search_settings")
+        assert p._settings_search.hasFocus()
+        for key in ("aurora.settings_look", "aurora.settings_audio", "aurora.settings_privacy"):
+            activate(key)
+            assert p.stack.currentIndex() == p.PAGE_SETTINGS
+            assert p._settings_highlight is not None
+        p._focus_search()
+        search.setText("test.inspect_only")
+        point = header.popup.visualItemRect(header.popup.currentItem()).center()
+        QTest.mouseClick(header.popup.viewport(), Qt.LeftButton, pos=point)
+        assert p.stack.currentIndex() == p.PAGE_ACTIONS
+        assert p.actions_filter.text() == "test.inspect_only"
+        assert p.actions_list.currentItem().data(Qt.UserRole) == "test.inspect_only"
+        p._focus_search()
+        search.setText("no-match-abcdefg")
+        QTest.keyClick(search, Qt.Key_Return)
+        assert search.text() == "no-match-abcdefg"
+        assert header.popup.currentItem() is None
+        assert not any(str(m.get("type", "")).startswith(("chat.", "reminders.add", "action.run"))
+                       for m in messages)
+    finally:
+        header.popup.hide()
+        search.clear()
+        header.popup.hide()
+        p.rem_text.setText(original_reminder)
+        p.actions_filter.clear()
+        p._apply_ui_language(original_language)
+
+
+def test_aurora_global_search_localization_and_bounds(panel):
+    from noah.i18n import tr
+    from noah.ui.aurora_search import match_score
+    from noah.ui.theme import make_qss
+
+    p, app = panel
+    header = p.titlebar
+    original = p._ui_lang, p._ui_scale, p.styleSheet(), p.size()
+    assert match_score("reglage", "Réglage") > match_score("reglage", "Options", "Réglage") > 0
+    assert match_score("файлы архив", "Архив файлов") == 0
+    assert match_score("арх фай", "Архив файлов") > 0
+    try:
+        p._switch_page(p.PAGE_CHAT)
+        p.show()
+        p.activateWindow()
+        app.processEvents()
+        for scale in (80, 100, 140):
+            p._ui_scale = scale
+            p.setStyleSheet(make_qss(scale))
+            p.resize(round(920 * scale / 100), round(640 * scale / 100))
+            app.processEvents()
+            p._focus_search()
+            for locale in ("ru", "en", "de", "fr", "es", "uk", "kk"):
+                p._apply_ui_language(locale)
+                header.search.setText(tr("aurora.search_archive", locale))
+                assert header.popup.currentItem().text() == tr("aurora.search_archive", locale)
+                assert p.rect().contains(header.popup.geometry())
+            header.search.clear()
+            assert header.popup.count() == 10
+    finally:
+        header.search.clear()
+        header.popup.hide()
+        locale, p._ui_scale, qss, size = original
+        p.setStyleSheet(qss)
+        p.resize(size)
+        p._apply_ui_language(locale)

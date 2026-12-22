@@ -238,6 +238,8 @@ class _PanelAvatarSetupMixin(_PanelAvatarProvisioningMixin):
                     self.titlebar.search.setPlaceholderText(search_text)
                     self.titlebar.search.setToolTip(search_text)
                     self.titlebar.search.setAccessibleName(search_text)
+                    if self.titlebar.popup.isVisible():
+                        self.titlebar._on_search(self.titlebar.search.text())
                 if hasattr(self.titlebar, "guard_btn"):
                     _hn = len(supervisor_mod.get_allowed_hosts())
                     _gtxt = i18nmod.tr("guard.chip", code, n=_hn).replace("🛡", "").strip()
