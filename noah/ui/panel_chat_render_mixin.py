@@ -40,18 +40,18 @@ class _PanelChatRenderMixin:
                 vw = 600
         side_gap = 12 if vw < 420 else 36
         if who == "user":
-            meta = f'<span style="color:#bae6fd;font-size:11px;font-weight:700;">Вы · {t}</span>'
+            meta = f'<span style="color:#e9d3f9;font-size:11px;font-weight:700;">Вы · {t}</span>'
             body = (f'<div style="margin:7px 4px 7px {side_gap}px; padding:12px 16px; '
-                    f'background-color:#0c233a; '
-                    f'border:1px solid rgba(56,189,248,0.40); '
+                    f'background-color:#392748; '
+                    f'border:1px solid rgba(216, 175, 244,0.40); '
                     f'border-radius:16px 16px 4px 16px; line-height:1.45;">'
                     f'<div style="margin-bottom:4px;">{meta}</div>{self._esc(text)}</div>')
         elif who == "stream":
             # живой ответ: текст появляется по мере генерации (v0.8.0)
-            meta = (f'<span style="color:#38bdf8;font-size:11px;font-weight:600;">Ной · {t} · печатает…</span>')
+            meta = (f'<span style="color:#d8aff4;font-size:11px;font-weight:600;">Ной · {t} · печатает…</span>')
             body = (f'<div style="margin:7px {side_gap}px 7px 4px; padding:12px 16px; '
-                    f'background-color:#0b1322; '
-                    f'border:1px solid rgba(6,182,212,0.32); border-left:3px solid {ACCENT}; '
+                    f'background-color:#23182f; '
+                    f'border:1px solid rgba(168, 111, 208,0.32); border-left:3px solid {ACCENT}; '
                     f'border-radius:16px 16px 16px 4px; line-height:1.45;">'
                     f'<div style="margin-bottom:4px;">{meta}</div>{self._esc(text)}<span style="color:{ACCENT_TEXT};"> ▍</span></div>')
         else:
@@ -77,8 +77,8 @@ class _PanelChatRenderMixin:
             except Exception:
                 pass
             body = (f'<div style="margin:7px {side_gap}px 7px 4px; padding:12px 16px; '
-                    f'background-color:#0b1322; '
-                    f'border:1px solid rgba(56,189,248,0.20); border-left:3px solid {ACCENT_2}; '
+                    f'background-color:#23182f; '
+                    f'border:1px solid rgba(216, 175, 244,0.20); border-left:3px solid {ACCENT_2}; '
                     f'border-radius:16px 16px 16px 4px; line-height:1.45;">'
                     f'<div style="margin-bottom:4px;">{meta}</div>{self._esc(text)}{trace_html}{cards_html}</div>')
         return body

@@ -150,7 +150,7 @@ class _AdaptiveScrollArea(QScrollArea):
         QTimer.singleShot(0, self._fit_content_width)
 
 class Backdrop(QWidget):
-    """Фон окна: глубокий космический обсидиан + тонкое циан-индиговое северное сияние."""
+    """Фон окна: тёмная слива и мягкое фиолетовое сияние Aurora."""
 
     def paintEvent(self, event) -> None:  # noqa: N802
         p = QPainter(self)
@@ -158,18 +158,18 @@ class Backdrop(QWidget):
         p.fillRect(r, QColor(BG1))
         g1 = QRadialGradient(QPoint(int(r.width() * 0.82), int(r.height() * 0.04)),
                              max(240, int(r.width() * 0.58)))
-        g1.setColorAt(0.0, QColor(6, 182, 212, 34))
-        g1.setColorAt(1.0, QColor(6, 182, 212, 0))
+        g1.setColorAt(0.0, QColor(168, 111, 208, 34))
+        g1.setColorAt(1.0, QColor(168, 111, 208, 0))
         p.fillRect(r, g1)
         g2 = QRadialGradient(QPoint(int(r.width() * 0.08), int(r.height() * 0.96)),
                              max(200, int(r.width() * 0.48)))
-        g2.setColorAt(0.0, QColor(79, 70, 229, 38))
-        g2.setColorAt(1.0, QColor(79, 70, 229, 0))
+        g2.setColorAt(0.0, QColor(121, 80, 162, 38))
+        g2.setColorAt(1.0, QColor(121, 80, 162, 0))
         p.fillRect(r, g2)
         p.end()
 
 class CursorGlow(QWidget):
-    """Мягкий фоновый отсвет рядом с курсором в циан-индиговой палитре Ной."""
+    """Мягкий фоновый отсвет рядом с курсором в палитре Aurora."""
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -208,9 +208,9 @@ class CursorGlow(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         g = QRadialGradient(QPoint(self._d // 2, self._d // 2), self._d // 2)
-        g.setColorAt(0.0, QColor(34, 211, 238, 28))
-        g.setColorAt(0.45, QColor(79, 70, 229, 14))
-        g.setColorAt(1.0, QColor(79, 70, 229, 0))
+        g.setColorAt(0.0, QColor(196, 154, 227, 28))
+        g.setColorAt(0.45, QColor(121, 80, 162, 14))
+        g.setColorAt(1.0, QColor(121, 80, 162, 0))
         p.fillRect(self.rect(), g)
         p.end()
 
@@ -263,9 +263,9 @@ class NotificationBubble(QWidget):
         self.btn_close.setFixedSize(26, 26)
         self.btn_close.setToolTip("Закрыть (облачко висит, пока сам не закроешь)")
         self.btn_close.setStyleSheet(
-            "QPushButton { color:#a5f3fc; background:rgba(6,182,212,0.16); "
-            "border:1px solid rgba(56,189,248,0.38); border-radius:13px; font-size:12px; }"
-            "QPushButton:hover { background:rgba(6,182,212,0.40); color:#ffffff; }")
+            "QPushButton { color:#efdcff; background:rgba(168, 111, 208,0.16); "
+            "border:1px solid rgba(216, 175, 244,0.38); border-radius:13px; font-size:12px; }"
+            "QPushButton:hover { background:rgba(168, 111, 208,0.40); color:#ffffff; }")
         self.btn_close.clicked.connect(self.close)
 
         self.setFixedWidth(self._w)
@@ -387,7 +387,7 @@ class NotificationBubble(QWidget):
         tail.closeSubpath()
         for pp in (path, tail):
             p.fillPath(pp, QColor(BG2))
-        p.setPen(QPen(QColor(34, 211, 238, 96), 1.2))
+        p.setPen(QPen(QColor(196, 154, 227, 96), 1.2))
         p.drawPath(path)
         p.drawLine(QPointF(self._w - 78, self.height() - 24),
                    QPointF(tip_x, tip_y))
@@ -459,6 +459,7 @@ class TitleBar(QFrame):
         self.search.returnPressed.connect(self._on_search_go)
         self.search.installEventFilter(self)
         self.utility_row.addWidget(self.search, 1)
+        self.utility_row.addStretch(2)
 
         try:
             _n_hosts = len(supervisor_mod.get_allowed_hosts())

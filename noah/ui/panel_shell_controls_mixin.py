@@ -197,11 +197,6 @@ class _PanelShellControlsMixin:
                 @SCENE@
             }
             QLabel#auroraGreeting { color: #f5eaff; font-family: Georgia, serif; font-size: 59px; font-weight: 400; }
-            QFrame#auroraComposer { background: rgba(70, 53, 94, 178);
-                border: 1px solid #807093; border-radius: 28px; }
-            QPushButton#auroraSend { background: #d8aff4; color: #422d56;
-                border-radius: 18px; padding: 0; font-size: 22px; }
-            QPushButton#auroraSend:focus { border: 2px solid white; }
             QPushButton#auroraQuick { color: #e9dbfa; background: rgba(22, 15, 33, 150);
                 border: 1px solid #62516e; border-radius: 16px; padding: 7px 13px; }
             QPushButton#auroraQuick:hover, QPushButton#auroraQuick:focus { border-color: #d8aff4; }

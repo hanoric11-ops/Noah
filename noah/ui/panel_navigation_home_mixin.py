@@ -631,7 +631,7 @@ class _PanelNavigationHomeMixin:
         self.chat_view.setAcceptDrops(True)
         self.chat_view.installEventFilter(self)
         self.chat_view.setStyleSheet(
-            f"background:rgba(9,14,24,0.84); border:1px solid {BORDER}; border-radius:14px; padding:8px;")
+            f"background:rgba(22, 15, 32,0.84); border:1px solid {BORDER}; border-radius:14px; padding:8px;")
         chat_split.addWidget(self.chat_view)
 
         self.artifact_panel = QFrame()
@@ -654,7 +654,7 @@ class _PanelNavigationHomeMixin:
         self.artifact_view.setOpenExternalLinks(False)
         self.artifact_view.setOpenLinks(False)
         self.artifact_view.setStyleSheet(
-            f"background:#070b12; border:1px solid {BORDER}; border-radius:10px; padding:8px;")
+            f"background:#120c19; border:1px solid {BORDER}; border-radius:10px; padding:8px;")
         apv.addWidget(self.artifact_view, 1)
         self.artifact_panel.setVisible(False)
         self._last_artifact_raw = ""
@@ -665,7 +665,7 @@ class _PanelNavigationHomeMixin:
 
         self.attach_bar = QFrame()
         self.attach_bar.setStyleSheet(
-            "background:rgba(6,182,212,0.12); border:1px solid rgba(56,189,248,0.32); border-radius:10px;")
+            "background:rgba(168, 111, 208,0.12); border:1px solid rgba(216, 175, 244,0.32); border-radius:10px;")
         ab_lay = QHBoxLayout(self.attach_bar)
         ab_lay.setContentsMargins(10, 5, 8, 5)
         ab_lay.setSpacing(8)
@@ -696,7 +696,7 @@ class _PanelNavigationHomeMixin:
         cf_lay.setContentsMargins(10, 6, 8, 6)
         cf_lay.setSpacing(8)
         cf_lbl = QLabel("✦ Дальше:")
-        cf_lbl.setStyleSheet("color:#7dd3fc; font-size:11px; font-weight:700; border:none; background:transparent;")
+        cf_lbl.setStyleSheet("color:#dbc0ee; font-size:11px; font-weight:700; border:none; background:transparent;")
         cf_lay.addWidget(cf_lbl, 0)
         self.chat_followups_flow = FlowLayout(margin=0, spacing=6)
         cf_lay.addLayout(self.chat_followups_flow, 1)
@@ -729,7 +729,10 @@ class _PanelNavigationHomeMixin:
         self.chat_typing_bar.setVisible(False)
         cv.addWidget(self.chat_typing_bar)
 
-        row = QHBoxLayout()
+        composer = QFrame()
+        composer.setObjectName("auroraComposer")
+        row = QHBoxLayout(composer)
+        row.setContentsMargins(8, 5, 8, 5)
         row.setSpacing(8)
         self.attach_btn = QPushButton()
         _at_ic = _qicon("paperclip")
@@ -777,6 +780,7 @@ class _PanelNavigationHomeMixin:
         if _sn_ic is not None:
             self.send_btn.setIcon(_sn_ic)
             self.send_btn.setIconSize(QSize(15, 15))
+        self.send_btn.setObjectName("auroraSend")
         self.send_btn.setCursor(Qt.PointingHandCursor)
         self.send_btn.setMinimumWidth(96)
         self.send_btn.setFixedHeight(42)
@@ -800,7 +804,7 @@ class _PanelNavigationHomeMixin:
         row.addWidget(self.input, 1)
         row.addWidget(self.cancel_btn)
         row.addWidget(self.send_btn)
-        cv.addLayout(row)
+        cv.addWidget(composer)
 
         self._append_bubble("noah",
                             f"Привет! Я — Ной, ваш живой ассистент (v{__version__}).\n"

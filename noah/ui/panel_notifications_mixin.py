@@ -189,8 +189,8 @@ class _PanelNotificationsMixin:
                 if idx_p % 2 == 1 and len(chunk) >= 2:
                     code_txt = html.escape(chunk[1:-1])
                     out.append(
-                        f'<code style="background:#0c192c;color:#67e8f9;'
-                        f'border:1px solid rgba(56,189,248,0.22);border-radius:4px;'
+                        f'<code style="background:#261a33;color:#e4c5fb;'
+                        f'border:1px solid rgba(216, 175, 244,0.22);border-radius:4px;'
                         f'padding:1px 5px;font-family:Consolas,monospace;font-size:12px;">'
                         f'{code_txt}</code>'
                     )
@@ -212,11 +212,11 @@ class _PanelNotificationsMixin:
             lang = html.escape(m.group(1) or "code")
             code_body = html.escape(m.group(2).rstrip())
             parts.append(
-                f'<div style="margin:7px 0;background:#070b12;border:1px solid rgba(56,189,248,0.22);'
+                f'<div style="margin:7px 0;background:#120c19;border:1px solid rgba(216, 175, 244,0.22);'
                 f'border-radius:10px;padding:9px 11px;">'
-                f'<div style="color:#7dd3fc;font-size:10px;font-weight:700;letter-spacing:0.6px;margin-bottom:4px;">{lang}</div>'
+                f'<div style="color:#dbc0ee;font-size:10px;font-weight:700;letter-spacing:0.6px;margin-bottom:4px;">{lang}</div>'
                 f'<pre style="margin:0;white-space:pre-wrap;font-family:Consolas,monospace;'
-                f'font-size:12px;color:#e2e8f0;">{code_body}</pre></div>'
+                f'font-size:12px;color:#e9dbf1;">{code_body}</pre></div>'
             )
             pos = m.end()
         if pos < len(raw):

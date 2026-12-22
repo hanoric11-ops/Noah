@@ -303,7 +303,7 @@ class _PanelIslandLifecycleMixin:
             from noah.island_tools import pick_screen_color
             info = pick_screen_color(copy_to_clipboard=True)
             if info.get("ok"):
-                hex_c = str(info.get("hex") or "#38BDF8")
+                hex_c = str(info.get("hex") or "#d8aff4")
                 rgb_c = str(info.get("rgb") or "")
                 if self.island is not None:
                     self.island.model.set_last_color(info)

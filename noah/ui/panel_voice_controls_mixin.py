@@ -170,8 +170,8 @@ class _PanelVoiceControlsMixin(_PanelAudioDevicesMixin, _PanelDictationMixin):
         fr = QFrame()
         fr.setObjectName("dlStrip")
         fr.setStyleSheet(
-            "QFrame#dlStrip { background: rgba(6,182,212,0.14); "
-            "border-bottom: 1px solid rgba(56,189,248,0.32); }")
+            "QFrame#dlStrip { background: rgba(168, 111, 208,0.14); "
+            "border-bottom: 1px solid rgba(216, 175, 244,0.32); }")
         h = QHBoxLayout(fr)
         h.setContentsMargins(16, 7, 16, 7)
         h.setSpacing(10)
