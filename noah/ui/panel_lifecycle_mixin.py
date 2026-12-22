@@ -310,8 +310,8 @@ class _PanelLifecycleMixin:
         self._command_dock.setVisible(self.cfg.get("ui", {}).get("auxiliary_controls") is True)
         # Keep the microphone wake setting visible even when the auxiliary dock is hidden.
         self._command_dock.layout().removeWidget(self._side_ears)
-        header = self.titlebar.layout()
-        header.insertWidget(header.indexOf(self.titlebar.guard_btn), self._side_ears)
+        utility_row = self.titlebar.utility_row
+        utility_row.insertWidget(utility_row.indexOf(self.titlebar.guard_btn), self._side_ears)
         rv_shell.addWidget(self._build_aurora_navigation(), 0, Qt.AlignHCenter)
         self._switch_page(self.PAGE_AURORA)
         body.addWidget(right_shell, 1)

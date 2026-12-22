@@ -555,7 +555,11 @@ def test_aurora_header_keeps_controls_at_small_window_width(panel):
             p.setStyleSheet(make_qss(scale))
             app.processEvents()
             header = p.titlebar
-            assert header.layout().minimumSize().width() <= int(860 * scale / 100)
+            minimum = header.layout().minimumSize().width()
+            expected_width = int(860 * scale / 100)
+            assert minimum <= expected_width, (scale, minimum, expected_width)
+            assert header.utility_row.indexOf(header.search) >= 0
+            assert header.utility_row.indexOf(p._side_ears) >= 0
             assert not header.search.isHidden() and not p._side_ears.isHidden()
             assert header.search.accessibleName() == header.search.placeholderText()
             assert header.sub.isHidden()

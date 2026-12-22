@@ -401,12 +401,18 @@ class TitleBar(QFrame):
     def __init__(self, panel: QWidget):
         super().__init__(panel)
         self.setObjectName("titlebar")
-        self.setFixedHeight(52)
+        self.setFixedHeight(80)
         self.panel = panel
 
-        h = QHBoxLayout(self)
-        h.setContentsMargins(16, 8, 12, 8)
+        rows = QVBoxLayout(self)
+        rows.setContentsMargins(16, 6, 12, 6)
+        rows.setSpacing(4)
+        h = QHBoxLayout()
         h.setSpacing(6)
+        rows.addLayout(h)
+        self.utility_row = QHBoxLayout()
+        self.utility_row.setSpacing(6)
+        rows.addLayout(self.utility_row)
 
         self.start_btn = QPushButton()
         self.start_btn.setObjectName("auroraStart")
@@ -429,6 +435,7 @@ class TitleBar(QFrame):
         sub.setObjectName("brandSub")
         self.sub = sub
         h.addWidget(sub)
+        h.addStretch(1)
         sub.hide()  # Decorative subtitle; give the operational controls the space.
 
         self.search = QLineEdit()
@@ -443,7 +450,7 @@ class TitleBar(QFrame):
         self.search.textChanged.connect(self._on_search)
         self.search.returnPressed.connect(self._on_search_go)
         self.search.installEventFilter(self)
-        h.addWidget(self.search, 1)
+        self.utility_row.addWidget(self.search, 1)
 
         try:
             _n_hosts = len(supervisor_mod.get_allowed_hosts())
@@ -465,7 +472,7 @@ class TitleBar(QFrame):
         self.guard_btn.setCursor(Qt.PointingHandCursor)
         self.guard_btn.setToolTip("Открыть раздел «Безопасность» и белые списки Стража")
         self.guard_btn.clicked.connect(lambda: panel._switch_page(panel.PAGE_SECURITY))
-        h.addWidget(self.guard_btn)
+        self.utility_row.addWidget(self.guard_btn)
 
         self.viewer_btn = QPushButton("")
         self.viewer_btn.setObjectName("viewer_open_btn")
