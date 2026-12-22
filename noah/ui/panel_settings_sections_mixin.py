@@ -248,9 +248,9 @@ class _PanelSettingsSectionsMixin:
         self._reg_form_row(flu, "Язык / Language:", self.cmb_ui_lang, "settings.lbl.ui_lang")
         # v0.9.0: масштаб интерфейса — подгонять экран под себя
         self.cmb_scale = QComboBox()
-        self.cmb_scale.addItems(["90 %", "100 %", "110 %", "125 %"])
-        _scale_now = int(self.cfg.get("ui", {}).get("scale", 100))
-        self.cmb_scale.setCurrentIndex({90: 0, 100: 1, 110: 2, 125: 3}.get(_scale_now, 1))
+        for scale in sorted({90, 100, 110, 125, self._ui_scale}):
+            self.cmb_scale.addItem(f"{scale} %", scale)
+        self.cmb_scale.setCurrentIndex(self.cmb_scale.findData(self._ui_scale))
         _no_wheel(self.cmb_scale)
         self.cmb_scale.setToolTip("Масштаб интерфейса: крупнее текст и кнопки — для "
                                   "удобства, мельче — чтобы всё влезало. Применяется сразу.")

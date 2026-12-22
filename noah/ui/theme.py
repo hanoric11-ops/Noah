@@ -232,9 +232,14 @@ QPushButton#auroraTool {
 }
 QLabel#auroraToolCount {
     background: rgba(113, 77, 146, 0.48); color: @TEXT0@;
-    border-radius: 14px; padding: 6px 12px;
+    border-radius: 12px; padding: 6px 12px;
 }
 QPushButton#auroraTool:checked { background: rgba(113, 77, 146, 0.48); color: @TEXT0@; }
+QPushButton#auroraQuick {
+    color: @TEXT1@; background: rgba(22, 15, 33, 150);
+    border: 1px solid @BORDER@; border-radius: 13px; padding: 7px 13px;
+}
+QPushButton#auroraQuick:hover, QPushButton#auroraQuick:focus { border-color: @ACCENT_LIGHT@; }
 QPushButton#auroraStarter {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #49345b, stop:1 #2e223e);
     border: 1px solid transparent; border-radius: 18px; padding: 12px 17px;
@@ -282,7 +287,7 @@ QPushButton#auroraLatest:hover, QPushButton#auroraLatest:focus {
 }
 QPushButton#auroraCategory {
     background: transparent; color: @TEXT1@; border: 1px solid transparent;
-    border-radius: 14px; padding: 6px 12px;
+    border-radius: 12px; padding: 6px 12px;
 }
 QPushButton#auroraCategory:checked { background: #40304f; color: @TEXT0@; }
 QPushButton#auroraCategory:hover, QPushButton#auroraCategory:focus { border-color: @ACCENT_LIGHT@; }

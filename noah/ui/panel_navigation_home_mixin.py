@@ -562,6 +562,18 @@ class _PanelNavigationHomeMixin:
         self.chat_model_cb.setMinimumHeight(round(36 * scale))
         history.setMinimumHeight(round(36 * scale))
 
+    def _resize_aurora_send_button(self) -> None:
+        scale = max(.8, min(1.4, self._ui_scale / 100))
+        welcome = bool(getattr(self, "_aurora_welcome", False))
+        height = round(42 * scale)
+        # Qt drops the rounded outline when a radius no longer fits a
+        # fixed-width control. Scale both sides of the welcome button.
+        self.send_btn.setMaximumWidth(height if welcome else 16777215)
+        self.send_btn.setMinimumWidth(height if welcome else round(96 * scale))
+        self.send_btn.setFixedHeight(height)
+        size = round(16 * scale)
+        self.send_btn.setIconSize(QSize(size, size))
+
     def _resize_aurora_composer(self) -> None:
         scale = max(.8, min(1.4, self._ui_scale / 100))
         height = round(42 * scale)
@@ -576,11 +588,11 @@ class _PanelNavigationHomeMixin:
         for button in (self._aurora_transcript_previous, self._aurora_transcript_next,
                        self._aurora_transcript_close, self._aurora_followup_close):
             button.setIconSize(QSize(find_size, find_size))
-        for button, width in ((self.send_btn, 96), (self.cancel_btn, 78)):
-            button.setMinimumWidth(round(width * scale))
-            button.setFixedHeight(height)
-            icon = round(16 * scale)
-            button.setIconSize(QSize(icon, icon))
+        self._resize_aurora_send_button()
+        self.cancel_btn.setMinimumWidth(round(78 * scale))
+        self.cancel_btn.setFixedHeight(height)
+        icon = round(16 * scale)
+        self.cancel_btn.setIconSize(QSize(icon, icon))
         for button in getattr(self, "_aurora_buttons", {}).values():
             icon = round(22 * scale)
             button.setIconSize(QSize(icon, icon))

@@ -190,13 +190,6 @@ class _PanelShellControlsMixin:
         page = QFrame()
         page.setObjectName("auroraHome")
         scene = RESOURCE_DIR / "assets" / "aurora" / "scene.jpg"
-        page.setStyleSheet("""
-            QPushButton#auroraQuick { color: #e9dbfa; background: rgba(22, 15, 33, 150);
-                border: 1px solid rgba(216, 175, 244, 0.20); border-radius: 15px; padding: 7px 13px; }
-            QPushButton#auroraQuick:hover, QPushButton#auroraQuick:focus { border-color: #d8aff4; }
-            QLineEdit#auroraInput { background: transparent; color: #f5eaff;
-                border: none; padding: 8px 12px; font-size: 17px; }
-        """)
         layout = QVBoxLayout(page)
         layout.setContentsMargins(50, 16, 32, 20)
         layout.addStretch()
@@ -273,10 +266,14 @@ class _PanelShellControlsMixin:
         self.input.setPlaceholderText(label)
         self.input.setAccessibleName(label)
         self.send_btn.setText("" if welcome else self._aurora_text("btn.send"))
-        self.send_btn.setMinimumWidth(42 if welcome else 96)
-        self.send_btn.setMaximumWidth(42 if welcome else 16777215)
-        icon = qicon("arrow-right" if welcome else "send", 19, "#422d56")
-        if icon is not None:
+        self._resize_aurora_send_button()
+        icons = getattr(self, "_aurora_send_icons", None)
+        if icons is None:
+            icons = self._aurora_send_icons = {}
+        if welcome not in icons:
+            icons[welcome] = qicon("arrow-right" if welcome else "send", 19, "#422d56")
+        icon = icons[welcome]
+        if icon is not None and icon.cacheKey() != self.send_btn.icon().cacheKey():
             self.send_btn.setIcon(icon)
         self.send_btn.setAccessibleName(self._aurora_text("aurora.send"))
         self.send_btn.setToolTip(self._aurora_text("aurora.send"))
@@ -416,6 +413,7 @@ class _PanelShellControlsMixin:
         listing.addWidget(recent)
         self._aurora_tool_buttons = {}
         self._aurora_tool_groups = []
+        self._aurora_tool_search_cache = {}
         for group_key, pages in self._ALL_GROUPS_SPEC:
             group = QFrame()
             group.setObjectName("auroraToolGroup")
@@ -533,11 +531,18 @@ class _PanelShellControlsMixin:
             in_category = category in (0, index)
             visible = False
             for page_id, button in buttons:
-                starter = self._aurora_starter_buttons.get(page_id)
-                action = starter.text() if starter is not None else ""
-                label = catalog_search_text(f"{heading.text()} {button.text()} {action}")
-                match = in_category and all(word in label for word in words)
-                button.setVisible(match)
+                match = in_category
+                if match and words:
+                    starter = self._aurora_starter_buttons.get(page_id)
+                    action = starter.text() if starter is not None else ""
+                    captions = (heading.text(), button.text(), action)
+                    cached = self._aurora_tool_search_cache.get(page_id)
+                    if cached is None or cached[0] != captions:
+                        cached = captions, catalog_search_text(" ".join(captions))
+                        self._aurora_tool_search_cache[page_id] = cached
+                    match = all(word in cached[1] for word in words)
+                if button.isHidden() == match:
+                    button.setVisible(match)
                 visible |= match
                 count += int(match)
             group.setVisible(visible)
@@ -561,8 +566,11 @@ class _PanelShellControlsMixin:
         for index, button in enumerate(self._aurora_recent_buttons):
             if index < len(pages):
                 source = self._aurora_tool_buttons[pages[index]]
-                button.setText(source.text())
-                button.setIcon(source.icon())
+                if button.text() != source.text():
+                    button.setText(source.text())
+                icon = source.icon()
+                if button.icon().cacheKey() != icon.cacheKey():
+                    button.setIcon(icon)
                 button.show()
             else:
                 button.hide()

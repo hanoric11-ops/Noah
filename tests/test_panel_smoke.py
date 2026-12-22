@@ -1443,3 +1443,67 @@ def test_aurora_settings_shortcuts_and_search_keep_simple_mode(panel):
     assert extra.isVisible()
     p._switch_page(p.PAGE_CHAT)
     assert extra.isHidden() and p._settings_revealed is None
+
+
+def test_aurora_welcome_button_keeps_rounded_geometry_at_126_percent(panel):
+    from PySide6.QtCore import QSize
+    from noah.ui.theme import make_qss
+
+    p, app = panel
+    saved = p._ui_scale, p.styleSheet(), p.size(), p.minimumSize()
+    try:
+        p.show()
+        p._focus_aurora_start()
+        for scale in (100, 126, 140, 100):
+            p._ui_scale = scale
+            p.setStyleSheet(make_qss(scale))
+            p.setMinimumSize(round(860 * scale / 100), round(560 * scale / 100))
+            p.resize(p.minimumSize())
+            p._resize_aurora_composer()
+            app.processEvents()
+            side = round(42 * scale / 100)
+            assert p.send_btn.size() == QSize(side, side)
+            parent = p.send_btn.parentWidget()
+            shot = parent.grab()
+            image = shot.toImage()
+            dpr = shot.devicePixelRatio()
+            x, y = p.send_btn.x(), p.send_btn.y()
+            corner = image.pixelColor(round((x + 2) * dpr), round((y + 2) * dpr))
+            face = image.pixelColor(round((x + side / 2) * dpr), round((y + 4) * dpr))
+            assert abs(corner.lightness() - face.lightness()) > 60, scale
+        p._focus_aurora_chat()
+        p._focus_aurora_start()
+        assert p.send_btn.minimumSize() == p.send_btn.maximumSize()
+    finally:
+        p._ui_scale, sheet, size, minimum = saved
+        p.setStyleSheet(sheet)
+        p.setMinimumSize(minimum)
+        p.resize(size)
+        p._resize_aurora_composer()
+
+
+def test_aurora_tools_normalizes_labels_once_per_translation(panel, monkeypatch):
+    from noah.ui import panel_shell_controls_mixin as tools
+
+    p, _ = panel
+    p._reset_aurora_tools_search()
+    p._aurora_tool_search_cache.clear()
+    normalize = tools.catalog_search_text
+    calls = []
+    monkeypatch.setattr(tools, "catalog_search_text", lambda text: calls.append(text) or normalize(text))
+    p._filter_aurora_tools("fixture first")
+    assert len(calls) == 1 + len(p._aurora_tool_buttons)
+    calls.clear()
+    p._filter_aurora_tools("fixture second")
+    assert calls == ["fixture second"]
+    button = p._aurora_tool_buttons[p.PAGE_FILES]
+    previous = button.text()
+    try:
+        button.setText("Translated fixture label")
+        calls.clear()
+        p._filter_aurora_tools("translated fixture label")
+        assert len(calls) == 2
+        assert p._matching_aurora_tools() == [button]
+    finally:
+        button.setText(previous)
+        p._reset_aurora_tools_search()

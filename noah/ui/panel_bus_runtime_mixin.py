@@ -450,8 +450,7 @@ class _PanelBusRuntimeMixin:
             self._listener.stop()
             self._speak_state(False)
         # v0.9.0: масштаб интерфейса + проводник (индекс файлов)
-        cfg["ui"]["scale"] = {0: 90, 1: 100, 2: 110, 3: 125}.get(
-            self.cmb_scale.currentIndex(), 100)
+        cfg["ui"]["scale"] = self.cmb_scale.currentData() or self._ui_scale
         cfg["files"] = {
             "index_enabled": self.cb_index.isChecked(),
             "index_roots": [p.strip() for p in self.ed_index_roots.text().split(",")
