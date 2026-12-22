@@ -301,6 +301,8 @@ class _PanelAvatarSetupMixin(_PanelAvatarProvisioningMixin):
                     wdg.setText(val)
             except Exception:
                 pass
+        if hasattr(self, "fs_navigation_notice"):
+            self._refresh_explorer_language()
         if getattr(self, "_pending_attachments", None):
             self._refresh_attach_bar()
         if getattr(self, "_aurora_chat_action_buttons", None):

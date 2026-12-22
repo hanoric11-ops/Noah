@@ -1730,3 +1730,45 @@ def test_aurora_files_search_keeps_results_scoped_and_requires_explicit_smart_re
     search.clear()
     assert not p.files_list.count() and not p._files_find_button.isEnabled()
     p._fs_goto("")
+
+
+def test_aurora_explorer_localizes_headers_without_resetting_navigation(panel, tmp_path, monkeypatch):
+    from PySide6.QtCore import Qt
+    from noah.i18n.strings import STRINGS
+
+    p, app = panel
+    p._switch_page(p.PAGE_FILES)
+    app.processEvents()
+    target = tmp_path / 'report.txt'
+    target.write_text('example', encoding='utf-8')
+    p._fs_set_root(str(tmp_path))
+    root = p.fs_tree.rootIndex()
+    p.files_search.setText('report')
+    p._files_find_button.click()
+    request = p.bus.sent[-1]
+    p._handle_bus_files_results({'items': [{'name': target.name, 'path': str(target),
+                                           'dir': str(tmp_path)}],
+                                'request_id': request['request_id'], 'status': {'files': 1}}, 'files.results')
+    p.fs_address.setText(str(target))
+    p._fs_go_address()
+    assert p.fs_tree.rootIndex() == root
+    assert p.files_list.count() == 1
+    assert not p.fs_navigation_notice.isHidden()
+    for lang, texts in STRINGS.items():
+        p._apply_ui_language(lang)
+        assert [p.fs_model.headerData(i, Qt.Horizontal) for i in range(4)] == [
+            texts['aurora.files_' + key] for key in ('name', 'size', 'type', 'modified')]
+        assert p.fs_address.placeholderText() == texts['aurora.files_address']
+        assert p.files_result.text() == texts["aurora.files_found"].format(count=1)
+        assert p._files_result_actions[1].text() == texts["aurora.files_reveal"]
+        assert p.fs_navigation_notice.text() == texts['aurora.files_not_folder'].format(path=target)
+        assert p.files_status_label.text() == texts['aurora.files_index_count'].format(
+            count=1, state=texts['aurora.files_index_ready'])
+        assert p.fs_tree.rootIndex() == root and p.files_list.count() == 1
+    monkeypatch.setattr(p, '_fs_quick_dir', lambda _kind: '')
+    p._fs_goto('Desktop')
+    assert p.fs_tree.rootIndex() == root
+    assert p.fs_navigation_notice.text() == p._aurora_text('aurora.files_unavailable')
+    p._fs_up()
+    assert p.fs_navigation_notice.isHidden()
+    assert p._fs_root_dir == str(tmp_path.parent)
