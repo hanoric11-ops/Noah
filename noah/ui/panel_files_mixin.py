@@ -25,8 +25,6 @@ from PySide6.QtWidgets import (
 )
 
 _FILES_REQUESTS = count(1)
-_FILE_RESULT_DETAILS = Qt.UserRole + 1
-_FILE_RESULT_NAME = Qt.UserRole + 2
 
 
 class _ExplorerModel(QFileSystemModel):
@@ -436,7 +434,9 @@ class _PanelFilesMixin:
 
         def reflow_places():
             limit = sum(button.sizeHint().width() for button in self._fs_chips) + 6 * len(self._fs_chips)
-            compact = w.width() - v.contentsMargins().left() - v.contentsMargins().right() < limit
+            short = w.height() < round(470 * self._ui_scale / 100)
+            usable = w.width() - v.contentsMargins().left() - v.contentsMargins().right()
+            compact = short or usable < limit
             focus = QApplication.focusWidget()
             switch_to_menu = compact and focus in self._fs_chips
             switch_to_chips = not compact and focus is folders
@@ -446,7 +446,6 @@ class _PanelFilesMixin:
                 folders.setFocus()
             elif switch_to_chips:
                 self._fs_chips[0].setFocus()
-            short = w.height() < round(470 * self._ui_scale / 100)
             intro.setVisible(not short)
             if self._files_compact_rows != short:
                 self._files_compact_rows = short
@@ -596,8 +595,8 @@ class _PanelFilesMixin:
                        "current_dir": self._fs_root_dir})
 
     def _format_file_result(self, item: QListWidgetItem) -> None:
-        name = item.data(_FILE_RESULT_NAME)
-        details = item.data(_FILE_RESULT_DETAILS)
+        name = item.data(Qt.UserRole + 2)
+        details = item.data(Qt.UserRole + 1)
         item.setText(name if self._files_compact_rows else f"{name}\n{details}")
 
     def _fill_files(self, items: list[dict], status: dict | None = None,
@@ -622,8 +621,8 @@ class _PanelFilesMixin:
             name, directory = str(f.get("name") or "?"), str(f.get("dir") or "")
             it = QListWidgetItem()
             details = f"{directory}  ·  {human}" if directory else human
-            it.setData(_FILE_RESULT_NAME, name)
-            it.setData(_FILE_RESULT_DETAILS, details)
+            it.setData(Qt.UserRole + 2, name)
+            it.setData(Qt.UserRole + 1, details)
             it.setData(Qt.AccessibleDescriptionRole, details)
             self._format_file_result(it)
             if icon is not None:
