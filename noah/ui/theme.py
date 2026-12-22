@@ -257,14 +257,14 @@ QPushButton#auroraChatControl {
     padding: 4px 12px; text-align: center;
 }
 QPushButton#auroraChatControl:checked { background: #49345b; color: @TEXT0@; }
-QPushButton#auroraChatControl:hover { background: #382846; color: @TEXT0@; }
-QPushButton#auroraChatControl:focus { border-color: @ACCENT_LIGHT@; }
+QPushButton#auroraChatControl:hover:hover { background: #382846; color: @TEXT0@; }
+QPushButton#auroraChatControl:focus:focus { border-color: @ACCENT_LIGHT@; }
 QPushButton#auroraChatControl[auroraCompact="true"] { padding: 0; }
-QPushButton#auroraExport { background: rgba(70, 53, 94, 0.60); color: @TEXT0@;
+QPushButton#auroraExport, QPushButton#auroraFilePlaces { background: rgba(70, 53, 94, 0.60); color: @TEXT0@;
     border: 1px solid transparent; border-radius: 13px; padding: 6px 22px 6px 12px; }
-QPushButton#auroraExport:hover { background: #49345b; }
-QPushButton#auroraExport:focus { border-color: @ACCENT_LIGHT@; }
-QPushButton#auroraExport::menu-indicator {
+QPushButton#auroraExport:hover, QPushButton#auroraFilePlaces:hover { background: #49345b; }
+QPushButton#auroraExport:focus, QPushButton#auroraFilePlaces:focus { border-color: @ACCENT_LIGHT@; }
+QPushButton#auroraExport::menu-indicator, QPushButton#auroraFilePlaces::menu-indicator {
     subcontrol-origin: padding; subcontrol-position: center right;
     width: 13px; height: 13px; right: 6px; @CHEVRON_ARROW@
 }

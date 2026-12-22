@@ -1772,3 +1772,39 @@ def test_aurora_explorer_localizes_headers_without_resetting_navigation(panel, t
     p._fs_up()
     assert p.fs_navigation_notice.isHidden()
     assert p._fs_root_dir == str(tmp_path.parent)
+
+
+def test_aurora_explorer_compact_places_menu_preserves_every_destination(panel, monkeypatch):
+    from PySide6.QtWidgets import QPushButton
+
+    p, app = panel
+    p.show()
+    p._switch_page(p.PAGE_FILES)
+    app.processEvents()
+    page = p.stack.widget(p.PAGE_FILES)
+    menu_button = page.findChild(QPushButton, 'auroraFilePlaces')
+    p._apply_ui_language('en')
+    previous_size = p.size()
+    destinations = []
+    monkeypatch.setattr(p, '_fs_goto', destinations.append)
+    try:
+        p.resize(860, 560)
+        app.processEvents()
+        p._reflow_explorer_places()
+        assert not menu_button.isHidden()
+        actions = menu_button.menu().actions()
+        assert len(actions) == len(p._fs_chips) == 7
+        assert [action.text() for action in actions] == [button.text() for button in p._fs_chips]
+        for action in actions:
+            action.trigger()
+        assert destinations == ['', 'Desktop', 'Downloads', 'Documents', 'Pictures', 'Music', 'Videos']
+        p.resize(1800, 760)
+        app.processEvents()
+        p._reflow_explorer_places()
+        assert menu_button.isHidden() and all(button.isVisible() for button in p._fs_chips)
+        p.resize(860, 560)
+        app.processEvents()
+        assert not menu_button.isHidden()
+    finally:
+        p.resize(previous_size)
+        p._apply_ui_language(p.cfg.get('ui', {}).get('lang', 'ru'))
