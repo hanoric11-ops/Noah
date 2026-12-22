@@ -193,7 +193,7 @@ def test_panel_home_tasks_chat_and_notifications_layout(tmp_path: Path):
 
                 w._pending_attachments = [{"name": "spec.md", "path": "/tmp/spec.md", "size": 100}]
                 w._refresh_attach_bar()
-                assert w.attach_lbl.text().startswith("Прикреплено (1):")
+                assert w.attach_lbl.text().startswith("Прикреплено (1/6):")
                 assert "📎" not in w.attach_lbl.text()
 
                 w._switch_page(w.PAGE_CHAT)

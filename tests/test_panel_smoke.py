@@ -1604,3 +1604,38 @@ def test_aurora_history_distinguishes_empty_filtered_and_open_conversation(panel
     p._new_session()
     assert not second.data(active)
     p._fill_sessions([], "")
+
+
+def test_aurora_attachment_review_keeps_draft_when_a_file_disappears(panel, tmp_path):
+    p, app = panel
+    p.show()
+    p._focus_aurora_chat()
+    files = [tmp_path / f"upload {index}.txt" for index in range(7)]
+    for file in files:
+        file.write_text("draft example", encoding="utf-8")
+    p.input.setText("Compare these files")
+    try:
+        assert p._add_attachments([str(file) for file in files])
+        assert p._aurora_attachment_flow.count() == 6
+        assert "6/6" in p.attach_lbl.text()
+        file = files[0]
+        file.unlink()
+        start = len(p.bus.sent)
+        p._send_from_composer()
+        app.processEvents()
+        assert not any(msg["type"] == "chat.user" for msg in p.bus.sent[start:])
+        assert p.input.text() == "Compare these files"
+        assert p._aurora_attachment_warning.isVisible()
+        first = p._aurora_attachment_flow.itemAt(0).widget()
+        assert first.property("missing") and file.name in first.accessibleName()
+        first.click()
+        assert p._aurora_attachment_warning.isHidden()
+        assert "5/6" in p.attach_lbl.text()
+        p._send_from_composer()
+        outbound = [msg for msg in p.bus.sent[start:] if msg["type"] == "chat.user"]
+        assert len(outbound) == 1
+        assert [item["path"] for item in outbound[0]["attachments"]] == [str(file) for file in files[1:6]]
+    finally:
+        p.input.clear()
+        p._clear_attachments()
+        p._clear_chat()

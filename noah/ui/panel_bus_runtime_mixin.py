@@ -504,6 +504,7 @@ class _PanelBusRuntimeMixin:
                 if chat_panel is not None:
                     self._reflow_aurora_chat_actions(chat_panel.width())
                     self._resize_aurora_composer()
+                    self._refresh_attach_bar()
                 titlebar = getattr(self, "titlebar", None)
                 if titlebar is not None:
                     titlebar.set_aurora_landing(titlebar.utility_bar.isHidden())

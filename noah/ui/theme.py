@@ -311,6 +311,14 @@ QFrame#auroraComposer QLineEdit, QFrame#auroraComposer QLineEdit:focus {
 QPushButton#auroraSend {
     background: @ACCENT_LIGHT@; color: #422d56; border-radius: 18px; padding: 0 12px;
 }
+QPushButton#auroraAttachment {
+    background: rgba(70, 53, 94, 0.68); color: @TEXT0@;
+    border: 1px solid transparent; border-radius: 12px; padding: 5px 9px;
+}
+QPushButton#auroraAttachment:hover { background: #534067; }
+QPushButton#auroraAttachment:focus { border-color: @ACCENT_LIGHT@; }
+QPushButton#auroraAttachment[missing="true"] { color: #ffc8a0; background: #4a2e37; }
+QLabel#auroraAttachmentWarning { color: #ffc8a0; font-size: 12px; padding: 2px 3px; }
 QPushButton#auroraSmallClose {
     background: rgba(70, 53, 94, 0.58); color: @TEXT1@;
     border: 1px solid transparent; border-radius: 9px; padding: 0;

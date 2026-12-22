@@ -980,8 +980,15 @@ class _PanelNavigationHomeMixin:
         self.attach_clear_btn.clicked.connect(self._clear_attachments)
         attach_header.addWidget(self.attach_clear_btn)
         ab_lay.addLayout(attach_header)
-        self._aurora_attachment_flow = FlowLayout(margin=0, spacing=6)
+        self._aurora_attachment_flow = FlowLayout(margin=0, spacing=6, center_rows=True)
         ab_lay.addLayout(self._aurora_attachment_flow)
+        key = "aurora.attach_missing"
+        warning = self._reg_i18n(QLabel(self._aurora_text(key)), key)
+        warning.setObjectName("auroraAttachmentWarning")
+        warning.setWordWrap(True)
+        warning.hide()
+        self._aurora_attachment_warning = warning
+        ab_lay.addWidget(warning)
         self.attach_bar.hide()
 
         self.chat_followups_bar = QFrame()
