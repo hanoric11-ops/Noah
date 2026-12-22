@@ -1694,8 +1694,12 @@ def test_aurora_files_search_keeps_results_scoped_and_requires_explicit_smart_re
     first = p.bus.sent[-1]
     assert first["type"] == "files.search" and first["current_dir"] == str(tmp_path)
     search.setText("invoice")
+    search.setFocus()
+    before = len(p.bus.sent)
     QTest.keyClick(search, Qt.Key_Return)
-    latest = p.bus.sent[-1]
+    requests = [msg for msg in p.bus.sent[before:] if msg["type"] == "files.search"]
+    assert len(requests) == 1
+    latest = requests[0]
     assert latest["request_id"] != first["request_id"]
     item = {"path": str(tmp_path / "invoice.txt"), "name": "invoice.txt", "dir": str(tmp_path)}
     p._handle_bus_files_results({"items": [item], "request_id": first["request_id"]}, "files.results")

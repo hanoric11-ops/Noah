@@ -24,6 +24,15 @@ from PySide6.QtWidgets import (
     QSizePolicy, QSlider, QSpinBox, QTabWidget,
 )
 
+class _FilesSearchEdit(QLineEdit):
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            self.returnPressed.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class _PanelFilesMixin:
     """Feature-specific panel handlers; state remains owned by Panel."""
 
@@ -214,7 +223,7 @@ class _PanelFilesMixin:
         lv = QVBoxLayout(left)
         lv.setContentsMargins(0, 0, 0, 0)
         lv.setSpacing(8)
-        self.files_search = QLineEdit()
+        self.files_search = _FilesSearchEdit()
         key = "aurora.files_query"
         self.files_search.setPlaceholderText(self._aurora_text(key))
         self.files_search.setAccessibleName(self._aurora_text(key))
