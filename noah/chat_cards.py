@@ -69,12 +69,10 @@ def render_thought_timeline_html(
     summary = " · ".join(meta_bits) if meta_bits else "трассировка"
 
     header = (
-        f'<div style="margin:6px 0 4px 0; padding:6px 10px; '
-        f'background:rgba(6,182,212,0.10); border:1px solid rgba(56,189,248,0.28); '
-        f'border-radius:8px; font-size:11px;">'
-        f'<a href="noah://trace/{tid}" style="color:#67e8f9; text-decoration:none; font-weight:700;">'
+        '<div style="margin:6px 0 4px; font-size:11px;">'
+        f'<a href="noah://trace/{tid}" style="color:#e4c5fb; text-decoration:none; font-weight:700;">'
         f'{arrow} {verb}</a> '
-        f'<span style="color:#94A3B8;">({html.escape(summary)})</span>'
+        f'<span style="color:#b5a4c0;">({html.escape(summary)})</span>'
     )
     if not expanded:
         return header + "</div>"
@@ -84,7 +82,7 @@ def render_thought_timeline_html(
         prof_s = html.escape(str(timeline.get("profile") or "chat"))
         prov_s = html.escape(str(timeline.get("provider") or "local"))
         rows.append(
-            f'<div style="color:#94A3B8; font-size:11px; margin-bottom:3px;">'
+            f'<div style="color:#b5a4c0; font-size:11px; margin-bottom:3px;">'
             f'Маршрут: {prov_s} · профиль задачи: {prof_s}</div>'
         )
     for idx, st in enumerate(timeline.get("tools") or [], 1):
@@ -92,9 +90,9 @@ def render_thought_timeline_html(
         icon = '<span style="color:#10B981;">✓</span>' if ok else '<span style="color:#F87171;">✗</span>'
         name = html.escape(str(st.get("name") or ""))
         err = f' — <span style="color:#FCA5A5;">{html.escape(str(st.get("error") or ""))}</span>' if st.get("error") else ""
-        rows.append(f'<div style="color:#E2E8F0; font-size:11px; margin:2px 0;">{idx}. {icon} <code>{name}</code>{err}</div>')
+        rows.append(f'<div style="color:#e9dbf1; font-size:11px; margin:2px 0;">{idx}. {icon} <code>{name}</code>{err}</div>')
     if not timeline.get("tools"):
-        rows.append('<div style="color:#94A3B8; font-size:11px;">Прямой ответ модели без вызова внешних инструментов.</div>')
+        rows.append('<div style="color:#b5a4c0; font-size:11px;">Прямой ответ модели без вызова внешних инструментов.</div>')
     rows.append("</div>")
     return header + "".join(rows) + "</div>"
 
@@ -190,9 +188,9 @@ def render_smart_cards_html(cards: list[dict[str, str]] | None) -> str:
             f'<div style="margin:4px 0 0 0; padding:6px 10px; '
             f'background:rgba(45,212,191,0.08); border:1px solid rgba(45,212,191,0.28); '
             f'border-radius:8px; font-size:11px;">'
-            f'<a href="{url}" style="color:#5EEAD4; text-decoration:none; font-weight:700;">'
+            f'<a href="{url}" style="color:#e4c5fb; text-decoration:none; font-weight:700;">'
             f'{badge} {title}</a>'
-            + (f' <span style="color:#94A3B8;">— {sub}</span>' if sub else "")
+            + (f' <span style="color:#b5a4c0;">— {sub}</span>' if sub else "")
             + "</div>"
         )
     return "".join(items)

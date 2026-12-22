@@ -109,7 +109,7 @@ class _PanelAvatarGalleryMixin:
                         oy = (sz - sc.height()) // 2
                         p_th.drawPixmap(ox, oy, sc)
                         p_th.setClipping(False)
-                        p_th.setPen(QPen(QColor("#22d3ee" if is_act else "#334155"), 1.4 if is_act else 1.0))
+                        p_th.setPen(QPen(QColor("#c49ae3" if is_act else "#53435f"), 1.4 if is_act else 1.0))
                         p_th.drawPath(clip)
                         p_th.end()
                         thumb.setPixmap(rounded)
@@ -120,19 +120,19 @@ class _PanelAvatarGalleryMixin:
                 if st == "android":
                     thumb.setText("BOT")
                     thumb.setStyleSheet(
-                        "background: qradialgradient(cx:0.5,cy:0.5,radius:0.65, stop:0 #67e8f9, stop:0.55 #0284c7, stop:1 #0f172a); "
+                        "background: qradialgradient(cx:0.5,cy:0.5,radius:0.65, stop:0 #e4c5fb, stop:0.55 #925abb, stop:1 #21172d); "
                         "color: #ffffff; font-weight: 800; font-size: 11px; border-radius: 23px;"
                     )
                 elif st == "aria-3d":
                     thumb.setText("VRM")
                     thumb.setStyleSheet(
-                        "background: qradialgradient(cx:0.5,cy:0.5,radius:0.65, stop:0 #38bdf8, stop:0.55 #4f46e5, stop:1 #0f172a); "
+                        "background: qradialgradient(cx:0.5,cy:0.5,radius:0.65, stop:0 #d8aff4, stop:0.55 #7950a2, stop:1 #21172d); "
                         "color: #ffffff; font-weight: 800; font-size: 11px; border-radius: 23px;"
                     )
                 else:
                     thumb.setText("3D" if is_model else ("IMG" if is_ready else "CC0"))
                     thumb.setStyleSheet(
-                        "background: rgba(6, 182, 212, 0.16); color: #a5f3fc; "
+                        "background: rgba(168, 111, 208, 0.16); color: #efdcff; "
                         "font-weight: 700; font-size: 12px; border-radius: 10px;"
                     )
             hdr.addWidget(thumb)
@@ -155,7 +155,7 @@ class _PanelAvatarGalleryMixin:
             elif is_ready:
                 badge_txt += " · ✓ Готов"
             b_lbl = QLabel(badge_txt)
-            b_lbl.setStyleSheet("font-size: 11px; color: #38bdf8;" if is_act or is_ready else "font-size: 11px; color: #94a3b8;")
+            b_lbl.setStyleSheet("font-size: 11px; color: #d8aff4;" if is_act or is_ready else "font-size: 11px; color: #b5a4c0;")
             title_box.addWidget(t_lbl)
             title_box.addWidget(b_lbl)
             hdr.addLayout(title_box, 1)
@@ -172,7 +172,7 @@ class _PanelAvatarGalleryMixin:
             if _src_url or _src_name:
                 _src_txt = f"{_src_name} · {_src_url}" if (_src_name and _src_url) else (_src_url or _src_name)
                 src_lbl = QLabel(_src_txt)
-                src_lbl.setStyleSheet("font-size: 10px; color: #7dd3fc;")
+                src_lbl.setStyleSheet("font-size: 10px; color: #dbc0ee;")
                 src_lbl.setWordWrap(True)
                 src_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
                 cl.addWidget(src_lbl)

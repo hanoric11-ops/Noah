@@ -9,6 +9,7 @@ from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import QApplication
 
 from noah import journal
+from noah.ui.theme import aurora_font_families
 
 
 def run_panel_app(port: int, start_hidden: bool = False, *, panel_class) -> int:
@@ -34,7 +35,7 @@ def run_panel_app(port: int, start_hidden: bool = False, *, panel_class) -> int:
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     app.setStyle("Fusion")
-    font = QFont("Segoe UI", 10)
+    font = QFont(aurora_font_families()[0], 10)
     app.setFont(font)
     try:
         app.setWindowIcon(QIcon(str(__import__("pathlib").Path(__file__).resolve().parent.parent.parent / "Noah.png")))

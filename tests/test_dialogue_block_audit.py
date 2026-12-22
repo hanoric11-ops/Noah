@@ -561,6 +561,7 @@ def test_panel_dialogue_rendering_anchor_and_stale_filtering(tmp_path):
 
         stub = Panel.__new__(Panel)
         stub.artifact_view = _FakeView()
+        stub._aurora_artifact_empty = None
         stub.artifact_panel = _FakePanelWidget()
         stub._last_artifact_raw = ""
 

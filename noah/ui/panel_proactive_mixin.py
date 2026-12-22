@@ -4,6 +4,7 @@ from __future__ import annotations
 from noah import APP_NAME
 from PySide6.QtWidgets import QPushButton
 from PySide6.QtCore import Qt, QSize
+from noah.ui.icons import followup_label
 from noah.ui.panel_helpers import _qicon
 from noah import i18n as i18nmod
 
@@ -15,17 +16,12 @@ class _PanelProactiveMixin:
         """Показать или скрыть контекстные проактивные кнопки продолжения диалога."""
         if not hasattr(self, "chat_followups_bar") or not hasattr(self, "chat_followups_flow"):
             return
-        for btn in getattr(self, "_followup_buttons", []) or []:
-            try:
-                btn.hide()
-                btn.deleteLater()
-            except Exception:
-                pass
         self._followup_buttons = []
         while self.chat_followups_flow.count():
             it = self.chat_followups_flow.takeAt(0)
             w = it.widget() if it is not None else None
             if w is not None:
+                w.hide()
                 w.deleteLater()
 
         allowed = bool(((self.cfg.get("companion_life") or {}).get("proactive_chat_followups", True)))
@@ -35,16 +31,33 @@ class _PanelProactiveMixin:
             return
 
         for entry in clean[:3]:
-            lbl = str(entry["label"])[:28]
+            label, name = followup_label(str(entry["label"]))
+            icon = _qicon(name) if name else None
+            lbl = label if len(label) <= 32 else label[:31].rstrip() + "…"
             pr = str(entry["prompt"])
             b = QPushButton(lbl)
             b.setObjectName("heroChipBtn")
+            if icon is not None:
+                b.setIcon(icon)
+                b.setIconSize(QSize(13, 13))
             b.setCursor(Qt.PointingHandCursor)
-            b.setToolTip(pr[:180])
-            b.clicked.connect(lambda _=False, prompt=pr: self._quick_ask_prompt(prompt))
+            b.setAccessibleName(label)
+            b.setToolTip(self._aurora_text("aurora.followup_insert") + "\n" + pr[:180])
+            b.clicked.connect(lambda _=False, prompt=pr: self._stage_aurora_followup(prompt))
             self.chat_followups_flow.addWidget(b)
             self._followup_buttons.append(b)
         self.chat_followups_bar.setVisible(True)
+
+    def _stage_aurora_followup(self, prompt: str) -> None:
+        prompt = " ".join(str(prompt).split())
+        if not prompt:
+            return
+        draft = self.input.text()
+        # Move to the end rather than replacing the current selection.
+        self.input.end(False)
+        separator = " " if draft and not draft[-1].isspace() else ""
+        self.input.insert(separator + prompt)
+        self.input.setFocus(Qt.ShortcutFocusReason)
 
     def _apply_mood_state(self, mood_state: dict | None) -> None:
         """Синхронизировать живое настроение компаньона на Главной, Островке и Аватаре."""

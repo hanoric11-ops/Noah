@@ -545,9 +545,12 @@ def process_bus_message(
             bus.send(payload)
             return
         if msg_type in ("files.status", "files.search", "files.smart_search", "files.rescan"):
+            rid = message.get("request_id")
+            correlation = {"request_id": rid} if isinstance(rid, str) and rid else {}
             bus.send({
                 "type": "files.status" if msg_type == "files.status" else "files.results",
                 "items": [],
+                **correlation,
                 "status": {"error": f"{type(_exc).__name__}: {_exc}"},
             })
             return

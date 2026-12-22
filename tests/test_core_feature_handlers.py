@@ -85,3 +85,14 @@ def test_clipboard_bus_handler_records_text_and_closes_store(monkeypatch, tmp_pa
         ("add", " copied text "),
         ("close",),
     ]
+
+
+def test_file_search_result_preserves_optional_request_correlation():
+    from types import SimpleNamespace
+    from noah.core_handlers.files import handle_files
+
+    replies = []
+    core = SimpleNamespace(_files_action=lambda *_: {"items": [], "status": {}})
+    handle_files(core, SimpleNamespace(send=replies.append),
+                 {"type": "files.search", "query": "notes", "request_id": "files-1"})
+    assert replies == [{"type": "files.results", "items": [], "status": {}, "request_id": "files-1"}]

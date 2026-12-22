@@ -47,7 +47,7 @@ class _PanelAvatarPageMixin:
         self._avp_stage_box.setStyleSheet(
             "QFrame { background: qradialgradient(cx:0.5, cy:0.42, radius:0.65, "
             "stop:0 #0e1e36, stop:0.62 #0b1220, stop:1 #06090f); "
-            "border: 1px solid rgba(56, 189, 248, 0.34); border-radius: 18px; }"
+            "border: 1px solid rgba(216, 175, 244, 0.34); border-radius: 18px; }"
         )
         stage_lay = QVBoxLayout(self._avp_stage_box)
         stage_lay.setContentsMargins(14, 14, 14, 14)
@@ -65,7 +65,7 @@ class _PanelAvatarPageMixin:
         self.avp_arch_lbl = QLabel("Архетип: авто-определение 3D-модели")
         self.avp_arch_lbl.setWordWrap(True)
         self.avp_arch_lbl.setAlignment(Qt.AlignCenter)
-        self.avp_arch_lbl.setStyleSheet("font-size: 11px; color: #38bdf8;")
+        self.avp_arch_lbl.setStyleSheet("font-size: 11px; color: #d8aff4;")
         pv.addWidget(self.avp_arch_lbl)
 
         btn_reset_orbit = QPushButton("↺ Сбросить ракурс 3D")

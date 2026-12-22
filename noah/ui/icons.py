@@ -88,6 +88,9 @@ _ICONS = {
     "volume": ('<path d="M11 5 6 9H3v6h3l5 4V5Z"/>'
                '<path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/>'),
     "arrow-right": ('<path d="M5 12h14M13 6l6 6-6 6"/>'),
+    "chevron-up": ('<path d="m6 15 6-6 6 6"/>'),
+    "window-minimize": ('<path d="M5 12h14"/>'),
+    "window-maximize": ('<rect x="5" y="5" width="14" height="14" rx="1"/>'),
     "chevron-down": ('<path d="m6 9 6 6 6-6"/>'),
     # ── Островок и системные контролы
     "pin": ('<path d="M12 17v5"/><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3-1-6Z"/>'),
@@ -150,6 +153,22 @@ _ICONS = {
     "video": ('<rect x="3" y="6.5" width="13" height="11" rx="2"/>'
               '<path d="m16 10 5-2.5v9L16 14Z"/>'),
 }
+
+
+_FOLLOWUP_PREFIXES = {
+    "💡": "sparkle", "⚡": "zap", "📋": "clipboard", "🧪": "code",
+    "🔍": "search", "🔎": "search", "✨": "sparkle", "📊": "chart",
+    "🧹": "broom", "🛡": "shield", "📝": "list", "⏰": "clock",
+    "🎯": "check", "🌐": "translate", "📌": "park",
+}
+
+
+def followup_label(label: str) -> tuple[str, str | None]:
+    """Adapt a legacy follow-up prefix to a font-independent SVG icon."""
+    label = label.strip()
+    prefix, _, text = label.partition(" ")
+    icon = _FOLLOWUP_PREFIXES.get(prefix.rstrip("\ufe0f"))
+    return (text.strip(), icon) if icon and text.strip() else (label, None)
 
 
 def svg(name: str, size: int = 24, color: str = "currentColor") -> str:
@@ -228,7 +247,7 @@ def _render(name: str, size: int, color: str):
         return None
 
 
-def qicon(name: str, size: int = 22, color: str = "#cde7f5"):
+def qicon(name: str, size: int = 22, color: str = "#e9d3f9"):
     """Сконструировать QIcon из встроенной SVG.
 
     Возвращает None, если PySide6/QtSvg недоступны (тест-окружение) или
@@ -239,12 +258,19 @@ def qicon(name: str, size: int = 22, color: str = "#cde7f5"):
         return None
     try:
         from PySide6.QtGui import QIcon
-        return QIcon(pixmap)
+        icon = QIcon(pixmap)
+        # Render again from SVG for high-DPI screens instead of enlarging
+        # the 1× raster (which makes thin strokes soft and uneven).
+        hidpi = _render(name, size * 2, color)
+        if hidpi is not None:
+            hidpi.setDevicePixelRatio(2)
+            icon.addPixmap(hidpi)
+        return icon
     except Exception:
         return None
 
 
-def qpixmap(name: str, size: int = 22, color: str = "#cde7f5"):
+def qpixmap(name: str, size: int = 22, color: str = "#e9d3f9"):
     """QPixmap из встроенной SVG (None без PySide6)."""
     return _render(name, size, color)
 
@@ -271,7 +297,7 @@ def qss_icon_paths() -> tuple[str, str]:
         chv_svg = (
             '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" '
             'viewBox="0 0 24 24" fill="none">'
-            '<path d="m6 9 6 6 6-6" stroke="#67e8f9" stroke-width="2.2" '
+            '<path d="m6 9 6 6 6-6" stroke="#e4c5fb" stroke-width="2.2" '
             'stroke-linecap="round" stroke-linejoin="round"/></svg>'
         )
         if not chk.exists() or chk.read_text(encoding="utf-8", errors="ignore") != chk_svg:

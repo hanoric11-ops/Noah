@@ -17,6 +17,9 @@ class _PanelBusCoreStateHandlersMixin:
         self._boot_tick("sessions")
 
     def _handle_bus_memory_history(self, msg: dict, mtype: str) -> None:
+        session = str(msg.get("session") or "")
+        if session and session != self._current_session:
+            return
         self._render_history(msg.get("items") or [])
 
     def _handle_bus_stats(self, msg: dict, mtype: str) -> None:
@@ -97,9 +100,12 @@ class _PanelBusCoreStateHandlersMixin:
         QTimer.singleShot(600, self._maybe_offer_wizard)
 
     def _handle_bus_profile_changed(self, msg: dict, mtype: str) -> None:
+        previous_profile = self._profile_v
         self.cfg = cfgmod.load()   # v0.9.18: конфиг пишется ядром — перечитываем
         self._set_profile(msg.get("profile"), msg.get("known"),
                           msg.get("user_name") or "")
+        if previous_profile != self._profile_v:
+            self._clear_aurora_profile_draft()
         # Синхронизируем поля настроек и список пользователей
         if hasattr(self, "cb_profile"):
             self.cb_profile.blockSignals(True)
@@ -161,16 +167,12 @@ class _PanelBusCoreStateHandlersMixin:
         # при смене профиля чат очищается, у каждого свои сообщения
         self._clear_chat()
         self._current_session = ""
-        self._append_bubble(
-            "noah",
-            f"Профиль «{msg.get('profile')}» активен. Это его личный диалог: сообщения, "
-            "память и напоминания других профилей скрыты. Чем займёмся?",
-            brain="система")
-        self._current_session = ""
         if msg.get("is_new"):
             self._toast(APP_NAME, f"Создала профиль «{msg.get('profile')}» — "
                                   "свои диалоги, память и напоминания. Переключение: "
                                   "фразой «я Имя» или кнопкой «Профиль» слева.", 6000)
+        else:
+            self._toast(APP_NAME, self._aurora_text("aurora.profile_ready"), 3200)
         self._sessions_refresh.start()
         self.bus.send({"type": "stats.get"})
         self.bus.send({"type": "home.action", "action": "snapshot"})
@@ -267,6 +269,7 @@ class _PanelBusCoreStateHandlersMixin:
         self._refresh_users()
         if ok:
             if msg.get("was_active"):
+                self._clear_aurora_profile_draft()
                 self._editing_contact_id = None
                 self._clear_chat()
                 self._current_session = ""
@@ -305,7 +308,8 @@ class _PanelBusCoreStateHandlersMixin:
     def _handle_bus_files_results(self, msg: dict, mtype: str) -> None:
         self._fill_files(msg.get("items") or [], msg.get("status"),
                          smart=bool(msg.get("smart")),
-                         smart_query=str(msg.get("smart_query", "")))
+                         smart_query=str(msg.get("smart_query", "")),
+                         request_id=str(msg.get("request_id") or ""))
 
     def _handle_bus_files_status(self, msg: dict, mtype: str) -> None:
         self._files_status = msg.get("status") or {}

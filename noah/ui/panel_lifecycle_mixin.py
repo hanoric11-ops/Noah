@@ -225,12 +225,20 @@ class _PanelLifecycleMixin:
         self._island_media_timer.timeout.connect(self._island_media_tick)
         self._island_media_timer.start()
 
+        QShortcut(QKeySequence("Ctrl+H"), self).activated.connect(
+            self._focus_aurora_history)
         QShortcut(QKeySequence("Ctrl+K"), self).activated.connect(
             self._focus_search)
+        QShortcut(QKeySequence("Ctrl+Shift+K"), self).activated.connect(
+            self._focus_aurora_tools)
+        QShortcut(QKeySequence("Alt+T"), self).activated.connect(
+            self._open_aurora_tools)
+        QShortcut(QKeySequence("Ctrl+0"), self).activated.connect(
+            self._focus_aurora_start)
         QShortcut(QKeySequence("Ctrl+1"), self).activated.connect(
             lambda: self._switch_page(self.PAGE_HOME))
         QShortcut(QKeySequence("Ctrl+2"), self).activated.connect(
-            lambda: self._switch_page(self.PAGE_CHAT))
+            self._focus_aurora_chat)
         QShortcut(QKeySequence("Ctrl+3"), self).activated.connect(
             lambda: self._switch_page(self.PAGE_FILES))
         QShortcut(QKeySequence("Ctrl+,"), self).activated.connect(
@@ -283,6 +291,9 @@ class _PanelLifecycleMixin:
 
     def _build_ui(self) -> None:
         central = Backdrop()
+        self._aurora_backdrop = central
+        central.set_scene_strength(self.cfg.get("ui", {}).get("aurora_artwork", 100))
+        central.set_ambient_motion(bool(self.cfg.get("ui", {}).get("aurora_motion", True)))
         v = QVBoxLayout(central)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
@@ -294,13 +305,24 @@ class _PanelLifecycleMixin:
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
-        body.addWidget(self._build_sidebar())
+        sidebar = self._build_sidebar()
+        body.addWidget(sidebar)
+        sidebar.setVisible(self.cfg.get("ui", {}).get("classic_navigation") is True)
         right_shell = QWidget()
         rv_shell = QVBoxLayout(right_shell)
         rv_shell.setContentsMargins(0, 0, 0, 0)
         rv_shell.setSpacing(0)
+        rv_shell.addWidget(self._build_aurora_section_path())
         rv_shell.addWidget(self._build_stack(), 1)
         rv_shell.addWidget(self._build_command_dock())
+        self._command_dock.setVisible(self.cfg.get("ui", {}).get("auxiliary_controls") is True)
+        # Keep the microphone wake setting visible even when the auxiliary dock is hidden.
+        self._command_dock.layout().removeWidget(self._side_ears)
+        primary_row = self.titlebar.primary_row
+        primary_row.insertWidget(primary_row.indexOf(self.titlebar.status_pill), self._side_ears)
+        rv_shell.addWidget(self._build_aurora_navigation(), 0, Qt.AlignHCenter)
+        rv_shell.addSpacing(10)
+        self._switch_page(self.PAGE_AURORA)
         body.addWidget(right_shell, 1)
         v.addLayout(body, 1)
         if self._frameless:

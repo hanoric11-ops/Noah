@@ -634,3 +634,24 @@ def test_mind_with_attached_unavailable_core_fails_closed(tmp_path):
         assert mind.evolution._load_state().get("cycles", 0) == 0
     finally:
         mind.close()
+
+
+def test_worker_is_idle_before_publishing_completion(tmp_path, monkeypatch):
+    from threading import Event
+    from types import SimpleNamespace
+    from noah.selfdev_evolution_worker import EvolutionWorkerRuntime
+
+    engine = SimpleNamespace(pulse=lambda **_flags: {"mode": "background", "cycles": 1})
+    worker = EvolutionWorkerRuntime(tmp_path, "Alice", mind_factory=lambda *_: SimpleNamespace(evolution=engine))
+    written = Event()
+    state_at_completion = []
+
+    def observe_write(message):
+        state_at_completion.append((worker._job_lock.locked(), message.get("ok")))
+        written.set()
+        return True
+
+    monkeypatch.setattr(worker, "_write", observe_write)
+    assert worker._start_job(request_id=1, task="pulse", payload={"user_busy": False}, wait_for_result=True) is None
+    assert written.wait(3)
+    assert state_at_completion == [(False, True)]

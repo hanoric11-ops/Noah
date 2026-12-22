@@ -1,8 +1,8 @@
 """Settings UI section builders extracted from the settings page."""
 from __future__ import annotations
 
-from noah.ui.panel_helpers import FlowLayout, _no_wheel
-from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QPushButton, QLabel, QCheckBox, QComboBox, QFormLayout, QGroupBox, QSizePolicy
+from noah.ui.panel_helpers import FlowLayout, _no_wheel, _qicon
+from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QPushButton, QLabel, QCheckBox, QComboBox, QFormLayout, QGroupBox, QSizePolicy, QSlider
 from PySide6.QtCore import Qt
 from . import avatar_lib as alib
 from noah import i18n as i18nmod
@@ -189,6 +189,44 @@ class _PanelSettingsSectionsMixin:
         iv.addWidget(gb_voice)
         return gb_voice
 
+    def _build_settings_aurora_section(self, layout) -> None:
+        key = "aurora.appearance"
+        box = self._reg_i18n(QGroupBox(self._aurora_text(key)), key, "title")
+        form = QFormLayout(box)
+        config = self.cfg.get("ui", {})
+        self.cb_glow = self._reg_i18n(QCheckBox(self._aurora_text("settings.cb.glow")), "settings.cb.glow")
+        self.cb_glow.setChecked(bool(config.get("cursor_glow", True)))
+        key = "aurora.motion"
+        self.cb_aurora_motion = self._reg_i18n(QCheckBox(self._aurora_text(key)), key)
+        self.cb_aurora_motion.setChecked(bool(config.get("aurora_motion", True)))
+        self.cb_aurora_motion.toggled.connect(self._aurora_backdrop.set_ambient_motion)
+
+        strength = QSlider(Qt.Horizontal)
+        strength.setRange(0, 100)
+        strength.setSingleStep(5)
+        strength.setMaximumWidth(510)
+        strength.setPageStep(20)
+        try:
+            strength.setValue(int(config.get("aurora_artwork", 100)))
+        except (TypeError, ValueError, OverflowError):
+            strength.setValue(100)
+        self.sl_aurora_artwork = strength
+        key = "aurora.artwork_strength"
+        strength.setAccessibleName(self._aurora_text(key))
+        self._reg_i18n(strength, key, "accessible")
+        display = QLabel(f"{strength.value()}%")
+        display.setObjectName("auroraToolCount")
+        value_row = QHBoxLayout()
+        value_row.addWidget(strength, 1)
+        value_row.addWidget(display)
+        value_row.addStretch(1)
+        strength.valueChanged.connect(lambda value: display.setText(f"{value}%"))
+        strength.valueChanged.connect(self._aurora_backdrop.set_scene_strength)
+        self._reg_form_row(form, self._aurora_text(key), value_row, key)
+        form.addRow(self.cb_aurora_motion)
+        form.addRow(self.cb_glow)
+        layout.addWidget(box)
+
     def _build_settings_appearance_section(self, iv_isl):
         gb_ui = QGroupBox("Облик и поведение")
         self._reg_i18n(gb_ui, "settings.gb.ui", "title")
@@ -210,9 +248,9 @@ class _PanelSettingsSectionsMixin:
         self._reg_form_row(flu, "Язык / Language:", self.cmb_ui_lang, "settings.lbl.ui_lang")
         # v0.9.0: масштаб интерфейса — подгонять экран под себя
         self.cmb_scale = QComboBox()
-        self.cmb_scale.addItems(["90 %", "100 %", "110 %", "125 %"])
-        _scale_now = int(self.cfg.get("ui", {}).get("scale", 100))
-        self.cmb_scale.setCurrentIndex({90: 0, 100: 1, 110: 2, 125: 3}.get(_scale_now, 1))
+        for scale in sorted({90, 100, 110, 125, self._ui_scale}):
+            self.cmb_scale.addItem(f"{scale} %", scale)
+        self.cmb_scale.setCurrentIndex(self.cmb_scale.findData(self._ui_scale))
         _no_wheel(self.cmb_scale)
         self.cmb_scale.setToolTip("Масштаб интерфейса: крупнее текст и кнопки — для "
                                   "удобства, мельче — чтобы всё влезало. Применяется сразу.")
@@ -323,12 +361,6 @@ class _PanelSettingsSectionsMixin:
             self._refresh_persona_combo()
         except Exception:
             pass
-        # v0.9.1: свет рядом с курсором (наш вариант огонька, как у Киры)
-        self.cb_glow = QCheckBox("Мягкое свечение рядом с курсором (наш фирменный «огонёк»)")
-        self.cb_glow.setChecked(bool(self.cfg.get("ui", {}).get("cursor_glow", True)))
-        self.cb_glow.setToolTip("Светлое пятно в фиолете Ной мягко едет за курсором.")
-        self._reg_i18n(self.cb_glow, "settings.cb.glow", "text")
-        flu.addRow(self.cb_glow)
         # v0.9.2: облачко уведомления у аватара (висит до закрытия)
         self.cb_bubble = QCheckBox("Уведомления облачком у аватара — висят, пока сам не закроешь (✕)")
         self.cb_bubble.setChecked(bool(self.cfg.get("ui", {}).get("notify_bubble", True)))
@@ -479,13 +511,16 @@ class _PanelSettingsSectionsMixin:
         self._reg_i18n(btn_teach_go, "settings.btn.teach_start", "text")
         _isl_btns.addWidget(btn_teach_go)
 
-        btn_mob_open = QPushButton("📱 Открыть мобильный пульт (LAN / QR)")
+        btn_mob_open = QPushButton("Открыть мобильный пульт (LAN / QR)")
         btn_mob_open.setObjectName("ghost")
         btn_mob_open.setCursor(Qt.PointingHandCursor)
         btn_mob_open.clicked.connect(self._open_mobile_remote_clicked)
         self._reg_i18n(btn_mob_open, "settings.btn.mobile_open", "text")
         _isl_btns.addWidget(btn_mob_open)
-        btn_api_key = QPushButton("🔑 Создать API-ключ Noah для приложений")
+        btn_api_key = QPushButton("Создать API-ключ Noah для приложений")
+        key_icon = _qicon("lock")
+        if key_icon is not None:
+            btn_api_key.setIcon(key_icon)
         btn_api_key.setObjectName("ghost")
         btn_api_key.setCursor(Qt.PointingHandCursor)
         btn_api_key.clicked.connect(self._create_noah_external_api_key)

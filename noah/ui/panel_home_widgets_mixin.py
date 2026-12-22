@@ -290,7 +290,7 @@ class _PanelHomeWidgetsMixin:
                     if msg.get("ok", True) and msg.get("level") is not None:
                         self.island.model.push_hud(
                             "🔊", f"Громкость {int(msg['level'])}%", "Колесо мыши по Островку",
-                            ttl_sec=2.0, accent="#38BDF8",
+                            ttl_sec=2.0, accent="#d8aff4",
                         )
                     else:
                         error = str(msg.get("error") or msg.get("message") or "Не удалось изменить громкость.")
@@ -346,7 +346,7 @@ class _PanelHomeWidgetsMixin:
                         str(hd.get("title") or "Ной"),
                         str(hd.get("text") or ""),
                         ttl_sec=float(hd.get("ttl_sec") or 2.4),
-                        accent=str(hd.get("accent") or "#38BDF8"),
+                        accent=str(hd.get("accent") or "#d8aff4"),
                     )
                 self.island.refresh_display()
             except Exception:

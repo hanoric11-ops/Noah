@@ -230,10 +230,10 @@ class _PanelBusDispatchMixin:
                 "thinking": ("#c7d2fe", "rgba(129, 140, 248, 0.16)", "rgba(129, 140, 248, 0.42)"),
                 "acting": ("#fde68a", "rgba(245, 158, 11, 0.16)", "rgba(245, 158, 11, 0.42)"),
                 "listening": ("#6ee7b7", "rgba(16, 185, 129, 0.18)", "rgba(16, 185, 129, 0.45)"),
-                "speaking": ("#a5f3fc", "rgba(6, 182, 212, 0.18)", "rgba(56, 189, 248, 0.45)"),
+                "speaking": ("#efdcff", "rgba(168, 111, 208, 0.18)", "rgba(216, 175, 244, 0.45)"),
                 "waiting_confirm": ("#fbcfe8", "rgba(244, 114, 182, 0.18)", "rgba(244, 114, 182, 0.45)"),
                 "offline": ("#fca5a5", "rgba(239, 68, 68, 0.16)", "rgba(239, 68, 68, 0.40)"),
-            }.get(state, ("#a5f3fc", "rgba(6, 182, 212, 0.14)", "rgba(56, 189, 248, 0.36)"))
+            }.get(state, ("#efdcff", "rgba(168, 111, 208, 0.14)", "rgba(216, 175, 244, 0.36)"))
             self.titlebar.status_pill.setText(f"● {label}" if state == "idle" else f"◌ {label}")
             self.titlebar.status_pill.setStyleSheet(
                 f"background: {_pill_style[1]}; border: 1px solid {_pill_style[2]}; "
@@ -247,7 +247,7 @@ class _PanelBusDispatchMixin:
             self.rc_state.setStyleSheet("color:#34d399; font-weight:600;")
         else:
             self.rc_state.setText(f"● {label}")
-            self.rc_state.setStyleSheet("color:#38bdf8; font-weight:600;")
+            self.rc_state.setStyleSheet("color:#d8aff4; font-weight:600;")
         if detail:
             self.status_label.setToolTip(detail)
         if self.avatar:

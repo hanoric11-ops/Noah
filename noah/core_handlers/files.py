@@ -13,7 +13,9 @@ def handle_files(core: Any, bus: Any, message: dict) -> None:
         if msg_type == "files.status":
             bus.send({"type": "files.status", "status": _r.get("status", {})})
         else:
-            bus.send({"type": "files.results", **_r})
+            request_id = message.get("request_id")
+            correlation = {"request_id": request_id} if isinstance(request_id, str) and request_id else {}
+            bus.send({"type": "files.results", **_r, **correlation})
             if msg_type == "files.rescan":
                 bus.send({"type": "files.status", "status": _r.get("status", {})})
                 bus.send(core._stats_payload())

@@ -1,17 +1,36 @@
 """ Panelchatinputmixin feature mixin."""
 from __future__ import annotations
 
-from noah import APP_NAME
+from noah import APP_NAME, i18n as i18nmod
 from pathlib import Path
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QFileDialog, QPushButton
 import time
 from noah import voice_engine as ve
+from noah.ui.panel_helpers import _qicon
+
+
+_ATTACHMENT_LIMIT = 6
 
 
 class _PanelChatInputMixin:
     """Panel implementation for chat, proactive UI, and session workflows."""
 
-    def _attach_files_clicked(self) -> None:
+    def _clear_aurora_profile_draft(self) -> None:
+        """Unsent text, files and filters must not carry into another profile."""
+        self.input.clear()
+        self._clear_attachments()
+        search = getattr(self, "_aurora_history_search", None)
+        self._sessions = {}
+        for name in ("sessions_list", "recent_list", "home_recent"):
+            widget = getattr(self, name, None)
+            if widget is not None:
+                widget.clear()
+        if search is not None:
+            search.clear()
+            self._filter_aurora_history("")
+
+    def _attach_files_clicked(self) -> bool:
         try:
             paths, _ = QFileDialog.getOpenFileNames(
                 self,
@@ -21,43 +40,92 @@ class _PanelChatInputMixin:
             )
         except Exception:
             paths = []
-        if paths:
-            self._add_attachments(paths)
+        return self._add_attachments(paths) if paths else False
 
-    def _add_attachments(self, paths: list[str]) -> None:
+    @staticmethod
+    def _attachment_is_available(path: str) -> bool:
+        try:
+            return bool(path) and Path(path).is_file()
+        except (OSError, ValueError):
+            return False
+
+    def _add_attachments(self, paths: list[str]) -> bool:
         existing = {a.get("path") for a in self._pending_attachments}
+        added = False
+        limit_reached = False
         for raw in paths:
-            p_str = str(raw or "").strip()
-            if not p_str or p_str in existing:
+            p = Path(str(raw or "").strip())
+            path = str(p)
+            if path in existing or not self._attachment_is_available(path):
                 continue
-            p = Path(p_str)
-            if not p.is_file():
-                continue
-            self._pending_attachments.append({"path": str(p), "name": p.name})
-            existing.add(str(p))
-            if len(self._pending_attachments) >= 6:
+            if len(self._pending_attachments) >= _ATTACHMENT_LIMIT:
+                limit_reached = True
                 break
-        self._refresh_attach_bar()
+            self._pending_attachments.append({"path": path, "name": p.name})
+            existing.add(path)
+            added = True
+        if added:
+            self._refresh_attach_bar()
+        if limit_reached:
+            self._toast(APP_NAME, self._aurora_text("aurora.attach_limit"), 3200)
+        return added
 
     def _clear_attachments(self) -> None:
         self._pending_attachments.clear()
         self._refresh_attach_bar()
 
+    def _remove_attachment(self, path: str) -> None:
+        self._pending_attachments[:] = [item for item in self._pending_attachments if item.get("path") != path]
+        self._refresh_attach_bar()
+        self.input.setFocus(Qt.OtherFocusReason)
+
     def _refresh_attach_bar(self) -> None:
-        if not hasattr(self, "attach_bar"):
+        flow = getattr(self, "_aurora_attachment_flow", None)
+        if flow is None:
             return
-        if not self._pending_attachments:
-            self.attach_bar.setVisible(False)
-            self.attach_lbl.setText("")
+        while flow.count():
+            chip = flow.takeAt(0).widget()
+            chip.hide()
+            chip.deleteLater()
+        files = self._pending_attachments
+        if not files:
+            self.attach_bar.hide()
+            self.attach_lbl.clear()
             return
-        names = ", ".join(a.get("name", "файл") for a in self._pending_attachments)
-        self.attach_lbl.setText(f"Прикреплено ({len(self._pending_attachments)}): {names}")
-        self.attach_bar.setVisible(True)
+        lang = getattr(self, "_ui_lang", "ru")
+        self.attach_lbl.setText(i18nmod.tr("aurora.attach_count", lang,
+                                          count=f"{len(files)}/{_ATTACHMENT_LIMIT}"))
+        missing = False
+        close_icon = _qicon("close", 14)
+        for entry in files:
+            path = entry.get("path", "")
+            name = entry.get("name") or Path(path).name
+            chip = QPushButton()
+            chip.setObjectName("auroraAttachment")
+            chip.setProperty("missing", not self._attachment_is_available(path))
+            missing |= chip.property("missing")
+            chip.ensurePolished()
+            label = chip.fontMetrics().elidedText(name, Qt.ElideMiddle, round(180 * self._ui_scale / 100))
+            chip.setText(label.replace("&", "&&") + ("  ×" if close_icon is None else ""))
+            if close_icon is not None:
+                chip.setIcon(close_icon)
+            chip.setCursor(Qt.PointingHandCursor)
+            description = i18nmod.tr("aurora.attach_remove", lang, name=name)
+            chip.setAccessibleName(description)
+            chip.setToolTip(f"{description}\n{path}")
+            chip.clicked.connect(lambda _=False, remove=path: self._remove_attachment(remove))
+            flow.addWidget(chip)
+        self._aurora_attachment_warning.setVisible(missing)
+        self.attach_bar.show()
 
     def _send(self, channel: str | None = None) -> None:
         text = self.input.text().strip()
         atts = list(getattr(self, "_pending_attachments", []) or [])
         if not text and not atts:
+            return
+        if any(not self._attachment_is_available(str(a.get("path") or "")) for a in atts):
+            self._refresh_attach_bar()
+            self._toast(APP_NAME, self._aurora_text("aurora.attach_missing"), 3600)
             return
         self.input.clear()
         self._clear_attachments()

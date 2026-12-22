@@ -5,12 +5,12 @@ import logging
 
 log = logging.getLogger("noah.ui.panel")
 
-from noah.ui.theme import ACCENT, ACCENT_2, ACCENT_TEXT, TEXT2
+from noah.ui.theme import ACCENT_LIGHT, ACCENT_TEXT, BG2, TEXT2
 from noah import APP_NAME, BASE_DIR
 from pathlib import Path
-from PySide6.QtWidgets import QApplication
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QTextEdit
+from PySide6.QtGui import QColor, QDesktopServices, QTextCursor, QTextDocument
+from PySide6.QtCore import QIODevice, QSaveFile, Qt, QUrl
 import html
 import re
 import time
@@ -32,31 +32,17 @@ class _PanelChatRenderMixin:
                      ts: float | None = None, trace: dict | None = None,
                      trace_id: str = "", cards: list[dict] | None = None) -> str:
         t = self._hhmm(ts)
-        vw = 600
-        if hasattr(self, "chat_view") and self.chat_view is not None:
-            try:
-                vw = int(self.chat_view.viewport().width() or self.chat_view.width() or 600)
-            except Exception:
-                vw = 600
-        side_gap = 12 if vw < 420 else 36
         if who == "user":
-            meta = f'<span style="color:#bae6fd;font-size:11px;font-weight:700;">Вы · {t}</span>'
-            body = (f'<div style="margin:7px 4px 7px {side_gap}px; padding:12px 16px; '
-                    f'background-color:#0c233a; '
-                    f'border:1px solid rgba(56,189,248,0.40); '
-                    f'border-radius:16px 16px 4px 16px; line-height:1.45;">'
-                    f'<div style="margin-bottom:4px;">{meta}</div>{self._esc(text)}</div>')
+            meta = f"Вы · {t}"
+            align, fill, ink = "right", "#392748", ACCENT_TEXT
+            extras = ""
         elif who == "stream":
-            # живой ответ: текст появляется по мере генерации (v0.8.0)
-            meta = (f'<span style="color:#38bdf8;font-size:11px;font-weight:600;">Ной · {t} · печатает…</span>')
-            body = (f'<div style="margin:7px {side_gap}px 7px 4px; padding:12px 16px; '
-                    f'background-color:#0b1322; '
-                    f'border:1px solid rgba(6,182,212,0.32); border-left:3px solid {ACCENT}; '
-                    f'border-radius:16px 16px 16px 4px; line-height:1.45;">'
-                    f'<div style="margin-bottom:4px;">{meta}</div>{self._esc(text)}<span style="color:{ACCENT_TEXT};"> ▍</span></div>')
+            meta = f"Ной · {t} · печатает…"
+            align, fill, ink = "left", BG2, ACCENT_LIGHT
+            extras = f'<span style="color:{ACCENT_TEXT};"> ▍</span>'
         else:
-            meta_extra = f" · {html.escape(brain)}" if brain else ""
-            meta = f'<span style="color:{TEXT2};font-size:11px;font-weight:600;">Ной · {t}{meta_extra}</span>'
+            meta = f"Ной · {t}" + (f" · {brain}" if brain else "")
+            align, fill, ink = "left", BG2, TEXT2
             trace_html = ""
             cards_html = ""
             try:
@@ -76,12 +62,16 @@ class _PanelChatRenderMixin:
                     cards_html = render_smart_cards_html(use_cards)
             except Exception:
                 pass
-            body = (f'<div style="margin:7px {side_gap}px 7px 4px; padding:12px 16px; '
-                    f'background-color:#0b1322; '
-                    f'border:1px solid rgba(56,189,248,0.20); border-left:3px solid {ACCENT_2}; '
-                    f'border-radius:16px 16px 16px 4px; line-height:1.45;">'
-                    f'<div style="margin-bottom:4px;">{meta}</div>{self._esc(text)}{trace_html}{cards_html}</div>')
-        return body
+            extras = trace_html + cards_html
+        # QTextDocument draws cell backgrounds and padding reliably, unlike CSS
+        # background/border-radius on divs (which showed up as metadata stripes).
+        width = "61%" if who == "user" else "83%"
+        return (f'<table align="{align}" width="{width}" cellspacing="0" cellpadding="11" '
+                f'style="margin-top:7px; margin-bottom:7px;">'
+                f'<tr><td bgcolor="{fill}">'
+                f'<p style="margin:0 0 4px; color:{ink}; font-size:11px; font-weight:600;">'
+                f'{html.escape(meta)}</p><p style="margin:0;">{self._esc(text)}</p>{extras}'
+                '</td></tr></table>')
 
     def _rebuild_chat_bubbles(self) -> None:
         self._bubbles = [
@@ -150,7 +140,8 @@ class _PanelChatRenderMixin:
             log.debug("chat anchor click error: %s", exc)
 
     def _append_bubble(self, who: str, text: str, brain: str = "", ts: float | None = None,
-                       trace: dict | None = None, cards: list[dict] | None = None) -> None:
+                       trace: dict | None = None, cards: list[dict] | None = None, *,
+                       flush: bool = True) -> None:
         if not hasattr(self, "_chat_records"):
             self._chat_records = []
         trace_id = f"tr-{len(self._chat_records) + 1}-{int((ts or time.time()) * 100) % 100000}" if trace else ""
@@ -167,18 +158,16 @@ class _PanelChatRenderMixin:
         self._bubbles.append(
             self._bubble_html(who, text, brain, ts, trace=trace, trace_id=trace_id, cards=cards)
         )
-        self._flush_chat()
+        if flush:
+            self._flush_chat(follow_new_message=who == "user")
 
-    def _flush_chat(self) -> None:
+    def _flush_chat(self, *, follow_new_message: bool = False) -> None:
         parts = list(self._bubbles)
         if self._stream_text is not None:
             parts.append(self._bubble_html("stream", self._stream_text or "…"))
-        if parts:
-            self.chat_view.setHtml("".join(parts))
-        else:
-            self.chat_view.clear()
-        sb = self.chat_view.verticalScrollBar()
-        sb.setValue(sb.maximum())
+        self._aurora_transcript_match_cache = None
+        self.chat_view.replace_messages("".join(parts), follow_new_message=follow_new_message)
+        self._refresh_aurora_transcript_search(reveal=False)
 
     def _flush_chat_now(self) -> None:
         """v0.30.4: throttled flush — обнуляем флаг, собираем HTML.
@@ -186,6 +175,83 @@ class _PanelChatRenderMixin:
         """
         self._flush_pending = False
         self._flush_chat()
+
+    def _focus_aurora_transcript_search(self) -> None:
+        # Ctrl+F does not take over other sections or the welcome composer.
+        if self.stack.currentIndex() != self.PAGE_CHAT or self._aurora_welcome:
+            return
+        self._aurora_transcript_find.show()
+        self._aurora_transcript_query.setFocus(Qt.ShortcutFocusReason)
+        self._aurora_transcript_query.selectAll()
+        self._refresh_aurora_transcript_search(reveal=False)
+
+    def _close_aurora_transcript_search(self, *, restore_focus: bool = True) -> None:
+        bar = getattr(self, "_aurora_transcript_find", None)
+        if bar is None or bar.isHidden():
+            return
+        bar.hide()
+        self._aurora_transcript_query.clear()
+        self._aurora_transcript_match_cache = None
+        self.chat_view.setExtraSelections([])
+        self._aurora_transcript_position = None
+        if restore_focus:
+            self.chat_view.setFocus(Qt.ShortcutFocusReason)
+
+    def _aurora_transcript_query_changed(self, _text: str) -> None:
+        self._aurora_transcript_position = None
+        self._refresh_aurora_transcript_search(reveal=True)
+
+    def _refresh_aurora_transcript_search(self, *, reveal: bool, step: int = 0) -> None:
+        bar = getattr(self, "_aurora_transcript_find", None)
+        if bar is None or bar.isHidden():
+            return
+        query = self._aurora_transcript_query.text().strip()
+        doc = self.chat_view.document()
+        found = QTextCursor()
+        location = self._aurora_transcript_position
+        flags = QTextDocument.FindBackward if step < 0 else QTextDocument.FindFlag(0)
+        if query:
+            if location is None:
+                start = doc.characterCount() - 1 if step < 0 else 0
+            else:
+                start = location[1] if step > 0 else location[0]
+            found = doc.find(query, min(start, doc.characterCount() - 1), flags)
+            if found.isNull():
+                edge = doc.characterCount() - 1 if step < 0 else 0
+                found = doc.find(query, edge, flags)
+        match = not found.isNull()
+        self._aurora_transcript_previous.setEnabled(match)
+        self._aurora_transcript_next.setEnabled(match)
+        self._aurora_transcript_no_match.setVisible(bool(query) and not match)
+        self._aurora_transcript_position = (found.selectionStart(), found.selectionEnd()) if match else None
+        counter = self._aurora_transcript_counter
+        counter.setVisible(match)
+        if match:
+            cache = self._aurora_transcript_match_cache
+            if cache is None or cache[:2] != (query, doc.revision()):
+                positions = {}
+                cursor = doc.find(query)
+                while not cursor.isNull() and len(positions) < 500:
+                    positions[cursor.selectionStart()] = len(positions) + 1
+                    cursor = doc.find(query, cursor.selectionEnd())
+                cache = (query, doc.revision(), positions, not cursor.isNull())
+                self._aurora_transcript_match_cache = cache
+            _, _, positions, more = cache
+            ordinal = positions.get(found.selectionStart(), "…")
+            counter.setText(f"{ordinal} / {len(positions)}{'+' if more else ''}")
+            highlight = QTextEdit.ExtraSelection()
+            highlight.cursor = found
+            highlight.format.setBackground(QColor("#ba96d6"))
+            highlight.format.setForeground(QColor("#201526"))
+            self.chat_view.setExtraSelections([highlight])
+            if reveal:
+                self.chat_view.pause_following_layout()
+                cursor = QTextCursor(found)
+                cursor.clearSelection()
+                self.chat_view.setTextCursor(cursor)
+                self.chat_view.ensureCursorVisible()
+        else:
+            self.chat_view.setExtraSelections([])
 
     def _clear_chat(self) -> None:
         self._bubbles = []
@@ -202,12 +268,14 @@ class _PanelChatRenderMixin:
         self._voice_stream_spoken = False
         self._flush_pending = False
         self.chat_view.clear()
+        self._close_aurora_transcript_search(restore_focus=False)
         self._set_chat_followups([])
         self._last_artifact_raw = ""
         if hasattr(self, "artifact_view") and self.artifact_view is not None:
             self.artifact_view.clear()
         if hasattr(self, "artifact_panel") and self.artifact_panel is not None:
             self.artifact_panel.setVisible(False)
+        self._sync_aurora_artifact_actions()
 
     def _relayout_chat_split(self) -> None:
         sp = getattr(self, "chat_split", None)
@@ -219,31 +287,88 @@ class _PanelChatRenderMixin:
         self_w = self.width() if hasattr(self, "width") else 0
         if not isinstance(sp_w, (int, float)) or not isinstance(self_w, (int, float)):
             return
-        w = sp_w if sp_w > 0 else max(300, self_w - 480)
-        want_ori = Qt.Vertical if w < 620 else Qt.Horizontal
+        panel = getattr(self, "_chat_panel", None)
+        width = panel.width() if panel is not None else sp_w
+        width = width if width > 0 else max(300, self_w - 480)
+        # Reserve useful reading widths for both panes (and scale with the UI).
+        threshold = round(720 * max(.8, getattr(self, "_ui_scale", 100) / 100))
+        want_ori = Qt.Vertical if width < threshold else Qt.Horizontal
         if sp.orientation() != want_ori:
             sp.setOrientation(want_ori)
             if want_ori == Qt.Vertical:
                 sp.setSizes([320, 220])
             else:
                 sp.setSizes([720, 320])
-            if getattr(self, "_chat_records", None):
-                self._rebuild_chat_bubbles()
-                self._flush_chat()
 
     def _toggle_artifact_panel(self) -> None:
         if hasattr(self, "artifact_panel"):
-            self.artifact_panel.setVisible(not self.artifact_panel.isVisible())
+            self.artifact_panel.setVisible(self.artifact_panel.isHidden())
             self._relayout_chat_split()
-            if getattr(self, "_chat_records", None):
-                self._rebuild_chat_bubbles()
-                self._flush_chat()
+
+    def _close_aurora_artifact_panel(self) -> None:
+        self.artifact_panel.hide()
+        self.artifact_toggle_btn.setFocus(Qt.ShortcutFocusReason)
+
+    def _sync_aurora_artifact_actions(self) -> None:
+        empty = getattr(self, "_aurora_artifact_empty", None)
+        if empty is None:
+            return
+        available = bool(self._last_artifact_raw)
+        empty.setVisible(not available)
+        self.artifact_view.setVisible(available)
+        for button in self._aurora_artifact_actions:
+            button.setEnabled(available)
+
+    def _copy_aurora_artifact(self) -> None:
+        raw = self._last_artifact_raw
+        if raw:
+            QApplication.clipboard().setText(raw)
+            self._toast(APP_NAME, self._aurora_text("aurora.artifact_copied"), 2600)
+
+    def _aurora_export_records(self):
+        for record in getattr(self, "_chat_records", ()):
+            role = record.get("who")
+            text = str(record.get("text") or "")
+            if role in ("user", "assistant", "noah") and text.strip():
+                yield role, text, record.get("ts")
+
+    def _aurora_transcript_text(self) -> str:
+        blocks = []
+        for role, text, timestamp in self._aurora_export_records():
+            label = self._aurora_text("aurora.export_user") if role == "user" else APP_NAME
+            try:
+                stamp = f" · {self._hhmm(timestamp)}" if timestamp is not None else ""
+            except (TypeError, ValueError, OverflowError, OSError):
+                stamp = ""
+            blocks.append(f"{label}{stamp}\n{text}")
+        return "\n\n".join(blocks) + ("\n" if blocks else "")
+
+    def _copy_aurora_transcript(self) -> None:
+        text = self._aurora_transcript_text()
+        if text:
+            QApplication.clipboard().setText(text)
+            self._toast(APP_NAME, self._aurora_text("aurora.export_copied"), 2600)
+
+    def _save_aurora_transcript(self) -> None:
+        text = self._aurora_transcript_text()
+        if not text:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, self._aurora_text("aurora.export_save"),
+                                              "Noah-chat.txt", "*.txt")
+        if not path:
+            return
+        output = QSaveFile(path)
+        data = text.encode("utf-8")
+        if not output.open(QIODevice.WriteOnly) or output.write(data) != len(data) or not output.commit():
+            QMessageBox.warning(self, APP_NAME, self._aurora_text("aurora.export_error"))
+            return
+        self._toast(APP_NAME, self._aurora_text("aurora.export_saved"), 2600)
 
     def _copy_last_reply(self) -> None:
         """Скопировать последний ответ Ноя в буфер обмена."""
         last_txt = ""
         for rec in reversed(getattr(self, "_chat_records", []) or []):
-            if str(rec.get("who") or "") == "noah" and str(rec.get("text") or "").strip():
+            if rec.get("who") in ("noah", "assistant") and str(rec.get("text") or "").strip():
                 last_txt = str(rec.get("text") or "").strip()
                 break
         if not last_txt:
@@ -264,16 +389,17 @@ class _PanelChatRenderMixin:
         m = re.search(r"```([a-zA-Z0-9_+#.-]*)[ \t]*\r?\n([\s\S]*?)```", raw)
         art = ""
         if m:
-            art = m.group(2).strip()
+            art = m.group(2).rstrip("\r\n")
         elif re.search(r"<svg[\s>][\s\S]*?</svg>|<!doctype\s+html|<html[\s>][\s\S]*?</html>", raw, re.I):
             art = raw
-        if not art:
+        if not art.strip():
             return
         self._last_artifact_raw = art
         if "<html" in art.lower() or "<svg" in art.lower():
             self.artifact_view.setHtml(art)
         else:
             self.artifact_view.setPlainText(art)
+        self._sync_aurora_artifact_actions()
         self.artifact_panel.setVisible(True)
         self._relayout_chat_split()
 

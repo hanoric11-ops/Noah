@@ -1,17 +1,38 @@
 """ Panelshellcontrolsmixin feature mixin."""
 from __future__ import annotations
 
+from noah.ui.settings_search import catalog_search_text
 from noah.ui.theme import ACCENT, ACCENT_LIGHT
-from noah import APP_NAME, __version__
+from noah import APP_NAME, RESOURCE_DIR, __version__
 from noah.ui.panel_helpers import sphere_pixmap, FlowLayout, _qicon
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QFrame, QScrollArea
-from PySide6.QtGui import QIcon, QColor, QCursor
-from PySide6.QtCore import Qt, QTimer, QSize
+from noah.ui.icons import qicon
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QFrame, QScrollArea, QLineEdit, QMenu, QToolButton, QButtonGroup
+from PySide6.QtGui import QAction, QIcon, QColor, QCursor, QPixmap, QShortcut
+from PySide6.QtCore import Qt, QTimer, QSize, QPoint
 from noah import i18n as i18nmod
 
 
 class _PanelShellControlsMixin:
     """Panel methods for shellcontrols controls."""
+
+    PAGE_AURORA = 22
+    PAGE_AURORA_TOOLS = 23
+
+    # Complete catalog; group identity and translation key travel together.
+    _ALL_GROUPS_SPEC = (
+        ("nav.group.noah", ((0, "home", "Командный центр"), (1, "chat", "Диалог"))),
+        ("nav.group.personal", ((7, "users", "Пользователи"), (20, "sparkle", "Персонаж"),
+                    (3, "memory", "Память"), (8, "contact", "Контакты"))),
+        ("nav.group.tools", ((2, "clock", "Напоминания"), (9, "puzzle", "Навыки"),
+                         (10, "folder", "Проекты"), (11, "folder", "Проводник"),
+                         (4, "zap", "Действия"))),
+        ("nav.group.pro", ((13, "image", "Студия"), (14, "code", "Приложения"),
+                          (15, "globe", "Архитектура"), (16, "shield", "Безопасность"),
+                          (17, "play", "Авто и Офис"), (18, "search", "Поиск и Агенты"),
+                          (19, "sparkle", "Разум PRO"))),
+        ("nav.group.system", ((6, "journal", "Журнал"), (5, "settings", "Настройки"),
+                      (12, "brain", "Разум"), (21, "lifebuoy", "Поддержка"))),
+    )
 
     def _glow_follow_cursor(self) -> None:
         g = self.glow
@@ -73,21 +94,6 @@ class _PanelShellControlsMixin:
         nv = QVBoxLayout(nav_content)
         nv.setContentsMargins(0, 0, 0, 0)
         nv.setSpacing(4)
-        # Полный каталог 22 подстраниц (контракт для поиска и тестов)
-        _ALL_GROUPS_SPEC = (
-            ("НОЙ", ((0, "home", "Командный центр"), (1, "chat", "Диалог"))),
-            ("ЛИЧНОЕ", ((7, "users", "Пользователи"), (20, "sparkle", "Персонаж"),
-                        (3, "memory", "Память"), (8, "contact", "Контакты"))),
-            ("ИНСТРУМЕНТЫ", ((2, "clock", "Напоминания"), (9, "puzzle", "Навыки"),
-                             (10, "folder", "Проекты"), (11, "folder", "Проводник"),
-                             (4, "zap", "Действия"))),
-            ("СТУДИЯ И PRO", ((13, "image", "Студия"), (14, "code", "Приложения"),
-                              (15, "globe", "Архитектура"), (16, "shield", "Безопасность"),
-                              (17, "play", "Авто и Офис"), (18, "search", "Поиск и Агенты"),
-                              (19, "sparkle", "Разум PRO"))),
-            ("СИСТЕМА", ((6, "journal", "Журнал"), (5, "settings", "Настройки"),
-                          (12, "brain", "Разум"), (21, "lifebuoy", "Поддержка"))),
-        )
         # Понятные 8 хабов в боковом рельсе + подвкладки сверху справа
         self._hub_subpages: dict[int, list[tuple[int, str, str]]] = {
             0: [(0, "home", "Командный центр")],
@@ -117,7 +123,6 @@ class _PanelShellControlsMixin:
                                          (12, "brain", "Разум и Щит"))),
             ("СИСТЕМА", ((5, "settings", "Настройки"), (6, "journal", "Система"))),
         )
-        self._all_groups_spec = _ALL_GROUPS_SPEC
         self._nav_group_labels: list[QLabel] = []
         for group, items in groups:
             cap = QLabel(group)
@@ -177,6 +182,525 @@ class _PanelShellControlsMixin:
         self._glow_on = False
         self._glow_timer.start()
         return bar
+
+    def _aurora_text(self, key: str) -> str:
+        return i18nmod.tr(key, getattr(self, "_ui_lang", "ru"))
+
+    def _build_aurora_page(self) -> QWidget:
+        page = QFrame()
+        page.setObjectName("auroraHome")
+        scene = RESOURCE_DIR / "assets" / "aurora" / "scene.jpg"
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(50, 16, 32, 20)
+        layout.addStretch()
+        row = QHBoxLayout()
+        row.setSpacing(16)
+        row.addStretch(1)
+        content = QVBoxLayout()
+        content.setSpacing(20)
+        greeting = self._reg_i18n(QLabel(self._aurora_text("aurora.greeting")), "aurora.greeting")
+        greeting.setObjectName("auroraGreeting")
+        greeting.setWordWrap(True)
+        intro = QVBoxLayout()
+        intro.setSpacing(4)
+        intro.addWidget(greeting)
+        subtitle = self._reg_i18n(QLabel(), "aurora.welcome_hint")
+        subtitle.setText(self._aurora_text("aurora.welcome_hint"))
+        subtitle.setObjectName("auroraWelcomeHint")
+        subtitle.setWordWrap(True)
+        intro.addWidget(subtitle)
+        content.addLayout(intro)
+        self._aurora_composer_slot = QVBoxLayout()
+        self._aurora_composer_slot.setContentsMargins(0, 0, 0, 0)
+        content.addLayout(self._aurora_composer_slot)
+        shortcuts = QWidget()
+        shortcut_layout = FlowLayout(shortcuts, margin=0, spacing=8, center_rows=True)
+        for key, icon, callback in (
+            ("aurora.open_file", "folder", self._aurora_attach),
+            ("aurora.create_task", "clock", self._aurora_task),
+            ("aurora.model", "brain", self._aurora_pick_model),
+        ):
+            button = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
+            button.setObjectName("auroraQuick")
+            image = _qicon(icon)
+            if image is not None:
+                button.setIcon(image)
+            button.clicked.connect(callback)
+            shortcut_layout.addWidget(button)
+        content.addWidget(shortcuts)
+        row.addLayout(content, 8)
+        if scene.is_file():
+            row.addStretch(6)
+        else:
+            emblem = QLabel()
+            art = QPixmap(str(RESOURCE_DIR / "assets" / "aurora" / "companion.png"))
+            emblem.setPixmap(sphere_pixmap(136) if art.isNull() else art.scaled(
+                220, 220, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            emblem.setAlignment(Qt.AlignCenter)
+            row.addWidget(emblem, 4)
+        layout.addLayout(row)
+        layout.addStretch()
+        return page
+
+    def _set_aurora_dialogue(self, welcome: bool) -> None:
+        """The greeting and transcript share one page and one real composer."""
+        if getattr(self, "_aurora_welcome", None) == welcome:
+            return
+        focus = self.input.hasFocus()
+        self._aurora_welcome = welcome
+        slot = self._aurora_composer_slot if welcome else self._conversation_composer_slot
+        slot.addWidget(self._chat_composer)
+        self._aurora_dialogue_view.setCurrentWidget(
+            self._aurora_welcome_page if welcome else self._aurora_conversation_page)
+        self._chat_composer.show()
+        for button in (self.attach_btn, self.dictate_chat_btn):
+            button.setVisible(not welcome)
+        self._style_aurora_composer()
+        if focus:
+            self.input.setFocus()
+
+    def _style_aurora_composer(self) -> None:
+        welcome = bool(getattr(self, "_aurora_welcome", False))
+        label = self._aurora_text("aurora.placeholder" if welcome else "chat.placeholder")
+        self.input.setObjectName("auroraInput" if welcome else "auroraChatInput")
+        self.input.setPlaceholderText(label)
+        self.input.setAccessibleName(label)
+        self.send_btn.setText("" if welcome else self._aurora_text("btn.send"))
+        self._resize_aurora_send_button()
+        icons = getattr(self, "_aurora_send_icons", None)
+        if icons is None:
+            icons = self._aurora_send_icons = {}
+        if welcome not in icons:
+            icons[welcome] = qicon("arrow-right" if welcome else "send", 19, "#422d56")
+        icon = icons[welcome]
+        if icon is not None and icon.cacheKey() != self.send_btn.icon().cacheKey():
+            self.send_btn.setIcon(icon)
+        self.send_btn.setAccessibleName(self._aurora_text("aurora.send"))
+        self.send_btn.setToolTip(self._aurora_text("aurora.send"))
+
+    def _send_from_composer(self) -> None:
+        if getattr(self, "_aurora_welcome", False):
+            self._aurora_send()
+        else:
+            self._send()
+
+    def _focus_aurora_start(self) -> None:
+        self._switch_page(self.PAGE_AURORA)
+        self._aurora_input.setFocus()
+
+    def _focus_aurora_chat(self) -> None:
+        self._switch_page(self.PAGE_CHAT)
+        self.input.setFocus()
+
+    def _aurora_send(self) -> None:
+        if self._pending_attachments:
+            # Keep the explicit review step before a welcome draft sends files.
+            self._switch_page(self.PAGE_CHAT)
+            self.input.setFocus()
+            return
+        if self._aurora_input.text().strip():
+            self._send()
+
+    def _aurora_attach(self) -> None:
+        if self._attach_files_clicked():
+            self._switch_page(self.PAGE_CHAT)
+        self.input.setFocus()
+
+    def _aurora_task(self) -> None:
+        self._switch_page(self.PAGE_HOME)
+        self._home_widgets_switch_mode("tasks")
+        self.home_task_input.setFocus()
+
+    def _aurora_pick_model(self) -> None:
+        self._switch_page(self.PAGE_CHAT)
+        self.chat_model_cb.setFocus()
+        self.chat_model_cb.showPopup()
+
+    def _build_aurora_tool_starters(self) -> QWidget:
+        panel = QWidget()
+        box = QVBoxLayout(panel)
+        box.setContentsMargins(0, 0, 0, 0)
+        key = "aurora.tools_starters"
+        heading = self._reg_i18n(QLabel(self._aurora_text(key)), key)
+        heading.setObjectName("groupTitle")
+        box.addWidget(heading)
+        cards = FlowLayout(spacing=10, center_rows=True)
+        self._aurora_starter_buttons = {}
+        for page, icon, key in (
+            (self.PAGE_FILES, "folder", "aurora.starter_files"),
+            (self.PAGE_REMIND, "clock", "aurora.starter_reminders"),
+            (self.PAGE_STUDIO, "image", "aurora.starter_studio"),
+        ):
+            button = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
+            button.setObjectName("auroraStarter")
+            button.setCursor(Qt.PointingHandCursor)
+            image = _qicon(icon, 32)
+            if image is not None:
+                button.setIcon(image)
+                size = round(24 * self._ui_scale / 100)
+                button.setIconSize(QSize(size, size))
+            button.clicked.connect(lambda _checked=False, target=page: self._switch_page(target))
+            cards.addWidget(button)
+            self._aurora_starter_buttons[page] = button
+        box.addLayout(cards)
+        return panel
+
+    def _build_aurora_tools_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(26, 18, 26, 0)
+        layout.setSpacing(12)
+        title = self._reg_i18n(QLabel(self._aurora_text("aurora.tools")), "aurora.tools")
+        title.setObjectName("page")
+        header = QHBoxLayout()
+        heading = QVBoxLayout()
+        heading.setSpacing(3)
+        heading.addWidget(title)
+        key = "aurora.tools_intro"
+        intro = self._reg_i18n(QLabel(self._aurora_text(key)), key)
+        intro.setObjectName("pageSub")
+        intro.setWordWrap(True)
+        heading.addWidget(intro)
+        header.addLayout(heading, 1)
+        self._aurora_tools_count = QLabel()
+        self._aurora_tools_count.setObjectName("auroraToolCount")
+        header.addWidget(self._aurora_tools_count, 0, Qt.AlignTop)
+        layout.addLayout(header)
+        search = self._reg_i18n(QLineEdit(), "aurora.tools_search", "placeholder")
+        search.setPlaceholderText(self._aurora_text("aurora.tools_search"))
+        self._reg_i18n(search, "aurora.tools_search", "accessible")
+        search.setAccessibleName(search.placeholderText())
+        search.setClearButtonEnabled(True)
+        self._aurora_tools_search = search
+        layout.addWidget(search)
+        categories = FlowLayout(margin=0, spacing=6, center_rows=True)
+        self._aurora_tools_categories = QButtonGroup(page)
+        for index, key in enumerate(("aurora.tools_all", *(key for key, _ in self._ALL_GROUPS_SPEC))):
+            button = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
+            button.setObjectName("auroraCategory")
+            button.setCheckable(True)
+            self._aurora_tools_categories.addButton(button, index)
+            categories.addWidget(button)
+        self._aurora_tools_categories.button(0).setChecked(True)
+        layout.addLayout(categories)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        content = QWidget()
+        listing = QVBoxLayout(content)
+        listing.setContentsMargins(0, 0, 10, 0)
+        listing.setSpacing(12)
+        self._aurora_tool_starters = self._build_aurora_tool_starters()
+        listing.addWidget(self._aurora_tool_starters)
+        recent = QFrame()
+        recent.setObjectName("auroraToolGroup")
+        self._aurora_recent_group = recent
+        self._aurora_recent_pages: list[int] = []
+        recent_box = QVBoxLayout(recent)
+        key = "aurora.tools_recent"
+        recent_heading = self._reg_i18n(QLabel(self._aurora_text(key)), key)
+        recent_heading.setObjectName("groupTitle")
+        recent_box.addWidget(recent_heading)
+        recent_flow = FlowLayout(margin=0, spacing=8)
+        self._aurora_recent_buttons = []
+        for slot in range(4):
+            button = QPushButton()
+            button.setObjectName("auroraTool")
+            button.clicked.connect(lambda _=False, index=slot: self._open_recent_aurora_tool(index))
+            recent_flow.addWidget(button)
+            self._aurora_recent_buttons.append(button)
+        recent_box.addLayout(recent_flow)
+        listing.addWidget(recent)
+        self._aurora_tool_buttons = {}
+        self._aurora_tool_groups = []
+        self._aurora_tool_search_cache = {}
+        for group_key, pages in self._ALL_GROUPS_SPEC:
+            group = QFrame()
+            group.setObjectName("auroraToolGroup")
+            box = QVBoxLayout(group)
+            heading = self._reg_i18n(QLabel(self._aurora_text(group_key)), group_key)
+            heading.setObjectName("groupTitle")
+            box.addWidget(heading)
+            flow = FlowLayout(margin=0, spacing=8)
+            buttons = []
+            for page_id, icon, fallback in pages:
+                if page_id in (self.PAGE_CHAT, self.PAGE_SETTINGS):
+                    continue
+                key = self._PAGE_I18N_KEYS.get(page_id)
+                button = QPushButton(self._aurora_text(key) if key else fallback)
+                if key:
+                    self._reg_i18n(button, key)
+                button.setObjectName("auroraTool")
+                image = _qicon(icon)
+                if image is not None:
+                    button.setIcon(image)
+                button.clicked.connect(lambda _=False, idx=page_id: self._switch_page(idx))
+                flow.addWidget(button)
+                buttons.append((page_id, button))
+                self._aurora_tool_buttons[page_id] = button
+            box.addLayout(flow)
+            listing.addWidget(group)
+            self._aurora_tool_groups.append((group, heading, buttons))
+        empty_card = QFrame()
+        empty_card.setObjectName("auroraToolGroup")
+        self._aurora_tools_empty_card = empty_card
+        empty_layout = QVBoxLayout(empty_card)
+        empty_layout.setContentsMargins(16, 20, 16, 20)
+        self._aurora_tools_empty = self._reg_i18n(
+            QLabel(self._aurora_text("aurora.tools_empty")), "aurora.tools_empty")
+        self._aurora_tools_empty.setAlignment(Qt.AlignCenter)
+        empty_layout.addWidget(self._aurora_tools_empty)
+        clear_key = "aurora.tools_reset"
+        self._aurora_tools_reset = self._reg_i18n(QPushButton(self._aurora_text(clear_key)), clear_key)
+        self._aurora_tools_reset.setObjectName("auroraTool")
+        self._aurora_tools_reset.clicked.connect(self._reset_aurora_tools_search)
+        empty_layout.addWidget(self._aurora_tools_reset, 0, Qt.AlignHCenter)
+        listing.addWidget(empty_card)
+        listing.addStretch()
+        scroll.setWidget(content)
+        layout.addWidget(scroll, 1)
+        actions = FlowLayout(margin=0, spacing=8)
+        for key, name, handler in (
+            ("aurora.classic", "classic", self._set_aurora_classic_menu),
+            ("aurora.controls", "controls", lambda visible: self._command_dock.setVisible(visible)),
+        ):
+            button = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
+            button.setObjectName("ghost")
+            button.setCheckable(True)
+            button.clicked.connect(handler)
+            actions.addWidget(button)
+            setattr(self, f"_aurora_tools_{name}", button)
+        profiles = self._reg_i18n(QPushButton(self._aurora_text("aurora.switch_profile")), "aurora.switch_profile")
+        profiles.setObjectName("ghost")
+        profile_menu = QMenu(profiles)
+
+        def load_profiles() -> None:
+            profile_menu.clear()
+            self._populate_profile_menu(profile_menu)
+
+        profile_menu.aboutToShow.connect(load_profiles)
+        profiles.setMenu(profile_menu)
+        actions.addWidget(profiles)
+        layout.addLayout(actions)
+        search.textChanged.connect(self._filter_aurora_tools)
+        self._aurora_tools_categories.idToggled.connect(
+            lambda _index, checked: checked and self._filter_aurora_tools(search.text()))
+        search.returnPressed.connect(self._open_single_aurora_tool)
+        reset = QShortcut(Qt.Key_Escape, search)
+        reset.setContext(Qt.WidgetShortcut)
+        reset.activated.connect(self._reset_aurora_tools_search)
+        first = QShortcut(Qt.Key_Down, search)
+        first.setContext(Qt.WidgetShortcut)
+        first.activated.connect(self._focus_first_aurora_tool)
+        self._aurora_tools_scroll = scroll
+        self._filter_aurora_tools("")
+        return page
+
+    def _reset_aurora_tools_search(self) -> None:
+        self._aurora_tools_categories.button(0).setChecked(True)
+        self._aurora_tools_search.clear()
+        self._aurora_tools_search.setFocus()
+
+    def _focus_aurora_tools(self) -> None:
+        self._switch_page(self.PAGE_AURORA_TOOLS)
+        self._aurora_tools_search.setFocus()
+        self._aurora_tools_search.selectAll()
+
+    def _matching_aurora_tools(self) -> list[QPushButton]:
+        return [button for button in self._aurora_tool_buttons.values() if not button.isHidden()]
+
+    def _focus_first_aurora_tool(self) -> None:
+        matches = self._matching_aurora_tools()
+        if matches:
+            matches[0].setFocus(Qt.ShortcutFocusReason)
+            self._aurora_tools_scroll.ensureWidgetVisible(matches[0])
+        else:
+            self._aurora_tools_reset.setFocus(Qt.ShortcutFocusReason)
+
+    def _open_single_aurora_tool(self) -> None:
+        matches = self._matching_aurora_tools()
+        if len(matches) == 1:
+            matches[0].click()
+
+    def _filter_aurora_tools(self, query: str) -> None:
+        words = catalog_search_text(query).split()
+        count = 0
+        category = self._aurora_tools_categories.checkedId()
+        self._aurora_tool_starters.setVisible(category == 0 and not words)
+        for index, (group, heading, buttons) in enumerate(self._aurora_tool_groups, start=1):
+            in_category = category in (0, index)
+            visible = False
+            for page_id, button in buttons:
+                match = in_category
+                if match and words:
+                    starter = self._aurora_starter_buttons.get(page_id)
+                    action = starter.text() if starter is not None else ""
+                    captions = (heading.text(), button.text(), action)
+                    cached = self._aurora_tool_search_cache.get(page_id)
+                    if cached is None or cached[0] != captions:
+                        cached = captions, catalog_search_text(" ".join(captions))
+                        self._aurora_tool_search_cache[page_id] = cached
+                    match = all(word in cached[1] for word in words)
+                if button.isHidden() == match:
+                    button.setVisible(match)
+                visible |= match
+                count += int(match)
+            group.setVisible(visible)
+        self._aurora_tools_count.setText(f"{count} / {len(self._aurora_tool_buttons)}")
+        self._aurora_tools_empty.setVisible(count == 0)
+        self._aurora_tools_empty_card.setVisible(count == 0)
+        self._refresh_recent_aurora_tools()
+
+    def _open_recent_aurora_tool(self, index: int) -> None:
+        if index < len(self._aurora_recent_pages):
+            self._switch_page(self._aurora_recent_pages[index])
+
+    def _remember_aurora_tool(self, page: int) -> None:
+        if page not in getattr(self, "_aurora_tool_buttons", {}):
+            return
+        self._aurora_recent_pages = [page, *[p for p in self._aurora_recent_pages if p != page]][:4]
+        self._refresh_recent_aurora_tools()
+
+    def _refresh_recent_aurora_tools(self) -> None:
+        pages = self._aurora_recent_pages
+        for index, button in enumerate(self._aurora_recent_buttons):
+            if index < len(pages):
+                source = self._aurora_tool_buttons[pages[index]]
+                if button.text() != source.text():
+                    button.setText(source.text())
+                icon = source.icon()
+                if button.icon().cacheKey() != icon.cacheKey():
+                    button.setIcon(icon)
+                button.show()
+            else:
+                button.hide()
+        self._aurora_recent_group.setVisible(
+            bool(pages) and self._aurora_tools_categories.checkedId() == 0
+            and not self._aurora_tools_search.text().strip())
+
+    def _build_aurora_navigation(self) -> QWidget:
+        dock = QFrame()
+        dock.setObjectName("auroraDock")
+        layout = QHBoxLayout(dock)
+        layout.setContentsMargins(14, 7, 14, 7)
+        self._aurora_buttons = {}
+        for name, key, icon, callback in (
+            ("chat", "nav.chat", "chat", self._focus_aurora_chat),
+            ("tools", "aurora.tools", "puzzle", self._focus_aurora_tools),
+            ("settings", "nav.settings", "settings", lambda: self._switch_page(self.PAGE_SETTINGS)),
+        ):
+            button = self._reg_i18n(QToolButton(), key)
+            button.setText(self._aurora_text(key))
+            button.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+            icon_px = round(22 * max(.8, min(1.4, self._ui_scale / 100)))
+            button.setIconSize(QSize(icon_px, icon_px))
+            button.setCheckable(True)
+            icon_value = _qicon(icon, 32)
+            if icon_value is not None:
+                button.setIcon(icon_value)
+            button.clicked.connect(callback)
+            if name == "tools":
+                button.setToolTip("Ctrl+Shift+K")
+            self._aurora_buttons[name] = button
+            layout.addWidget(button)
+        return dock
+
+    def _build_aurora_section_path(self) -> QWidget:
+        path = QWidget()
+        self._aurora_section_path = path
+        row = QHBoxLayout(path)
+        row.setContentsMargins(22, 8, 22, 0)
+        row.setSpacing(10)
+        key = "aurora.tools"
+        back = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
+        self._aurora_section_back = back
+        back.setObjectName("auroraTool")
+        icon = _qicon("puzzle")
+        if icon is not None:
+            back.setIcon(icon)
+        back.clicked.connect(self._focus_aurora_tools)
+        row.addWidget(back)
+        self._aurora_section_name = QLabel()
+        self._aurora_section_name.setObjectName("navGroup")
+        row.addWidget(self._aurora_section_name, 1)
+        path.hide()
+        return path
+
+    def _sync_aurora_section_path(self, page: int) -> None:
+        path = getattr(self, "_aurora_section_path", None)
+        if path is None:
+            return
+        key = self._PAGE_I18N_KEYS.get(page)
+        show = key is not None and page not in (self.PAGE_CHAT, self.PAGE_SETTINGS)
+        if show:
+            self._aurora_section_name.setText(self._aurora_text(key))
+        path.setVisible(show)
+
+    def _sync_aurora_navigation(self, page: int) -> None:
+        self._sync_aurora_section_path(page)
+        buttons = getattr(self, "_aurora_buttons", {})
+        target = ("chat" if page in (self.PAGE_AURORA, self.PAGE_CHAT)
+                  else "settings" if page == self.PAGE_SETTINGS else "tools")
+        for name, button in buttons.items():
+            button.setChecked(name == target)
+
+    def _aurora_tools_menu(self) -> QMenu:
+        menu = QMenu(self)
+        # Retain Python wrappers while the owning popup is alive. PySide may
+        # otherwise collect temporary menu wrappers and invalidate their actions.
+        menu._aurora_submenus = []
+        for group_key, pages in self._ALL_GROUPS_SPEC:
+            submenu = QMenu(self._aurora_text(group_key), menu)
+            menu.addMenu(submenu)
+            menu._aurora_submenus.append(submenu)
+            for page, icon, label in pages:
+                if page in (self.PAGE_CHAT, self.PAGE_SETTINGS):
+                    continue
+                key = self._PAGE_I18N_KEYS.get(page)
+                action = QAction(self._aurora_text(key) if key else label, submenu)
+                submenu.addAction(action)
+                icon_value = _qicon(icon)
+                if icon_value is not None:
+                    action.setIcon(icon_value)
+                action.setData(page)
+                action.setCheckable(True)
+                action.setChecked(page == self.stack.currentIndex())
+                action.triggered.connect(lambda checked=False, idx=page: self._switch_page(idx))
+        profile = QMenu(self._aurora_text("aurora.switch_profile"), menu)
+        menu.addMenu(profile)
+        menu._aurora_submenus.append(profile)
+        self._populate_profile_menu(profile)
+        classic = menu.addAction(self._aurora_text("aurora.classic"))
+        classic.setCheckable(True)
+        classic.setChecked(not self._sidebar_widget.isHidden())
+        classic.toggled.connect(self._set_aurora_classic_menu)
+        commands = menu.addAction(self._aurora_text("aurora.controls"))
+        commands.setCheckable(True)
+        commands.setChecked(not self._command_dock.isHidden())
+        commands.toggled.connect(self._command_dock.setVisible)
+        return menu
+
+    def _set_aurora_classic_menu(self, visible: bool) -> None:
+        self._sidebar_widget.setVisible(visible)
+        self._refresh_subtab_bar(self.stack.currentIndex())
+
+    def _open_aurora_tools(self) -> None:
+        self._sync_aurora_navigation(self.stack.currentIndex())
+        button = self._aurora_buttons["tools"]
+        if getattr(self, "_aurora_open_menu", None) is not None:
+            self._aurora_open_menu.close()
+            return
+        menu = self._aurora_tools_menu()
+        self._aurora_open_menu = menu
+
+        def clear_menu() -> None:
+            self._aurora_open_menu = None
+            menu.deleteLater()
+
+        menu.aboutToHide.connect(clear_menu)
+        menu.popup(button.mapToGlobal(QPoint(0, -menu.sizeHint().height())))
+        if menu.actions():
+            menu.setActiveAction(menu.actions()[0])
 
     def _build_command_dock(self) -> QWidget:
         """Нижний стеклянный Command Dock: живая телеметрия ядра + быстрые голосовые/экранные команды."""

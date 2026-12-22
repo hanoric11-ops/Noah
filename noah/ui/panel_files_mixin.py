@@ -8,6 +8,8 @@ from noah.ui.panel_helpers import (
 )
 
 from pathlib import Path
+from itertools import count
+from PySide6.QtGui import QKeySequence, QShortcut
 
 from PySide6.QtCore import (Qt, Signal, QObject, QTimer, QPoint, QEvent, QUrl,
                             QDir, QRect, QPointF, QRectF, QSize, QStandardPaths)
@@ -21,6 +23,49 @@ from PySide6.QtWidgets import (
     QFileDialog, QTreeView, QFileSystemModel, QSplitter, QHeaderView, QLayout,
     QSizePolicy, QSlider, QSpinBox, QTabWidget,
 )
+
+_FILES_REQUESTS = count(1)
+
+
+class _ExplorerModel(QFileSystemModel):
+    _keys = ("name", "size", "type", "modified")
+
+    def __init__(self, panel):
+        super().__init__(panel)
+        self._translate = panel._aurora_text
+
+    def headerData(self, section, orientation, role=Qt.DisplayRole):  # noqa: N802
+        if orientation == Qt.Horizontal and role == Qt.DisplayRole and 0 <= section < len(self._keys):
+            return self._translate("aurora.files_" + self._keys[section])
+        return super().headerData(section, orientation, role)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if role == Qt.ToolTipRole and index.isValid():
+            if index.column() == 0:
+                return self.filePath(index)
+            return super().data(index, Qt.DisplayRole)
+        return super().data(index, role)
+
+    def refresh_headers(self) -> None:
+        self.headerDataChanged.emit(Qt.Horizontal, 0, len(self._keys) - 1)
+
+
+class _ExplorerPage(QWidget):
+    viewport_changed = Signal()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self.viewport_changed.emit()
+
+
+class _FilesSearchEdit(QLineEdit):
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            self.returnPressed.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
 
 class _PanelFilesMixin:
     """Feature-specific panel handlers; state remains owned by Panel."""
@@ -159,36 +204,64 @@ class _PanelFilesMixin:
         диски, папки, файлы. Открывается мгновенно (модель подгружает папки
         в фоне), двойной щелчок открывает файл системной программой.
         """
-        w = QWidget()
+        w = _ExplorerPage()
         v = QVBoxLayout(w)
         v.setContentsMargins(22, 20, 22, 16)
         v.setSpacing(10)
-        cap = QLabel("Проводник — весь компьютер в одном разделе")
+        key = "nav.files"
+        cap = self._reg_i18n(QLabel(self._aurora_text(key)), key)
         cap.setObjectName("page")
         cap.setWordWrap(True)
         v.addWidget(cap)
+        key = "aurora.files_intro"
+        intro = self._reg_i18n(QLabel(self._aurora_text(key)), key)
+        intro.setObjectName("pageSub")
+        intro.setWordWrap(True)
+        v.addWidget(intro)
+        self._files_request_id = None
+        self._fs_root_dir = ""
 
         # ---------- быстрые папки: один щелчок — и вы на месте ----------
-        # v0.9.3: FlowLayout — чипы переносятся на новую строку на узком
-        # окне (раньше 7 чипов в один ряд требовали ~1090px и обрезались)
-        chips = FlowLayout(spacing=6)
-        chips.addWidget(self._card_title("быстрый переход"))
+        places = QWidget()
+        places.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        chips = QHBoxLayout(places)
+        chips.setContentsMargins(0, 0, 0, 0)
+        chips.setSpacing(6)
         self._fs_chips: list[QPushButton] = []
-        quick = [
-            ("🖥 Всё", ""), ("📄 Рабочий стол", "Desktop"),
-            ("⬇ Загрузки", "Downloads"), ("📄 Документы", "Documents"),
-            ("🖼 Картинки", "Pictures"), ("🎵 Музыка", "Music"),
-            ("🎬 Видео", "Videos"),
-        ]
-        for label, kind in quick:
-            b = QPushButton(label)
-            b.setObjectName("miniGhost")
+        key = "aurora.files_places"
+        folders = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
+        folders.setObjectName("auroraFilePlaces")
+        folder_icon = _qicon("folder")
+        if folder_icon is not None:
+            folders.setIcon(folder_icon)
+        menu = QMenu(folders)
+        folders.setMenu(menu)
+        quick = (
+            ("aurora.files_all", "", "monitor"),
+            ("aurora.files_desktop", "Desktop", "home"),
+            ("aurora.files_downloads", "Downloads", "folder"),
+            ("aurora.files_documents", "Documents", "folder"),
+            ("aurora.files_pictures", "Pictures", "image"),
+            ("aurora.files_music", "Music", "volume"),
+            ("aurora.files_videos", "Videos", "video"),
+        )
+        for key, kind, icon_name in quick:
+            b = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
+            b.setObjectName("auroraCategory")
+            icon = _qicon(icon_name)
+            if icon is not None:
+                b.setIcon(icon)
             b.setCursor(Qt.PointingHandCursor)
-            b.setFixedHeight(30)
             b.clicked.connect(lambda _=False, k=kind: self._fs_goto(k))
             chips.addWidget(b)
             self._fs_chips.append(b)
-        v.addLayout(chips)
+            action = self._reg_i18n(menu.addAction(self._aurora_text(key)), key)
+            action.setIcon(b.icon())
+            action.triggered.connect(lambda _=False, k=kind: self._fs_goto(k))
+        chips.addStretch(1)
+        v.addWidget(places)
+        v.addWidget(folders, alignment=Qt.AlignLeft)
+        folders.hide()
 
         # ---------- сплиттер: поиск слева, дерево системы справа ----------
         split = QSplitter(Qt.Horizontal)
@@ -200,38 +273,91 @@ class _PanelFilesMixin:
         lv = QVBoxLayout(left)
         lv.setContentsMargins(0, 0, 0, 0)
         lv.setSpacing(8)
-        self.files_search = QLineEdit()
-        self.files_search.setPlaceholderText(
-            "Поиск по индексу: «отчёт», «паспорт»… Enter")
-        self.files_search.setFixedHeight(38)
+        self.files_search = _FilesSearchEdit()
+        key = "aurora.files_query"
+        self.files_search.setPlaceholderText(self._aurora_text(key))
+        self.files_search.setAccessibleName(self._aurora_text(key))
+        self._reg_i18n(self.files_search, key, "placeholder")
+        self._reg_i18n(self.files_search, key, "accessible")
+        self.files_search.setMinimumHeight(round(36 * self._ui_scale / 100))
         self.files_search.setClearButtonEnabled(True)
         self.files_search.returnPressed.connect(self._files_search_clicked)
-        lv.addWidget(self.files_search)
+        self.files_search.textChanged.connect(self._files_query_edited)
+        search_row = QHBoxLayout()
+        search_row.addWidget(self.files_search, 1)
+        key = "aurora.files_find"
+        self._files_find_button = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
+        self._files_find_button.setObjectName("auroraChatControl")
+        self._files_find_button.setMinimumHeight(round(36 * self._ui_scale / 100))
+        self._files_find_button.setEnabled(False)
+        self._files_find_button.clicked.connect(self._files_search_clicked)
+        search_row.addWidget(self._files_find_button)
+        lv.addLayout(search_row)
+        find = QShortcut(QKeySequence.StandardKey.Find, w)
+        find.setContext(Qt.WidgetWithChildrenShortcut)
+        find.activated.connect(self._focus_files_search)
         self.files_list = QListWidget()
+        self._files_compact_rows = False
         self.files_list.setWordWrap(True)
         self.files_list.setTextElideMode(Qt.ElideNone)
         self.files_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.files_list.itemDoubleClicked.connect(lambda _it: self._files_open(False))
-        lv.addWidget(self.files_list, 1)
-        lrow = FlowLayout(spacing=6)
-        b_open = QPushButton("Открыть")
+        self.files_list.itemActivated.connect(lambda _it: self._files_open(False))
+        self.files_list.setObjectName("auroraFileResults")
+        self._files_results_stack = QStackedWidget()
+        self._files_results_stack.setObjectName("auroraFileSearchPane")
+        idle = QWidget()
+        idle_layout = QVBoxLayout(idle)
+        idle_layout.setContentsMargins(18, 12, 18, 12)
+        idle_layout.addStretch(1)
+        key = "aurora.files_idle"
+        idle_title = self._reg_i18n(QLabel(self._aurora_text(key)), key)
+        idle_title.setObjectName("auroraEmptyTitle")
+        idle_title.setWordWrap(True)
+        idle_title.setAlignment(Qt.AlignCenter)
+        idle_layout.addWidget(idle_title)
+        key = "aurora.files_idle_hint"
+        idle_hint = self._reg_i18n(QLabel(self._aurora_text(key)), key)
+        idle_hint.setObjectName("pageSub")
+        idle_hint.setWordWrap(True)
+        idle_hint.setAlignment(Qt.AlignCenter)
+        idle_layout.addWidget(idle_hint)
+        idle_layout.addStretch(1)
+        self._files_results_stack.addWidget(idle)
+        self._files_results_stack.addWidget(self.files_list)
+        lv.addWidget(self._files_results_stack, 1)
+        lrow = QHBoxLayout()
+        lrow.setSpacing(6)
+        b_open = self._reg_i18n(QPushButton(self._aurora_text("aurora.files_open")), "aurora.files_open")
         b_open.setCursor(Qt.PointingHandCursor)
         b_open.clicked.connect(lambda: self._files_open(False))
-        b_show = QPushButton("В папке")
+        b_show = self._reg_i18n(QPushButton(self._aurora_text("aurora.files_reveal")), "aurora.files_reveal")
         b_show.setObjectName("ghost")
         b_show.setCursor(Qt.PointingHandCursor)
         b_show.clicked.connect(lambda: self._files_open(True))
-        b_rescan = QPushButton("⟳ Индекс")
+        b_rescan = self._reg_i18n(QPushButton(self._aurora_text("aurora.files_rescan")), "aurora.files_rescan")
+        icon = _qicon("refresh")
+        if icon is not None:
+            b_rescan.setIcon(icon)
         b_rescan.setObjectName("ghost")
         b_rescan.setCursor(Qt.PointingHandCursor)
-        b_rescan.setToolTip("Пересканировать папки (Рабочий стол, Загрузки, Документы, "
-                            "Игры и ваши папки). Всё локально, в фоне, без нагрузки.")
+        b_rescan.setToolTip(self._aurora_text("aurora.files_rescan_hint"))
+        self._reg_i18n(b_rescan, "aurora.files_rescan_hint", "tooltip")
         b_rescan.clicked.connect(self._files_rescan_clicked)
         lrow.addWidget(b_open)
         lrow.addWidget(b_show)
-        lrow.addWidget(b_rescan)
+        lrow.addStretch(1)
+        self._files_result_actions = (b_open, b_show)
+        self.files_list.currentItemChanged.connect(self._sync_files_result_actions)
+        self._sync_files_result_actions()
+        key = "aurora.files_smart"
+        self._files_smart_button = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
+        self._files_smart_button.setObjectName("auroraChatControl")
+        self._files_smart_button.clicked.connect(self._files_smart_clicked)
+        self._files_smart_button.hide()
         lv.addLayout(lrow)
+        lv.addWidget(self._files_smart_button, alignment=Qt.AlignLeft)
         self.files_result = QLabel("")
+        self._files_feedback = None
         self.files_result.setObjectName("pageSub")
         self.files_result.setWordWrap(True)
         lv.addWidget(self.files_result)
@@ -245,36 +371,49 @@ class _PanelFilesMixin:
         rv.setContentsMargins(0, 0, 0, 0)
         rv.setSpacing(8)
         arow = QHBoxLayout()
-        b_up = QPushButton("↑  Вверх")
+        b_up = self._reg_i18n(QPushButton(self._aurora_text("aurora.files_up")), "aurora.files_up")
+        icon = _qicon("chevron-up")
+        if icon is not None:
+            b_up.setIcon(icon)
         b_up.setObjectName("miniGhost")
         b_up.setCursor(Qt.PointingHandCursor)
-        b_up.setFixedHeight(38)
         b_up.clicked.connect(self._fs_up)
         arow.addWidget(b_up)
         self.fs_address = QLineEdit()
-        self.fs_address.setPlaceholderText(
-            "Путь — например C:\\Users — Enter, чтобы перейти")
-        self.fs_address.setFixedHeight(38)
+        self._reg_i18n(self.fs_address, "aurora.files_address", "placeholder")
+        self._reg_i18n(self.fs_address, "aurora.files_address", "accessible")
         self.fs_address.returnPressed.connect(self._fs_go_address)
+        self.fs_address.setMinimumHeight(round(36 * self._ui_scale / 100))
+        b_up.setMinimumHeight(round(36 * self._ui_scale / 100))
         arow.addWidget(self.fs_address, 1)
         rv.addLayout(arow)
-        self.fs_model = QFileSystemModel(self)
+        self.fs_model = _ExplorerModel(self)
         self.fs_model.setRootPath("")
         # показываем всё, включая скрытые системные — как обычный проводник
         self.fs_model.setFilter(QDir.AllDirs | QDir.Files | QDir.NoDotAndDotDot
                                 | QDir.System | QDir.Drives)
         self.fs_tree = QTreeView()
+        self.fs_tree.setObjectName("auroraFileTree")
         self.fs_tree.setModel(self.fs_model)
         self.fs_tree.setHeaderHidden(False)
         self.fs_tree.setAlternatingRowColors(True)
-        self.fs_tree.setAnimated(True)
+        self.fs_tree.setUniformRowHeights(True)
         self.fs_tree.setSortingEnabled(True)
         self.fs_tree.sortByColumn(0, Qt.AscendingOrder)
-        self.fs_tree.header().resizeSection(0, 260)
-        self.fs_tree.header().setStretchLastSection(True)
-        self.fs_tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        header = self.fs_tree.header()
+        header.setStretchLastSection(True)
+        metrics = header.fontMetrics()
+        for column, example in enumerate(("Длинное имя файла — пример.txt", "999.9 MiB", "text/plain", "22 Dec 2026 15:43:38")):
+            header.resizeSection(column, metrics.horizontalAdvance(example) + 28)
+        self.fs_tree.setHorizontalScrollMode(QTreeView.ScrollPerPixel)
         self.fs_tree.clicked.connect(self._fs_tree_clicked)
-        self.fs_tree.doubleClicked.connect(self._fs_tree_double)
+        self.fs_tree.activated.connect(self._fs_tree_double)
+        self.fs_navigation_notice = QLabel()
+        self.fs_navigation_notice.setObjectName("pageSub")
+        self.fs_navigation_notice.setWordWrap(True)
+        self.fs_navigation_notice.hide()
+        self._fs_notice = None
+        rv.addWidget(self.fs_navigation_notice)
         rv.addWidget(self.fs_tree, 1)
         right.setMinimumWidth(310)
 
@@ -285,10 +424,36 @@ class _PanelFilesMixin:
         split.setSizes([380, 600])
         v.addWidget(split, 1)
 
-        self.files_status_label = QLabel("Индекс подключается…")
+        self.files_status_label = QLabel(self._aurora_text("aurora.files_index_wait"))
         self.files_status_label.setObjectName("pageSub")
         self.files_status_label.setWordWrap(True)
-        v.addWidget(self.files_status_label)
+        index_row = QHBoxLayout()
+        index_row.addWidget(self.files_status_label, 1)
+        index_row.addWidget(b_rescan)
+        v.addLayout(index_row)
+
+        def reflow_places():
+            limit = sum(button.sizeHint().width() for button in self._fs_chips) + 6 * len(self._fs_chips)
+            short = w.height() < round(470 * self._ui_scale / 100)
+            usable = w.width() - v.contentsMargins().left() - v.contentsMargins().right()
+            compact = short or usable < limit
+            focus = QApplication.focusWidget()
+            switch_to_menu = compact and focus in self._fs_chips
+            switch_to_chips = not compact and focus is folders
+            places.setVisible(not compact)
+            folders.setVisible(compact)
+            if switch_to_menu:
+                folders.setFocus()
+            elif switch_to_chips:
+                self._fs_chips[0].setFocus()
+            intro.setVisible(not short)
+            if self._files_compact_rows != short:
+                self._files_compact_rows = short
+                for row in range(self.files_list.count()):
+                    self._format_file_result(self.files_list.item(row))
+
+        self._reflow_explorer_places = reflow_places
+        w.viewport_changed.connect(reflow_places)
 
         # стартовая точка: «Всё» (диски) — как просил хозяин, вся система сразу
         QTimer.singleShot(0, lambda: self._fs_goto(""))
@@ -297,10 +462,12 @@ class _PanelFilesMixin:
     def _fs_set_root(self, path: str, expand: bool = True) -> None:
         """Перейти в папку: дерево, адресная строка, раскрытие."""
         p = Path(path) if path else None
-        if p is not None and not p.exists():
-            self.files_result.setText(f"Папки нет на диске: {path}")
+        if p is not None and not p.is_dir():
+            self._set_fs_notice("not_folder", path=path)
             return
-        idx = self.fs_model.setRootPath(str(p) if p else "")
+        self._set_fs_notice(None)
+        self._fs_root_dir = str(p) if p else ""
+        idx = self.fs_model.setRootPath(self._fs_root_dir)
         self.fs_tree.setRootIndex(idx)
         self.fs_address.setText(str(p) if p else "")
         if p is not None and expand:
@@ -323,10 +490,34 @@ class _PanelFilesMixin:
 
     def _fs_goto(self, kind: str) -> None:
         """Чип быстрого перехода. "" = «Всё» — диски и корни системы."""
-        self._fs_set_root(self._fs_quick_dir(kind) if kind else "")
+        path = self._fs_quick_dir(kind) if kind else ""
+        if kind and not path:
+            self._set_fs_notice("unavailable")
+            return
+        self._fs_set_root(path)
+
+    def _set_fs_notice(self, key, **values) -> None:
+        self._fs_notice = (key, values) if key else None
+        self._refresh_fs_notice()
+
+    def _refresh_fs_notice(self) -> None:
+        notice = self._fs_notice
+        if notice:
+            key, values = notice
+            self.fs_navigation_notice.setText(self._aurora_text("aurora.files_" + key).format(**values))
+        self.fs_navigation_notice.setVisible(bool(notice))
+
+    def _refresh_explorer_language(self) -> None:
+        self.fs_model.refresh_headers()
+        self._reflow_explorer_places()
+        self._refresh_fs_notice()
+        if self._files_feedback:
+            key, values = self._files_feedback
+            self._set_files_feedback(key, **values)
+        self._update_files_status()
 
     def _fs_up(self) -> None:
-        cur = self.fs_address.text().strip()
+        cur = self._fs_root_dir
         if not cur:
             return
         p = Path(cur).parent
@@ -351,66 +542,112 @@ class _PanelFilesMixin:
         except Exception:
             pass
 
+    def _set_files_feedback(self, key, **values) -> None:
+        self._files_feedback = (key, values) if key else None
+        self.files_result.setText(self._aurora_text("aurora.files_" + key).format(**values) if key else "")
+
     def _files_rescan_clicked(self) -> None:
-        self.files_result.setText("Обновляю файловый индекс в фоне…")
+        self._set_files_feedback("rescan_wait")
         if hasattr(self, "_files_status") and isinstance(self._files_status, dict):
             self._files_status["scanning"] = True
             self._update_files_status()
         self.bus.send({"type": "files.rescan"})
 
+    def _focus_files_search(self) -> None:
+        self.files_search.setFocus(Qt.ShortcutFocusReason)
+        self.files_search.selectAll()
+
+    def _sync_files_result_actions(self, *_args) -> None:
+        active = self.files_list.currentItem() is not None
+        for button in self._files_result_actions:
+            button.setEnabled(active)
+
+    def _files_query_edited(self, query: str) -> None:
+        self._files_request_id = None
+        self._files_smart_button.hide()
+        self._files_find_button.setEnabled(bool(query.strip()))
+        self.files_list.clear()
+        self._files_results_stack.setCurrentIndex(0)
+        self._set_files_feedback(None)
+
     def _files_search_clicked(self) -> None:
-        q = self.files_search.text().strip()
-        self._smart_tried = False          # новый запрос — умный догон снова доступен
-        if q:
-            self.bus.send({"type": "files.search", "query": q,
-                           "current_dir": self.fs_address.text().strip()})
+        self._request_aurora_files_search("files.search")
+
+    def _files_smart_clicked(self) -> None:
+        if self._files_smart_button.isHidden():
+            return
+        answer = QMessageBox.question(self, self._aurora_text("aurora.files_smart"),
+                                      self._aurora_text("aurora.files_smart_confirm"),
+                                      QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer == QMessageBox.Yes:
+            self._request_aurora_files_search("files.smart_search")
+
+    def _request_aurora_files_search(self, action: str) -> None:
+        query = self.files_search.text().strip()
+        if not query:
+            return
+        self._files_smart_button.hide()
+        self.files_list.clear()
+        request_id = f"files-{next(_FILES_REQUESTS)}"
+        self._files_request_id = request_id
+        self._set_files_feedback("wait")
+        self.bus.send({"type": action, "query": query, "request_id": request_id,
+                       "current_dir": self._fs_root_dir})
+
+    def _format_file_result(self, item: QListWidgetItem) -> None:
+        name = item.data(Qt.UserRole + 2)
+        details = item.data(Qt.UserRole + 1)
+        item.setText(name if self._files_compact_rows else f"{name}\n{details}")
 
     def _fill_files(self, items: list[dict], status: dict | None = None,
-                    smart: bool = False, smart_query: str = "") -> None:
+                    smart: bool = False, smart_query: str = "", request_id: str = "") -> None:
+        # Opening a file also produces a bus result; it is not a search refresh.
+        if status and "opened" in status:
+            return
+        pending = self._files_request_id
+        if request_id != pending or pending is None:
+            return
+        self._files_request_id = None
         self._files_cache = items
         if status:
             self._files_status = status
         self._update_files_status()
         self.files_list.clear()
+        icon = _qicon("journal")
         for f in items:
             size = f.get("size") or 0
-            human = (f"{size / (2**20):.1f} МБ" if size > 2**20
-                     else f"{size / 1024:.0f} КБ" if size > 1024 else f"{size} Б")
-            it = QListWidgetItem(f"📄  {f.get('name', '?')}   —   {f.get('dir', '')}   ({human})")
+            human = (f"{size / (2**20):.1f} MB" if size > 2**20
+                     else f"{size / 1024:.0f} KB" if size > 1024 else f"{size} B")
+            name, directory = str(f.get("name") or "?"), str(f.get("dir") or "")
+            it = QListWidgetItem()
+            details = f"{directory}  ·  {human}" if directory else human
+            it.setData(Qt.UserRole + 2, name)
+            it.setData(Qt.UserRole + 1, details)
+            it.setData(Qt.AccessibleDescriptionRole, details)
+            self._format_file_result(it)
+            if icon is not None:
+                it.setIcon(icon)
             it.setData(Qt.UserRole, f.get("path"))
+            it.setToolTip(f'{f.get("path") or name}\n{human}')
             self.files_list.addItem(it)
-        q = self.files_search.text().strip()
-        if smart and smart_query:
-            if items:
-                self.files_result.setText(
-                    f"Мозг подсказал вариант «{smart_query}» — нашлось: {len(items)}. "
-                    "Двойной щелчок — открыть.")
-            else:
-                self.files_result.setText(
-                    "Даже мозг не нашёл похожего имени. Уточните запрос или «⟳ Индекс», "
-                    "если файл появился недавно.")
-        elif not items and q:
-            # v0.9.2: пусто? Мозг (локальный или облачный) подсказывает,
-            # как ещё мог называться файл — транслит, перевод, синонимы.
-            if not getattr(self, "_smart_tried", False):
-                self._smart_tried = True
-                self.files_result.setText("Точного имени нет — думаю с мозгом, как ещё мог "
-                                          "называться файл…")
-                self.bus.send({"type": "files.smart_search", "query": q,
-                               "current_dir": self.fs_address.text().strip()})
-            else:
-                self.files_result.setText("Ничего не нашлось. Уточните имя или обновите индекс.")
+        self._files_results_stack.setCurrentIndex(1 if items else 0)
+        if status and status.get("error"):
+            self._set_files_feedback(None)
+            self.files_result.setText(str(status["error"]))
         elif items:
-            self.files_result.setText(f"Найдено: {len(items)}. Двойной щелчок — открыть.")
+            self._set_files_feedback("found", count=len(items))
+        else:
+            self._set_files_feedback("empty")
+            self._files_smart_button.setVisible(not smart)
 
     def _update_files_status(self) -> None:
         st = self._files_status or {}
-        n = int(st.get("files", 0))
-        scan = "идёт сканирование…" if st.get("scanning") else "индекс готов"
-        self.files_status_label.setText(
-            f"В индексе: {n} файлов · {scan}. Поиск слева отвечает мгновенно, локальный "
-            "мозг не тратится. В чате тоже работает: «найди файл отчёт», "
-            "«открой файл договор».")
+        if not st:
+            self.files_status_label.setText(self._aurora_text("aurora.files_index_wait"))
+            return
+        state = "aurora.files_index_scan" if st.get("scanning") else "aurora.files_index_ready"
+        self.files_status_label.setText(self._aurora_text("aurora.files_index_count").format(
+            count=int(st.get("files", 0)), state=self._aurora_text(state)))
 
     def _files_open(self, show_dir: bool) -> None:
         it = self.files_list.currentItem()

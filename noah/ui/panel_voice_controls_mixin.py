@@ -170,8 +170,8 @@ class _PanelVoiceControlsMixin(_PanelAudioDevicesMixin, _PanelDictationMixin):
         fr = QFrame()
         fr.setObjectName("dlStrip")
         fr.setStyleSheet(
-            "QFrame#dlStrip { background: rgba(6,182,212,0.14); "
-            "border-bottom: 1px solid rgba(56,189,248,0.32); }")
+            "QFrame#dlStrip { background: rgba(168, 111, 208,0.14); "
+            "border-bottom: 1px solid rgba(216, 175, 244,0.32); }")
         h = QHBoxLayout(fr)
         h.setContentsMargins(16, 7, 16, 7)
         h.setSpacing(10)
@@ -251,7 +251,7 @@ class _PanelVoiceControlsMixin(_PanelAudioDevicesMixin, _PanelDictationMixin):
             self.dl_note.setText(note)
             strip.show()
             self._dl_hide_timer.stop()
-            if note:
+            if note and title != "Ной запускается":
                 self._append_bubble("noah", f"⬇ {note}")
             if title != "Ной запускается":
                 self._show_banner("Ной — загрузка", note or title, 7000)
@@ -284,7 +284,8 @@ class _PanelVoiceControlsMixin(_PanelAudioDevicesMixin, _PanelDictationMixin):
                 self.dl_title.setText("Ной готов")
             if note:
                 self.dl_note.setText(note)
-                self._append_bubble("noah", f"✔ {note}")
+                if self.dl_title.text() != "Ной готов":
+                    self._append_bubble("noah", f"✔ {note}")
             if getattr(self, "_banner", None) is not None and self._banner_title.text() == "Ной — загрузка":
                 self._banner.hide()
             self._dl_hide_timer.start(2200 if self.dl_title.text() == "Ной готов" else 6000)

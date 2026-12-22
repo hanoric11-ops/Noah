@@ -58,6 +58,10 @@ class _PanelWindowMixin:
 
 
     def eventFilter(self, obj, ev) -> bool:  # noqa: N802
+        if obj is getattr(self, "_chat_panel", None) and ev.type() == QEvent.Resize:
+            self._reflow_aurora_chat_actions(ev.size().width())
+            if getattr(self, "chat_split", None) is not None:
+                self._relayout_chat_split()
         if obj in (getattr(self, "chat_view", None), getattr(self, "input", None), getattr(self, "_chat_panel", None)):
             et = ev.type()
             if et in (QEvent.DragEnter, QEvent.DragMove):
@@ -183,7 +187,7 @@ class _PanelWindowMixin:
         self.setMinimumSize(int(860 * sc), int(560 * sc))
 
     def _remember_geometry(self) -> None:
-        """Запомнить размер окна при закрытии.
+        """Запомнить размер окна и видимость панелей при закрытии.
 
         ФИКС v0.9.18 (повторное «знакомство» при перезапуске): раньше здесь
         сохранялась УСТАРЕВШАЯ копия self.cfg из момента старта панели — и
@@ -195,11 +199,18 @@ class _PanelWindowMixin:
             fresh = cfgmod.load()
             fresh.setdefault("ui", {})["window"] = {
                 "w": self.width(), "h": self.height(), "max": self.isMaximized()}
+            for key, widget_name in (("aurora_chat_history", "chat_side"),
+                                     ("classic_navigation", "_sidebar_widget"),
+                                     ("auxiliary_controls", "_command_dock")):
+                widget = getattr(self, widget_name, None)
+                if widget is not None:
+                    fresh["ui"][key] = not widget.isHidden()
             cfgmod.save(fresh)
         except Exception:
             pass
 
     def _focus_search(self) -> None:
+        self.titlebar.set_aurora_landing(False)
         self.titlebar.search.setFocus()
         self.titlebar.search.selectAll()
 

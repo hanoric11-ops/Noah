@@ -87,14 +87,17 @@ class _PanelProfileControlsMixin:
     def _profile_menu(self) -> None:
         """Меню кнопки «Профиль»: список известных + «Новый профиль…»."""
         menu = QMenu(self)
+        self._populate_profile_menu(menu)
+        menu.exec(self.profile_btn.mapToGlobal(
+            QPoint(0, -menu.sizeHint().height() - 6)))
+
+    def _populate_profile_menu(self, menu: QMenu) -> None:
         for name in self._profiles_known[:8]:
             act = menu.addAction(("●  " if name == self._profile_v else "○  ") + name)
             act.triggered.connect(
                 lambda _=False, n=name: self.bus.send({"type": "profile.switch", "name": n}))
         menu.addSeparator()
         menu.addAction("＋ Новый профиль…").triggered.connect(self._profile_create)
-        menu.exec(self.profile_btn.mapToGlobal(
-            QPoint(0, -menu.sizeHint().height() - 6)))
 
     def _profile_create(self) -> None:
         name, ok = QInputDialog.getText(

@@ -99,6 +99,7 @@ class _PanelBusRuntimeMixin:
 
     def _toggle_settings_simple(self, checked: bool) -> None:
         """v0.35.0 (чекап): простой режим — только основное."""
+        self._settings_revealed = None
         for _w in getattr(self, "_settings_extra", []):
             _w.setVisible(not bool(checked))
         self._fit_active_settings_tab()
@@ -333,6 +334,10 @@ class _PanelBusRuntimeMixin:
             if self.avatar is not None and hasattr(self.avatar, "set_proactive_initiative"):
                 self.avatar.set_proactive_initiative(_pa)
         cfg["ui"]["cursor_glow"] = self.cb_glow.isChecked()
+        if hasattr(self, "cb_aurora_motion"):
+            cfg["ui"]["aurora_motion"] = self.cb_aurora_motion.isChecked()
+        if hasattr(self, "sl_aurora_artwork"):
+            cfg["ui"]["aurora_artwork"] = self.sl_aurora_artwork.value()
         cfg["ui"]["notify_bubble"] = self.cb_bubble.isChecked()
         # v0.9.4: голос — рот и уши (применяем сразу, без перезапуска)
         cfg["ui"]["voice_reminders"] = self.cb_voice_rem.isChecked()
@@ -445,8 +450,7 @@ class _PanelBusRuntimeMixin:
             self._listener.stop()
             self._speak_state(False)
         # v0.9.0: масштаб интерфейса + проводник (индекс файлов)
-        cfg["ui"]["scale"] = {0: 90, 1: 100, 2: 110, 3: 125}.get(
-            self.cmb_scale.currentIndex(), 100)
+        cfg["ui"]["scale"] = self.cmb_scale.currentData() or self._ui_scale
         cfg["files"] = {
             "index_enabled": self.cb_index.isChecked(),
             "index_roots": [p.strip() for p in self.ed_index_roots.text().split(",")
@@ -496,6 +500,14 @@ class _PanelBusRuntimeMixin:
                 self._ui_scale = new_scale
                 self.setUpdatesEnabled(False)
                 self.setStyleSheet(make_qss(new_scale))
+                chat_panel = getattr(self, "_chat_panel", None)
+                if chat_panel is not None:
+                    self._reflow_aurora_chat_actions(chat_panel.width())
+                    self._resize_aurora_composer()
+                    self._refresh_attach_bar()
+                titlebar = getattr(self, "titlebar", None)
+                if titlebar is not None:
+                    titlebar.set_aurora_landing(titlebar.utility_bar.isHidden())
                 # v0.9.3: минимум окна растёт вместе с масштабом
                 sc = max(0.8, float(new_scale) / 100.0)
                 self.setMinimumSize(int(860 * sc), int(560 * sc))
@@ -504,6 +516,10 @@ class _PanelBusRuntimeMixin:
                 self.update()
         except Exception:
             pass
+        backdrop = getattr(self, "_aurora_backdrop", None)
+        if backdrop is not None:
+            backdrop.set_scene_strength(cfg.get("ui", {}).get("aurora_artwork", 100))
+            backdrop.set_ambient_motion(bool(cfg.get("ui", {}).get("aurora_motion", True)))
         # свет у курсора — включается/выключается сразу, без перезапуска
         try:
             want_glow = bool(cfg.get("ui", {}).get("cursor_glow", True))
