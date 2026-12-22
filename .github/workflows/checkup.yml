@@ -131,7 +131,14 @@ jobs:
         env:
           NOAH_REQUIRE_QT_SMOKE: "1"
         run: |
-          python -m pytest -q tests/test_panel_smoke.py -k 'aurora or all_settings_tabs_persist'
+          report="$RUNNER_TEMP/noah-windows-ui-smoke.xml"
+          if python -m pytest -q tests/test_panel_smoke.py -k 'aurora or all_settings_tabs_persist' --junitxml="$report"; then
+            exit 0
+          else
+            status=$?
+            python scripts/annotate_aurora_smoke.py "$report"
+            exit "$status"
+          fi
 
       - name: 1. Release readiness check (prepare_release --check)
         shell: bash
