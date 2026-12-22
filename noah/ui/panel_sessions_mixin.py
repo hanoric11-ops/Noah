@@ -17,6 +17,7 @@ class _PanelSessionsMixin:
             return
         self._clear_chat()
         self._current_session = sid
+        self._sync_aurora_history_active()
         self._set_status("idle")
         self.bus.send({"type": "chat.open_session", "session": sid, "switch": True})
         self._switch_page(self.PAGE_CHAT)
@@ -29,6 +30,7 @@ class _PanelSessionsMixin:
         self.bus.send({"type": "chat.new_session"})
         self._clear_chat()
         self._current_session = ""
+        self._sync_aurora_history_active()
         self._set_status("idle")
         self._switch_page(self.PAGE_CHAT)
         self._sessions_refresh.start()
@@ -56,6 +58,7 @@ class _PanelSessionsMixin:
         if sid == self._current_session:
             self._clear_chat()
             self._current_session = ""
+            self._sync_aurora_history_active()
         self._sessions_refresh.start()
 
     def _delete_all_sessions(self) -> None:
@@ -72,6 +75,7 @@ class _PanelSessionsMixin:
         self.bus.send({"type": "memory.clear"})
         self._clear_chat()
         self._current_session = ""
+        self._sync_aurora_history_active()
         self._set_status("idle")
         self._sessions_refresh.start()
 
@@ -93,16 +97,30 @@ class _PanelSessionsMixin:
         else:
             self.input.setFocus(Qt.ShortcutFocusReason)
 
+    def _sync_aurora_history_active(self) -> None:
+        for index in range(self.sessions_list.count()):
+            item = self.sessions_list.item(index)
+            active = item.data(Qt.UserRole) == self._current_session
+            if bool(item.data(AuroraHistoryDelegate.active_role())) != active:
+                item.setData(AuroraHistoryDelegate.active_role(), active)
+
     def _filter_aurora_history(self, query: str) -> None:
         words = catalog_search_text(query).split()
         matches = 0
-        for index in range(self.sessions_list.count()):
+        total = self.sessions_list.count()
+        for index in range(total):
             item = self.sessions_list.item(index)
-            title = catalog_search_text(item.toolTip())
+            title = item.data(AuroraHistoryDelegate.search_role())
+            if title is None:
+                title = catalog_search_text(item.toolTip())
             match = all(word in title for word in words)
-            item.setHidden(not match)
+            if item.isHidden() == match:
+                item.setHidden(not match)
             matches += int(match)
         self._aurora_history_no_match.setVisible(bool(words) and not matches)
+        self._aurora_history_empty.setVisible(not words and not total)
+        self._aurora_history_count.setText(f"{matches}/{total}" if words else str(total))
+        self._aurora_history_count.setVisible(bool(total or words))
 
     def _focus_aurora_history_result(self, *, last: bool = False) -> None:
         rows = range(self.sessions_list.count())
@@ -165,9 +183,10 @@ class _PanelSessionsMixin:
         self.home_recent.clear()
         for i, it in enumerate(items):
             title = it.get("title", "Диалог")
-            mark = "● " if it["session"] == self._current_session else ""
             when = time.strftime("%d.%m %H:%M", time.localtime(it.get("started", time.time())))
-            row = QListWidgetItem(f"{mark}{title}")
+            row = QListWidgetItem(title)
+            row.setData(AuroraHistoryDelegate.active_role(), it["session"] == self._current_session)
+            row.setData(AuroraHistoryDelegate.search_role(), catalog_search_text(title))
             count = it.get("messages", 0)
             row.setData(AuroraHistoryDelegate.metadata_role(), f"{when} · {count}")
             row.setData(Qt.AccessibleDescriptionRole, i18nmod.tr(

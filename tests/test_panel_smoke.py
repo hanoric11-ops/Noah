@@ -1117,6 +1117,7 @@ def test_aurora_profile_switch_clears_unsent_draft_and_old_history(panel, tmp_pa
         assert not p.input.text() and not p._pending_attachments
         assert not p._aurora_history_search.text() and p.sessions_list.count() == 0
         assert p.recent_list.count() == 0 and p.home_recent.count() == 0
+        assert not p._chat_records and not p._aurora_transcript_text()
         p._handle_bus_profile_changed({"profile": account, "known": [account]}, "profile.changed")
 
 
@@ -1569,3 +1570,37 @@ def test_aurora_followup_is_editable_and_preserves_draft_and_attachments(panel, 
         p.input.clear()
         p._clear_attachments()
         p._set_chat_followups([])
+
+
+def test_aurora_history_distinguishes_empty_filtered_and_open_conversation(panel):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from noah.ui.panel_components import AuroraHistoryDelegate
+
+    p, app = panel
+    p.show()
+    p.activateWindow()
+    p._focus_aurora_history()
+    app.processEvents()
+    search = p._aurora_history_search
+    search.clear()
+    p._fill_sessions([], "")
+    assert p._aurora_history_empty.isVisible() and p._aurora_history_count.isHidden()
+    p._fill_sessions([{"session": "a", "title": "First"}, {"session": "b", "title": "Second"}], "a")
+    assert p._aurora_history_count.text() == "2" and p._aurora_history_empty.isHidden()
+    first, second = p.sessions_list.item(0), p.sessions_list.item(1)
+    active = AuroraHistoryDelegate.active_role()
+    assert first.text() == "First" and first.data(active) and not second.data(active)
+    search.setText("absent")
+    assert p._aurora_history_count.text() == "0/2" and p._aurora_history_no_match.isVisible()
+    search.setText("second")
+    QTest.keyClick(search, Qt.Key_Down)
+    assert p.sessions_list.hasFocus() and p._aurora_history_count.text() == "1/2"
+    QTest.keyClick(p.sessions_list, Qt.Key_Escape)
+    assert search.hasFocus() and search.selectedText() == "second"
+    QTest.keyClick(search, Qt.Key_Return)
+    assert not first.data(active) and second.data(active)
+    search.clear()
+    p._new_session()
+    assert not second.data(active)
+    p._fill_sessions([], "")

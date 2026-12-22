@@ -230,6 +230,10 @@ QPushButton#auroraTool {
     background: rgba(70, 53, 94, 0.45); border: 1px solid transparent;
     border-radius: 17px; color: @TEXT0@; padding: 10px 14px; text-align: left;
 }
+QLabel#auroraHistoryHeading { color: @TEXT2@; font-size: 10px; font-weight: 700;
+    padding: 0 0 0 3px; }
+QLabel#auroraHistoryCount { background: #40304f; color: @TEXT1@;
+    border-radius: 8px; padding: 3px 7px; font-size: 11px; }
 QLabel#auroraToolCount {
     background: rgba(113, 77, 146, 0.48); color: @TEXT0@;
     border-radius: 12px; padding: 6px 12px;

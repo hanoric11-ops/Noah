@@ -172,6 +172,14 @@ class AuroraHistoryDelegate(QStyledItemDelegate):
         return Qt.UserRole + 1
 
     @staticmethod
+    def active_role():
+        return Qt.UserRole + 2
+
+    @staticmethod
+    def search_role():
+        return Qt.UserRole + 3
+
+    @staticmethod
     def _secondary_font(font):
         font = QFont(font)
         if font.pixelSize() > 0:
@@ -195,6 +203,11 @@ class AuroraHistoryDelegate(QStyledItemDelegate):
         painter.save()
         rect = opt.rect.adjusted(11, 5, -9, -5)
         painter.setClipRect(opt.rect)
+        if index.data(self.active_role()):
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(ACCENT_LIGHT))
+            painter.drawRoundedRect(opt.rect.x() + 3, rect.y() + 2, 3, max(1, rect.height() - 4), 1, 1)
         painter.setFont(opt.font)
         painter.setPen(QColor(TEXT0))
         title_metrics = QFontMetrics(opt.font)

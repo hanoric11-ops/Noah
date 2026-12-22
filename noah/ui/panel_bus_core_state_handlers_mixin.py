@@ -167,16 +167,12 @@ class _PanelBusCoreStateHandlersMixin:
         # при смене профиля чат очищается, у каждого свои сообщения
         self._clear_chat()
         self._current_session = ""
-        self._append_bubble(
-            "noah",
-            f"Профиль «{msg.get('profile')}» активен. Это его личный диалог: сообщения, "
-            "память и напоминания других профилей скрыты. Чем займёмся?",
-            brain="система")
-        self._current_session = ""
         if msg.get("is_new"):
             self._toast(APP_NAME, f"Создала профиль «{msg.get('profile')}» — "
                                   "свои диалоги, память и напоминания. Переключение: "
                                   "фразой «я Имя» или кнопкой «Профиль» слева.", 6000)
+        else:
+            self._toast(APP_NAME, self._aurora_text("aurora.profile_ready"), 3200)
         self._sessions_refresh.start()
         self.bus.send({"type": "stats.get"})
         self.bus.send({"type": "home.action", "action": "snapshot"})
