@@ -721,6 +721,28 @@ def test_aurora_tools_keyboard_and_chat_history_toggle(panel):
     assert not p.chat_side.isHidden()
 
 
+def test_aurora_section_path_and_empty_search_recovery(panel):
+    p, app = panel
+    p.show()
+    p._focus_aurora_tools()
+    app.processEvents()
+    search = p._aurora_tools_search
+    search.setText(p._aurora_tool_buttons[p.PAGE_FILES].text())
+    p._aurora_tool_buttons[p.PAGE_FILES].click()
+    assert not p._aurora_section_path.isHidden()
+    assert p._aurora_section_name.text() == p._aurora_tool_buttons[p.PAGE_FILES].text()
+    p._aurora_section_back.click()
+    assert p.stack.currentIndex() == p.PAGE_AURORA_TOOLS
+    assert p._aurora_section_path.isHidden()
+    assert search.text() == p._aurora_tool_buttons[p.PAGE_FILES].text()
+    search.setText("no-such-tool-xyz")
+    assert not p._aurora_tools_empty_card.isHidden()
+    p._aurora_tools_reset.click()
+    assert not search.text()
+    assert search.hasFocus()
+    assert p._aurora_tools_empty_card.isHidden()
+
+
 def test_aurora_background_is_shared_across_sections(panel):
     p, app = panel
     p.show()

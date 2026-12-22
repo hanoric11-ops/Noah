@@ -5,7 +5,7 @@ from noah.ui.theme import ACCENT, ACCENT_LIGHT
 from noah import APP_NAME, RESOURCE_DIR, __version__
 from noah.ui.panel_helpers import sphere_pixmap, FlowLayout, _qicon
 from noah.ui.icons import qicon
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QFrame, QScrollArea, QLineEdit, QMenu, QToolButton
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QFrame, QScrollArea, QLineEdit, QMenu, QStyle, QToolButton
 from PySide6.QtGui import QAction, QIcon, QColor, QCursor, QPixmap, QShortcut
 from PySide6.QtCore import Qt, QTimer, QSize, QPoint
 from noah import i18n as i18nmod
@@ -377,14 +377,24 @@ class _PanelShellControlsMixin:
             box.addLayout(flow)
             listing.addWidget(group)
             self._aurora_tool_groups.append((group, heading, buttons))
-        listing.addStretch()
-        scroll.setWidget(content)
-        layout.addWidget(scroll, 1)
+        empty_card = QFrame()
+        empty_card.setObjectName("auroraToolGroup")
+        self._aurora_tools_empty_card = empty_card
+        empty_layout = QVBoxLayout(empty_card)
+        empty_layout.setContentsMargins(16, 20, 16, 20)
         self._aurora_tools_empty = self._reg_i18n(
             QLabel(self._aurora_text("aurora.tools_empty")), "aurora.tools_empty")
         self._aurora_tools_empty.setAlignment(Qt.AlignCenter)
-        self._aurora_tools_empty.hide()
-        layout.addWidget(self._aurora_tools_empty)
+        empty_layout.addWidget(self._aurora_tools_empty)
+        clear_key = "aurora.tools_reset"
+        self._aurora_tools_reset = self._reg_i18n(QPushButton(self._aurora_text(clear_key)), clear_key)
+        self._aurora_tools_reset.setObjectName("auroraTool")
+        self._aurora_tools_reset.clicked.connect(self._reset_aurora_tools_search)
+        empty_layout.addWidget(self._aurora_tools_reset, 0, Qt.AlignHCenter)
+        listing.addWidget(empty_card)
+        listing.addStretch()
+        scroll.setWidget(content)
+        layout.addWidget(scroll, 1)
         actions = QHBoxLayout()
         for key, name, handler in (
             ("aurora.classic", "classic", self._set_aurora_classic_menu),
@@ -417,6 +427,10 @@ class _PanelShellControlsMixin:
         self._filter_aurora_tools("")
         return page
 
+    def _reset_aurora_tools_search(self) -> None:
+        self._aurora_tools_search.clear()
+        self._aurora_tools_search.setFocus()
+
     def _focus_aurora_tools(self) -> None:
         self._switch_page(self.PAGE_AURORA_TOOLS)
         self._aurora_tools_search.setFocus()
@@ -441,6 +455,7 @@ class _PanelShellControlsMixin:
             group.setVisible(visible)
         self._aurora_tools_count.setText(f"{count} / {len(self._aurora_tool_buttons)}")
         self._aurora_tools_empty.setVisible(count == 0)
+        self._aurora_tools_empty_card.setVisible(count == 0)
 
     def _build_aurora_navigation(self) -> QWidget:
         dock = QFrame()
@@ -475,7 +490,37 @@ class _PanelShellControlsMixin:
             layout.addWidget(button)
         return dock
 
+    def _build_aurora_section_path(self) -> QWidget:
+        path = QWidget()
+        self._aurora_section_path = path
+        row = QHBoxLayout(path)
+        row.setContentsMargins(22, 8, 22, 0)
+        row.setSpacing(10)
+        key = "aurora.tools"
+        back = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
+        self._aurora_section_back = back
+        back.setObjectName("auroraTool")
+        back.setIcon(back.style().standardIcon(QStyle.SP_ArrowBack))
+        back.clicked.connect(self._focus_aurora_tools)
+        row.addWidget(back)
+        self._aurora_section_name = QLabel()
+        self._aurora_section_name.setObjectName("navGroup")
+        row.addWidget(self._aurora_section_name, 1)
+        path.hide()
+        return path
+
+    def _sync_aurora_section_path(self, page: int) -> None:
+        path = getattr(self, "_aurora_section_path", None)
+        if path is None:
+            return
+        key = self._PAGE_I18N_KEYS.get(page)
+        show = key is not None and page not in (self.PAGE_CHAT, self.PAGE_SETTINGS)
+        if show:
+            self._aurora_section_name.setText(self._aurora_text(key))
+        path.setVisible(show)
+
     def _sync_aurora_navigation(self, page: int) -> None:
+        self._sync_aurora_section_path(page)
         buttons = getattr(self, "_aurora_buttons", {})
         target = ("chat" if page in (self.PAGE_AURORA, self.PAGE_CHAT)
                   else "settings" if page == self.PAGE_SETTINGS else "tools")

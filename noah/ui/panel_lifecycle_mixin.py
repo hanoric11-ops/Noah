@@ -307,6 +307,7 @@ class _PanelLifecycleMixin:
         rv_shell = QVBoxLayout(right_shell)
         rv_shell.setContentsMargins(0, 0, 0, 0)
         rv_shell.setSpacing(0)
+        rv_shell.addWidget(self._build_aurora_section_path())
         rv_shell.addWidget(self._build_stack(), 1)
         rv_shell.addWidget(self._build_command_dock())
         self._command_dock.setVisible(self.cfg.get("ui", {}).get("auxiliary_controls") is True)

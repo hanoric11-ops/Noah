@@ -301,6 +301,9 @@ class _PanelAvatarSetupMixin(_PanelAvatarProvisioningMixin):
                     wdg.setText(val)
             except Exception:
                 pass
+        if getattr(self, "_aurora_section_path", None) is not None:
+            self._sync_aurora_section_path(self.stack.currentIndex())
+            self._filter_aurora_tools(self._aurora_tools_search.text())
         if hasattr(self, "cmb_teach_recipe") and self.cmb_teach_recipe is not None:
             try:
                 from noah.teach_overlay import localized_recipe_title
