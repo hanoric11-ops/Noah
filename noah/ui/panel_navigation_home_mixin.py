@@ -215,7 +215,7 @@ class _PanelNavigationHomeMixin:
         if unified and idx in (self.PAGE_AURORA, self.PAGE_CHAT):
             idx = self.PAGE_CHAT
             self._set_aurora_dialogue(welcome)
-        if idx != self.PAGE_SETTINGS and self.stack.currentIndex() == self.PAGE_SETTINGS:
+        if idx != self.PAGE_SETTINGS and getattr(self, "_settings_revealed", None) is not None:
             self._dismiss_settings_reveal()
         self.stack.setCurrentIndex(idx)
         self._sync_aurora_navigation(idx)
