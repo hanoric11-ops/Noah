@@ -921,9 +921,15 @@ def test_aurora_chat_find_and_response_controls(panel):
     search.setText("AURORA MARKER")
     first = p._aurora_transcript_position
     assert first and len(p.chat_view.extraSelections()) == 1
+    assert p._aurora_transcript_counter.text() == "1 / 2"
     QTest.keyClick(search, Qt.Key_Return)
     second = p._aurora_transcript_position
     assert second and second[0] > first[0]
+    assert p._aurora_transcript_counter.text() == "2 / 2"
+    QTest.keyClick(search, Qt.Key_F3, Qt.ShiftModifier)
+    assert p._aurora_transcript_position == first
+    QTest.keyClick(search, Qt.Key_F3)
+    assert p._aurora_transcript_position == second
     p._stream_text = "An incoming message"
     p._flush_chat()
     assert p._aurora_transcript_position == second
@@ -941,6 +947,46 @@ def test_aurora_chat_find_and_response_controls(panel):
     search.setText("marker")
     p._clear_chat()
     assert p._aurora_transcript_find.isHidden() and not search.text()
+
+
+def test_aurora_catalog_shortcut_keeps_unsent_draft(panel):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    p, app = panel
+    p.show()
+    p._focus_aurora_start()
+    p.input.setText("draft")
+    app.processEvents()
+    QTest.keyClick(p.input, Qt.Key_K, Qt.ControlModifier | Qt.ShiftModifier)
+    assert p.stack.currentIndex() == p.PAGE_AURORA_TOOLS
+    assert p._aurora_tools_search.hasFocus()
+    p._focus_aurora_start()
+    assert p.input.text() == "draft"
+    p.input.clear()
+
+
+def test_aurora_profile_switch_clears_unsent_draft_and_old_history(panel, tmp_path, monkeypatch):
+    from noah.ui import panel_bus_core_state_handlers_mixin as handler
+
+    p, _ = panel
+    account = p._profile_v
+    target = "aurora-test-profile"
+    path = tmp_path / "private.txt"
+    path.write_text("attachment", encoding="utf-8")
+    p._fill_sessions([{"session": "previous", "title": "Previous profile"}], "previous")
+    p.input.setText("unsent")
+    p._add_attachments([str(path)])
+    p._aurora_history_search.setText("Previous")
+    with monkeypatch.context() as mp:
+        mp.setattr(p, "cfg", p.cfg)
+        mp.setattr(p, "_maybe_offer_wizard", lambda: None)
+        mp.setattr(handler.cfgmod, "load", lambda: {"profiles": {"known": [account, target]}})
+        p._handle_bus_profile_changed({"profile": target, "known": [account, target]}, "profile.changed")
+        assert not p.input.text() and not p._pending_attachments
+        assert not p._aurora_history_search.text() and p.sessions_list.count() == 0
+        assert p.recent_list.count() == 0 and p.home_recent.count() == 0
+        p._handle_bus_profile_changed({"profile": account, "known": [account]}, "profile.changed")
 
 
 def test_aurora_compact_chat_restores_geometry_after_scale_change(panel, monkeypatch):

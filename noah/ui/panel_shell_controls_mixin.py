@@ -556,7 +556,7 @@ class _PanelShellControlsMixin:
                 button.setIcon(icon_value)
             button.clicked.connect(callback)
             if name == "tools":
-                button.setToolTip("Alt+T")
+                button.setToolTip("Ctrl+Shift+K")
             self._aurora_buttons[name] = button
             layout.addWidget(button)
         return dock

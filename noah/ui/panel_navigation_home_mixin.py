@@ -561,6 +561,9 @@ class _PanelNavigationHomeMixin:
         self._aurora_transcript_no_match = self._reg_i18n(QLabel(self._aurora_text(key)), key)
         self._aurora_transcript_no_match.setObjectName("pageSub")
         row.addWidget(self._aurora_transcript_no_match)
+        self._aurora_transcript_counter = QLabel()
+        self._aurora_transcript_counter.setObjectName("auroraToolCount")
+        row.addWidget(self._aurora_transcript_counter)
         for name, symbol, key, callback in (
             ("previous", "↑", "aurora.transcript_previous",
              lambda: self._refresh_aurora_transcript_search(reveal=True, step=-1)),
@@ -579,12 +582,18 @@ class _PanelNavigationHomeMixin:
             setattr(self, f"_aurora_transcript_{name}", button)
             row.addWidget(button)
         self._aurora_transcript_position = None
+        self._aurora_transcript_match_cache = None
         self._aurora_transcript_find = bar
         search.textChanged.connect(self._aurora_transcript_query_changed)
         search.returnPressed.connect(lambda: self._refresh_aurora_transcript_search(reveal=True, step=1))
         escape = QShortcut(Qt.Key_Escape, bar)
         escape.setContext(Qt.WidgetWithChildrenShortcut)
         escape.activated.connect(self._close_aurora_transcript_search)
+        for key, step in (("F3", 1), ("Shift+F3", -1)):
+            shortcut = QShortcut(QKeySequence(key), bar)
+            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(lambda direction=step:
+                                       self._refresh_aurora_transcript_search(reveal=True, step=direction))
         find = QShortcut(QKeySequence.StandardKey.Find, parent)
         find.setContext(Qt.WidgetWithChildrenShortcut)
         find.activated.connect(self._focus_aurora_transcript_search)

@@ -229,6 +229,8 @@ class _PanelLifecycleMixin:
             self._focus_aurora_history)
         QShortcut(QKeySequence("Ctrl+K"), self).activated.connect(
             self._focus_search)
+        QShortcut(QKeySequence("Ctrl+Shift+K"), self).activated.connect(
+            self._focus_aurora_tools)
         QShortcut(QKeySequence("Alt+T"), self).activated.connect(
             self._open_aurora_tools)
         QShortcut(QKeySequence("Ctrl+0"), self).activated.connect(

@@ -163,6 +163,7 @@ class _PanelChatRenderMixin:
         parts = list(self._bubbles)
         if self._stream_text is not None:
             parts.append(self._bubble_html("stream", self._stream_text or "…"))
+        self._aurora_transcript_match_cache = None
         self.chat_view.replace_messages("".join(parts), follow_new_message=follow_new_message)
         self._refresh_aurora_transcript_search(reveal=False)
 
@@ -188,6 +189,7 @@ class _PanelChatRenderMixin:
             return
         bar.hide()
         self._aurora_transcript_query.clear()
+        self._aurora_transcript_match_cache = None
         self.chat_view.setExtraSelections([])
         self._aurora_transcript_position = None
         if restore_focus:
@@ -220,7 +222,21 @@ class _PanelChatRenderMixin:
         self._aurora_transcript_next.setEnabled(match)
         self._aurora_transcript_no_match.setVisible(bool(query) and not match)
         self._aurora_transcript_position = (found.selectionStart(), found.selectionEnd()) if match else None
+        counter = self._aurora_transcript_counter
+        counter.setVisible(match)
         if match:
+            cache = self._aurora_transcript_match_cache
+            if cache is None or cache[:2] != (query, doc.revision()):
+                positions = {}
+                cursor = doc.find(query)
+                while not cursor.isNull() and len(positions) < 500:
+                    positions[cursor.selectionStart()] = len(positions) + 1
+                    cursor = doc.find(query, cursor.selectionEnd())
+                cache = (query, doc.revision(), positions, not cursor.isNull())
+                self._aurora_transcript_match_cache = cache
+            _, _, positions, more = cache
+            ordinal = positions.get(found.selectionStart(), "…")
+            counter.setText(f"{ordinal} / {len(positions)}{'+' if more else ''}")
             highlight = QTextEdit.ExtraSelection()
             highlight.cursor = found
             highlight.format.setBackground(QColor("#ba96d6"))

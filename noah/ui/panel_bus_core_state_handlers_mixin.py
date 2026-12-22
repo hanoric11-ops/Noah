@@ -97,9 +97,12 @@ class _PanelBusCoreStateHandlersMixin:
         QTimer.singleShot(600, self._maybe_offer_wizard)
 
     def _handle_bus_profile_changed(self, msg: dict, mtype: str) -> None:
+        previous_profile = self._profile_v
         self.cfg = cfgmod.load()   # v0.9.18: конфиг пишется ядром — перечитываем
         self._set_profile(msg.get("profile"), msg.get("known"),
                           msg.get("user_name") or "")
+        if previous_profile != self._profile_v:
+            self._clear_aurora_profile_draft()
         # Синхронизируем поля настроек и список пользователей
         if hasattr(self, "cb_profile"):
             self.cb_profile.blockSignals(True)
@@ -267,6 +270,7 @@ class _PanelBusCoreStateHandlersMixin:
         self._refresh_users()
         if ok:
             if msg.get("was_active"):
+                self._clear_aurora_profile_draft()
                 self._editing_contact_id = None
                 self._clear_chat()
                 self._current_session = ""

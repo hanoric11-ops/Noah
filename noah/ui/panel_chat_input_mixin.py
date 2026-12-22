@@ -12,6 +12,20 @@ from noah import voice_engine as ve
 class _PanelChatInputMixin:
     """Panel implementation for chat, proactive UI, and session workflows."""
 
+    def _clear_aurora_profile_draft(self) -> None:
+        """Unsent text, files and filters must not carry into another profile."""
+        self.input.clear()
+        self._clear_attachments()
+        search = getattr(self, "_aurora_history_search", None)
+        self._sessions = {}
+        for name in ("sessions_list", "recent_list", "home_recent"):
+            widget = getattr(self, name, None)
+            if widget is not None:
+                widget.clear()
+        if search is not None:
+            search.clear()
+            self._filter_aurora_history("")
+
     def _attach_files_clicked(self) -> bool:
         try:
             paths, _ = QFileDialog.getOpenFileNames(
