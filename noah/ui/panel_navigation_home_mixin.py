@@ -49,6 +49,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import (Qt, Signal, QObject, QTimer, QPoint, QEvent, QUrl,
                             QDir, QRect, QPointF, QRectF, QSize, QStandardPaths)
 
+from noah.ui.panel_components import AuroraTranscript
 from noah.ui.panel_components import (
     _AdaptiveScrollArea, Backdrop, CursorGlow, NotificationBubble, TitleBar,
     _KeyTestWorker, _ModelPickWorker, BusBridge,
@@ -156,6 +157,7 @@ class _PanelNavigationHomeMixin:
         self.stack.addWidget(self._avatar_page())     # 20 «Персонаж»
         self.stack.addWidget(self._support_page())    # 21 «Поддержка»
         self.stack.addWidget(self._build_aurora_page())  # 22; existing IDs stay stable
+        self.stack.addWidget(self._build_aurora_tools_page())  # 23
         wv.addWidget(self.stack, 1)
         return wrap
 
@@ -281,6 +283,10 @@ class _PanelNavigationHomeMixin:
             self._refresh_support_page()
         elif idx == self.PAGE_SETTINGS:
             self.bus.send({"type": "relay.status"})
+        elif idx == getattr(self, "PAGE_AURORA_TOOLS", -1):
+            self._aurora_tools_classic.setChecked(not self._sidebar_widget.isHidden())
+            self._aurora_tools_controls.setChecked(not self._command_dock.isHidden())
+            self._filter_aurora_tools(self._aurora_tools_search.text())
         if getattr(self, "_ui_lang", "ru") == "ru":
             try:
                 _ptitle = dict(getattr(self, "PAGE_LABELS", ()) or ()).get(idx, "")
@@ -513,7 +519,7 @@ class _PanelNavigationHomeMixin:
         h.setSpacing(16)
 
         side = QFrame()
-        side.setObjectName("card")
+        side.setObjectName("auroraHistory")
         # v0.9.2: история диалогов больше НЕ прячется на узком окне —
         # плавно сжимается до 168 px и возвращается до 260
         side.setMinimumWidth(168)
@@ -626,7 +632,7 @@ class _PanelNavigationHomeMixin:
 
         chat_split = QSplitter(Qt.Horizontal)
         self.chat_split = chat_split
-        self.chat_view = QTextBrowser()
+        self.chat_view = AuroraTranscript()
         self.chat_view.setMinimumWidth(260)
         self.chat_view.setOpenExternalLinks(False)
         self.chat_view.setOpenLinks(False)
@@ -634,7 +640,7 @@ class _PanelNavigationHomeMixin:
         self.chat_view.setAcceptDrops(True)
         self.chat_view.installEventFilter(self)
         self.chat_view.setObjectName("auroraTranscript")
-        self.chat_view.document().setDocumentMargin(6)
+        self.chat_view.document().setDocumentMargin(14)
         chat_split.addWidget(self.chat_view)
 
         self.artifact_panel = QFrame()

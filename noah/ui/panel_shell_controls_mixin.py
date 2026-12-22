@@ -15,6 +15,7 @@ class _PanelShellControlsMixin:
     """Panel methods for shellcontrols controls."""
 
     PAGE_AURORA = 22
+    PAGE_AURORA_TOOLS = 23
 
     # Complete catalog; group identity and translation key travel together.
     _ALL_GROUPS_SPEC = (
@@ -311,6 +312,106 @@ class _PanelShellControlsMixin:
         self.chat_model_cb.setFocus()
         self.chat_model_cb.showPopup()
 
+    def _build_aurora_tools_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(26, 18, 26, 0)
+        layout.setSpacing(12)
+        title = self._reg_i18n(QLabel(self._aurora_text("aurora.tools")), "aurora.tools")
+        title.setObjectName("page")
+        layout.addWidget(title)
+        search = self._reg_i18n(QLineEdit(), "aurora.tools_search", "placeholder")
+        search.setPlaceholderText(self._aurora_text("aurora.tools_search"))
+        self._reg_i18n(search, "aurora.tools_search", "accessible")
+        search.setAccessibleName(search.placeholderText())
+        search.setClearButtonEnabled(True)
+        self._aurora_tools_search = search
+        layout.addWidget(search)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        content = QWidget()
+        listing = QVBoxLayout(content)
+        listing.setContentsMargins(0, 0, 10, 0)
+        listing.setSpacing(12)
+        self._aurora_tool_buttons = {}
+        self._aurora_tool_groups = []
+        for group_key, pages in self._ALL_GROUPS_SPEC:
+            group = QFrame()
+            group.setObjectName("auroraToolGroup")
+            box = QVBoxLayout(group)
+            heading = self._reg_i18n(QLabel(self._aurora_text(group_key)), group_key)
+            heading.setObjectName("groupTitle")
+            box.addWidget(heading)
+            flow = FlowLayout(margin=0, spacing=8)
+            buttons = []
+            for page_id, icon, fallback in pages:
+                if page_id in (self.PAGE_CHAT, self.PAGE_SETTINGS):
+                    continue
+                key = self._PAGE_I18N_KEYS.get(page_id)
+                button = QPushButton(self._aurora_text(key) if key else fallback)
+                if key:
+                    self._reg_i18n(button, key)
+                button.setObjectName("auroraTool")
+                image = _qicon(icon)
+                if image is not None:
+                    button.setIcon(image)
+                button.clicked.connect(lambda _=False, idx=page_id: self._switch_page(idx))
+                flow.addWidget(button)
+                buttons.append(button)
+                self._aurora_tool_buttons[page_id] = button
+            box.addLayout(flow)
+            listing.addWidget(group)
+            self._aurora_tool_groups.append((group, heading, buttons))
+        listing.addStretch()
+        scroll.setWidget(content)
+        layout.addWidget(scroll, 1)
+        self._aurora_tools_empty = self._reg_i18n(
+            QLabel(self._aurora_text("aurora.tools_empty")), "aurora.tools_empty")
+        self._aurora_tools_empty.setAlignment(Qt.AlignCenter)
+        self._aurora_tools_empty.hide()
+        layout.addWidget(self._aurora_tools_empty)
+        actions = QHBoxLayout()
+        for key, name, handler in (
+            ("aurora.classic", "classic", self._set_aurora_classic_menu),
+            ("aurora.controls", "controls", lambda visible: self._command_dock.setVisible(visible)),
+        ):
+            button = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
+            button.setObjectName("ghost")
+            button.setCheckable(True)
+            button.clicked.connect(handler)
+            actions.addWidget(button)
+            setattr(self, f"_aurora_tools_{name}", button)
+        profiles = self._reg_i18n(QPushButton(self._aurora_text("aurora.switch_profile")), "aurora.switch_profile")
+        profiles.setObjectName("ghost")
+        profile_menu = QMenu(profiles)
+
+        def load_profiles() -> None:
+            profile_menu.clear()
+            self._populate_profile_menu(profile_menu)
+
+        profile_menu.aboutToShow.connect(load_profiles)
+        profiles.setMenu(profile_menu)
+        actions.addWidget(profiles)
+        actions.addStretch()
+        layout.addLayout(actions)
+        search.textChanged.connect(self._filter_aurora_tools)
+        return page
+
+    def _filter_aurora_tools(self, query: str) -> None:
+        words = query.casefold().split()
+        has_results = False
+        for group, heading, buttons in self._aurora_tool_groups:
+            visible = False
+            for button in buttons:
+                label = f"{heading.text()} {button.text()}".casefold()
+                match = all(word in label for word in words)
+                button.setVisible(match)
+                visible |= match
+            group.setVisible(visible)
+            has_results |= visible
+        self._aurora_tools_empty.setVisible(not has_results)
+
     def _build_aurora_navigation(self) -> QWidget:
         dock = QFrame()
         dock.setObjectName("auroraDock")
@@ -326,7 +427,7 @@ class _PanelShellControlsMixin:
         self._aurora_buttons = {}
         for name, key, icon, callback in (
             ("chat", "nav.chat", "chat", self._focus_aurora_chat),
-            ("tools", "aurora.tools", "puzzle", self._open_aurora_tools),
+            ("tools", "aurora.tools", "puzzle", lambda: self._switch_page(self.PAGE_AURORA_TOOLS)),
             ("settings", "nav.settings", "settings", lambda: self._switch_page(self.PAGE_SETTINGS)),
         ):
             button = self._reg_i18n(QToolButton(), key)

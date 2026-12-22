@@ -658,3 +658,27 @@ def test_aurora_chat_uses_real_qt_message_cards(panel):
     assert p._aurora_backdrop._landing
     p._switch_page(p.PAGE_CHAT)
     assert not p._aurora_backdrop._landing
+
+
+def test_aurora_tools_directory_exposes_every_legacy_section(panel):
+    p, _ = panel
+    p._aurora_buttons["tools"].click()
+    assert p.stack.currentIndex() == p.PAGE_AURORA_TOOLS
+    assert sorted(p._aurora_tool_buttons) == sorted(
+        set(range(p.PAGE_AURORA)) - {p.PAGE_CHAT, p.PAGE_SETTINGS})
+    search = p._aurora_tools_search
+    files = p._aurora_tool_buttons[p.PAGE_FILES]
+    search.setText(files.text())
+    assert not files.isHidden()
+    assert p._aurora_tool_buttons[p.PAGE_STUDIO].isHidden()
+    search.setText("no-such-tool-xyz")
+    assert not p._aurora_tools_empty.isHidden()
+    search.clear()
+    try:
+        for index, button in p._aurora_tool_buttons.items():
+            assert not button.isHidden()
+            button.click()
+            assert p.stack.currentIndex() == index
+            p._aurora_buttons["tools"].click()
+    finally:
+        search.clear()

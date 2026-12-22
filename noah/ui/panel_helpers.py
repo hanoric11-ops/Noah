@@ -137,9 +137,11 @@ class FlowLayout(QLayout):
         right = rect.right() - m.right()
         avail = max(40, right - left + 1)
         for it in self._items:
+            _iw = it.widget() if hasattr(it, "widget") else None
+            if _iw is not None and _iw.isHidden():
+                continue
             sh = it.sizeHint()
             base_w = sh.width()
-            _iw = it.widget() if hasattr(it, "widget") else None
             if _iw is not None and isinstance(_iw, QComboBox):
                 base_w += 68
             w = min(base_w, avail)

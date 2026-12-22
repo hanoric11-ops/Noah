@@ -190,6 +190,17 @@ QProgressBar::chunk { border-radius: 6px;
                       background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
                       stop:0 @ACCENT@, stop:1 @ACCENT_2@); }
 
+QFrame#auroraHistory, QFrame#auroraToolGroup {
+    background: rgba(43, 32, 56, 0.72); border: none; border-radius: 22px;
+}
+QPushButton#auroraTool {
+    background: rgba(70, 53, 94, 0.45); border: 1px solid transparent;
+    border-radius: 17px; color: @TEXT0@; padding: 10px 14px; text-align: left;
+}
+QPushButton#auroraTool:hover, QPushButton#auroraTool:focus {
+    border-color: @ACCENT_LIGHT@; background: rgba(70, 53, 94, 0.80);
+}
+
 QTextBrowser#auroraTranscript { background: transparent; border: none; padding: 0; }
 
 /* Shared glass composer, used on landing and in the dialog. */

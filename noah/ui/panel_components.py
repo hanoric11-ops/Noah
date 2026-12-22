@@ -19,12 +19,12 @@ import time
 
 from pathlib import Path
 
-from PySide6.QtCore import (Qt, Signal, QObject, QTimer, QPoint, QEvent, QUrl,
+from PySide6.QtCore import (Qt, Signal, QObject, QTimer, QPoint, QEvent, QUrl, QRectF,
                             QDir, QRect, QPointF, QRectF, QSize, QStandardPaths)
 
 from PySide6.QtGui import (
     QFont, QIcon, QPixmap, QPainter, QColor, QRadialGradient, QShortcut,
-    QKeySequence, QDesktopServices, QCursor, QPainterPath, QPen,
+    QKeySequence, QDesktopServices, QCursor, QPainterPath, QPen, QTextTable,
 )
 
 from PySide6.QtWidgets import (
@@ -148,6 +148,49 @@ class _AdaptiveScrollArea(QScrollArea):
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         QTimer.singleShot(0, self._fit_content_width)
+
+class AuroraTranscript(QTextBrowser):
+    """Keep native text selection and links, paint soft corners behind messages."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._card_fills = {}
+
+    def setHtml(self, text: str) -> None:  # noqa: N802
+        super().setHtml(text)
+        self._card_fills.clear()
+        for table in self.document().rootFrame().childFrames():
+            if not isinstance(table, QTextTable) or table.rows() != 1 or table.columns() != 1:
+                continue
+            cell = table.cellAt(0, 0)
+            fmt = cell.format()
+            fill = fmt.background().color()
+            if not fill.isValid() or not fill.alpha():
+                continue
+            self._card_fills[table.firstPosition()] = fill
+            fmt.clearBackground()
+            cell.setFormat(fmt)
+        self.viewport().update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self.viewport())
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        layout = self.document().documentLayout()
+        for table in self.document().rootFrame().childFrames():
+            color = self._card_fills.get(table.firstPosition())
+            if color is None:
+                continue
+            rect = layout.frameBoundingRect(table).translated(
+                -self.horizontalScrollBar().value(), -self.verticalScrollBar().value())
+            rect.adjust(-10, -7, 7, -3)
+            rect.setRight(min(rect.right(), self.viewport().width() - 4))
+            if rect.intersects(QRectF(event.rect())):
+                painter.setBrush(color)
+                painter.drawRoundedRect(rect, 16, 16)
+        painter.end()
+        super().paintEvent(event)
+
 
 class Backdrop(QWidget):
     """Фон окна: тёмная слива и мягкое фиолетовое сияние Aurora."""

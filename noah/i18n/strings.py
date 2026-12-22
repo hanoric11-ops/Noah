@@ -3,6 +3,8 @@ from __future__ import annotations
 
 STRINGS: dict[str, dict[str, str]] = {
     "ru": {
+        "aurora.tools_search": "Найти инструмент…",
+        "aurora.tools_empty": "Ничего не найдено",
         "aurora.placeholder": "Напишите Ною…",
         "aurora.open_file": "Открыть файл",
         "aurora.create_task": "Создать задачу",
@@ -87,6 +89,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "home.system_card": "Система и ресурсы",
     },
     "en": {
+        "aurora.tools_search": "Find a tool…",
+        "aurora.tools_empty": "No matching tools",
         "aurora.placeholder": "Write to Noah…",
         "aurora.open_file": "Open file",
         "aurora.create_task": "Create task",
@@ -171,6 +175,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "home.system_card": "System & Resources",
     },
     "de": {
+        "aurora.tools_search": "Werkzeug suchen…",
+        "aurora.tools_empty": "Keine passenden Werkzeuge",
         "aurora.placeholder": "Schreiben Sie Noah…",
         "aurora.open_file": "Datei öffnen",
         "aurora.create_task": "Aufgabe erstellen",
@@ -255,6 +261,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "home.system_card": "System & Ressourcen",
     },
     "fr": {
+        "aurora.tools_search": "Chercher un outil…",
+        "aurora.tools_empty": "Aucun outil correspondant",
         "aurora.placeholder": "Écrivez à Noah…",
         "aurora.open_file": "Ouvrir un fichier",
         "aurora.create_task": "Créer une tâche",
@@ -339,6 +347,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "home.system_card": "Système et ressources",
     },
     "es": {
+        "aurora.tools_search": "Buscar una herramienta…",
+        "aurora.tools_empty": "No se encontraron herramientas",
         "aurora.placeholder": "Escribe a Noah…",
         "aurora.open_file": "Abrir archivo",
         "aurora.create_task": "Crear tarea",
@@ -423,6 +433,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "home.system_card": "Sistema y recursos",
     },
     "uk": {
+        "aurora.tools_search": "Знайти інструмент…",
+        "aurora.tools_empty": "Нічого не знайдено",
         "aurora.placeholder": "Напишіть Ною…",
         "aurora.open_file": "Відкрити файл",
         "aurora.create_task": "Створити завдання",
@@ -507,6 +519,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "home.system_card": "Система та ресурси",
     },
     "kk": {
+        "aurora.tools_search": "Құралды табу…",
+        "aurora.tools_empty": "Құралдар табылмады",
         "aurora.placeholder": "Нойға жазыңыз…",
         "aurora.open_file": "Файлды ашу",
         "aurora.create_task": "Тапсырма жасау",
