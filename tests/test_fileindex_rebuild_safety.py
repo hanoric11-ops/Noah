@@ -277,3 +277,22 @@ def test_reset_to_default_hides_removed_roots_and_allows_current_folder(tmp_path
         assert [r['name'] for r in index.search('needle')] == ['defaultneedle.txt']
     finally:
         index.close()
+
+
+def test_status_distinguishes_background_scan_from_manual_refresh(tmp_path):
+    from noah.fileindex import FileIndex
+
+    folder = tmp_path / 'docs'
+    folder.mkdir()
+    (folder / 'notes.txt').write_text('notes', encoding='utf-8')
+    index = FileIndex(tmp_path / 'fileindex.db', cfg={'index_enabled': False, 'index_roots': [str(folder)]})
+    try:
+        assert index.status()['background_enabled'] is False
+        index.start()
+        assert not index.status()['scanning']
+        index.rescan(rebuild=True)
+        assert index.status()['files'] == 1
+        assert index.status()['background_enabled'] is False
+        assert any(item['name'] == 'notes.txt' for item in index.search('notes'))
+    finally:
+        index.close()

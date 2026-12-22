@@ -1,6 +1,7 @@
 """Reminder parsing, mutation, and due-notification runtime."""
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from typing import Any
 
@@ -49,7 +50,7 @@ def mutate_reminder(
     *,
     journal_log: Callable[..., Any],
 ) -> dict:
-    """Add or remove a reminder while preserving the NoahCore parser hook."""
+    """Mutate scheduled reminders while preserving the NoahCore parser hook."""
     self = core
     if self._reminders is None:
         return {"ok": False, "message": "напоминания не доступны"}
@@ -68,6 +69,25 @@ def mutate_reminder(
                 "id": reminder_id,
                 "message": f"Напоминание #{reminder_id} поставлено.",
             }
+        if action == "reminders.update":
+            text = str(message.get("text") or "").strip()
+            profile = str(message.get("profile") or "")
+            expected_text = message.get("expected_text")
+            try:
+                rid = int(message.get("id", 0) or 0)
+                expected_due = float(message.get("expected_due_ts"))
+                new_due = float(message.get("when"))
+                valid = (rid > 0 and text and profile and isinstance(expected_text, str)
+                         and math.isfinite(expected_due) and math.isfinite(new_due))
+            except (TypeError, ValueError, OverflowError):
+                valid = False
+            if not valid:
+                return {"ok": False, "reason": "invalid", "message": "Некорректное изменение напоминания."}
+            ok = self._reminders.update_pending(rid, text, new_due, profile=profile,
+                                                expected_text=expected_text, expected_due_ts=expected_due)
+            if not ok:
+                return {"ok": False, "reason": "conflict", "message": "Напоминание уже изменилось или сработало."}
+            return {"ok": True, "id": rid, "message": "Напоминание изменено."}
         if action == "reminders.remove":
             reminder_id = int(message.get("id", 0) or 0)
             ok = self._reminders.delete(reminder_id)
@@ -124,10 +144,12 @@ def poll_due_reminders(
     try:
         bus.send({
             "type": "reminders.list",
+            "profile": self._reminders.profile,
             "items": self._reminders.pending(limit=30),
         })
         bus.send({
             "type": "notifications.list",
+            "profile": self._reminders.profile,
             "items": self._reminders.notifications(limit=60),
         })
         bus.send(self._stats_payload())

@@ -236,8 +236,11 @@ class _PanelAvatarSetupMixin(_PanelAvatarProvisioningMixin):
                 if hasattr(self.titlebar, "search"):
                     search_text = i18nmod.tr("title.search", code)
                     self.titlebar.search.setPlaceholderText(search_text)
-                    self.titlebar.search.setToolTip(search_text)
+                    self.titlebar.search.setToolTip(
+                        f"{search_text}\n{i18nmod.tr('aurora.search_scopes', code)}")
                     self.titlebar.search.setAccessibleName(search_text)
+                    if self.titlebar.popup.isVisible():
+                        self.titlebar._on_search(self.titlebar.search.text())
                 if hasattr(self.titlebar, "guard_btn"):
                     _hn = len(supervisor_mod.get_allowed_hosts())
                     _gtxt = i18nmod.tr("guard.chip", code, n=_hn).replace("🛡", "").strip()
@@ -301,6 +304,8 @@ class _PanelAvatarSetupMixin(_PanelAvatarProvisioningMixin):
                     wdg.setText(val)
             except Exception:
                 pass
+        if hasattr(self, "_reminder_tabs"):
+            self._refresh_reminder_language()
         if hasattr(self, "fs_navigation_notice"):
             self._refresh_explorer_language()
         if getattr(self, "_pending_attachments", None):

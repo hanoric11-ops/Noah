@@ -110,6 +110,9 @@ QPushButton#help_mode_btn:checked {
 }
 QListWidget#searchPop { background: @BG2@; border: 1px solid @BORDER_STRONG@;
                         border-radius: 12px; color: @TEXT0@; }
+QListWidget#searchPop::item { padding: 7px 10px; border-radius: 7px; }
+QListWidget#searchPop::item:selected { background: #533b67; color: #ffffff; }
+QListWidget#searchPop::item:hover:!selected { background: #352745; }
 
 /* ---------- левый navigation rail ---------- */
 QFrame#sidebar { background: rgba(22, 15, 32, 0.92); border: none; border-right: 1px solid @BORDER@; }
@@ -260,6 +263,11 @@ QPushButton#auroraChatControl:checked { background: #49345b; color: @TEXT0@; }
 QPushButton#auroraChatControl:hover:hover { background: #382846; color: @TEXT0@; }
 QPushButton#auroraChatControl:focus:focus { border-color: @ACCENT_LIGHT@; }
 QPushButton#auroraChatControl[auroraCompact="true"] { padding: 0; }
+QPushButton#auroraFileNav { background: #2b2038; color: @TEXT1@;
+    border: 1px solid @BORDER@; border-radius: 9px; padding: 0; }
+QPushButton#auroraFileNav:hover { background: #49345b; }
+QPushButton#auroraFileNav:focus { border-color: @ACCENT_LIGHT@; }
+QPushButton#auroraFileNav:disabled { background: transparent; color: @TEXT2@; }
 QPushButton#auroraExport, QPushButton#auroraFilePlaces { background: rgba(70, 53, 94, 0.60); color: @TEXT0@;
     border: 1px solid transparent; border-radius: 13px; padding: 6px 22px 6px 12px; }
 QPushButton#auroraExport:hover, QPushButton#auroraFilePlaces:hover { background: #49345b; }
@@ -297,6 +305,33 @@ QPushButton#auroraCategory:checked { background: #40304f; color: @TEXT0@; }
 QPushButton#auroraCategory:hover, QPushButton#auroraCategory:focus { border-color: @ACCENT_LIGHT@; }
 QGroupBox[auroraSettingTarget="true"] { border-color: @ACCENT_LIGHT@; }
 
+QCheckBox#auroraFileScope { color: @TEXT1@; padding: 0 4px; }
+QCheckBox#auroraFileScope:disabled { color: @TEXT2@; }
+QFrame#auroraReminderComposer, QStackedWidget#auroraReminderCards {
+    background: rgba(43, 32, 56, 0.76); border-radius: 14px; }
+QDialog#auroraReminderEditor { background: #1b1424; }
+QLabel#auroraReminderEditorHeading { color: @TEXT0@; font-family: Georgia, "Times New Roman", serif;
+    font-size: 23px; }
+QDateTimeEdit#auroraReminderDate { color: @TEXT0@; background: #261c31;
+    border: 1px solid @BORDER@; border-radius: 10px; padding: 7px 10px; }
+QDateTimeEdit#auroraReminderDate::drop-down { subcontrol-origin: padding;
+    subcontrol-position: center right; width: 30px; border: none; }
+QDateTimeEdit#auroraReminderDate::down-arrow { width: 13px; height: 13px; @CHEVRON_ARROW@ }
+QPushButton#auroraReminderPreset { background: #2b2038; color: @TEXT1@;
+    border: 1px solid @BORDER@; border-radius: 12px; padding: 3px 10px; }
+QPushButton#auroraReminderPreset:hover { background: #49345b; }
+QPushButton#auroraReminderPreset:focus { border-color: @ACCENT_LIGHT@; }
+QDateTimeEdit#auroraReminderDate:focus { border-color: @ACCENT_LIGHT@; }
+QLabel#auroraReminderPreview { color: @ACCENT_LIGHT@; background: transparent; }
+QPushButton#auroraReminderDelete { background: rgba(239, 68, 68, 0.12);
+    color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.38); }
+QPushButton#auroraReminderDelete:disabled { background: #21192a; color: @TEXT2@;
+    border: 1px solid @BORDER@; }
+QListWidget#auroraReminderList { background: transparent; border: none; }
+QListWidget#auroraReminderList::item { padding: 7px 12px; margin: 3px 5px; border-radius: 10px; }
+QListWidget#auroraReminderList::item:selected { background: #49345b; color: @TEXT0@; }
+QLabel#auroraFileStateTitle { background: transparent; color: @TEXT0@;
+    font-family: Georgia, "Times New Roman", serif; font-size: 23px; }
 QStackedWidget#auroraFileSearchPane, QTreeView#auroraFileTree {
     background: rgba(43, 32, 56, 0.70); border: 1px solid transparent; border-radius: 15px;
 }

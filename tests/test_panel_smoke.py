@@ -1808,3 +1808,588 @@ def test_aurora_explorer_compact_places_menu_preserves_every_destination(panel, 
     finally:
         p.resize(previous_size)
         p._apply_ui_language(p.cfg.get('ui', {}).get('lang', 'ru'))
+
+
+def test_aurora_explorer_address_and_folder_history_are_keyboard_scoped(panel, tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    p, app = panel
+    child = tmp_path / 'Материалы встречи'
+    child.mkdir()
+    alternate = tmp_path / 'Архив'
+    alternate.mkdir()
+    old_page = p.stack.currentIndex()
+    p.show()
+    p.activateWindow()
+    p._switch_page(p.PAGE_FILES)
+    app.processEvents()
+    p._fs_goto('')
+    assert p._fs_set_root(str(tmp_path))
+    back, forward, up = p._fs_nav_buttons
+    assert back.isEnabled() and up.isEnabled() and not forward.isEnabled()
+
+    p.fs_tree.setFocus()
+    QTest.keyClick(p.fs_tree, Qt.Key_L, Qt.ControlModifier)
+    assert p.fs_address.hasFocus() and p.fs_address.selectedText() == str(tmp_path)
+    p.fs_address.setText(child.name)  # relative to the active folder
+    QTest.keyClick(p.fs_address, Qt.Key_Return)
+    assert p._fs_root_dir == str(child) and p.fs_tree.hasFocus()
+    QTest.keyClick(p.fs_tree, Qt.Key_Left, Qt.AltModifier)
+    assert p._fs_root_dir == str(tmp_path) and forward.isEnabled()
+    QTest.keyClick(p.fs_tree, Qt.Key_Right, Qt.AltModifier)
+    assert p._fs_root_dir == str(child)
+    QTest.keyClick(p.fs_tree, Qt.Key_Up, Qt.AltModifier)
+    assert p._fs_root_dir == str(tmp_path)
+
+    history_before_error = list(p._fs_history)
+    QTest.keyClick(p.fs_tree, Qt.Key_L, Qt.ControlModifier)
+    p.fs_address.setText('folder not present')
+    QTest.keyClick(p.fs_address, Qt.Key_Return)
+    assert not p.fs_navigation_notice.isHidden()
+    assert p._fs_history == history_before_error and p._fs_root_dir == str(tmp_path)
+    QTest.keyClick(p.fs_address, Qt.Key_Escape)
+    assert p.fs_navigation_notice.isHidden() and p.fs_address.text() == str(tmp_path)
+
+    back.click()
+    assert p._fs_root_dir == str(child)
+    assert p._fs_set_root(str(alternate)) and not forward.isEnabled()
+    child.rmdir()
+    back.click()
+    assert p._fs_root_dir == str(tmp_path) and str(child) not in p._fs_history
+    assert p._fs_set_root(str(tmp_path / '.'))
+    assert len(p._fs_history) == len(history_before_error) - 1
+    p._switch_page(old_page)
+
+
+def test_aurora_explorer_context_menu_copies_result_path_without_opening(panel, tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    p, app = panel
+    p.show()
+    p.activateWindow()
+    p._switch_page(p.PAGE_FILES)
+    app.processEvents()
+    target = tmp_path / 'План.txt'
+    p._fs_set_root(str(tmp_path))
+    p.files_search.setText('план')
+    p._files_find_button.click()
+    req = p.bus.sent[-1]
+    p._handle_bus_files_results({'items': [{'name': target.name, 'path': str(target),
+                                           'dir': str(tmp_path)}],
+                                'request_id': req['request_id']}, 'files.results')
+    previous = app.clipboard().text()
+    try:
+        start = len(p.bus.sent)
+        p.files_list.setCurrentRow(0)
+        menu = p._make_files_context_menu(p.files_list, p.files_list.currentIndex(), True)
+        copy = menu.actions()[-1]
+        assert copy.text() == p._aurora_text('aurora.files_copy_path')
+        copy.trigger()
+        menu.deleteLater()
+        assert app.clipboard().text() == str(target) and len(p.bus.sent) == start
+        app.clipboard().clear()
+        p.files_list.setFocus()
+        QTest.keyClick(p.files_list, Qt.Key_C, Qt.ControlModifier | Qt.ShiftModifier)
+        assert app.clipboard().text() == str(target) and len(p.bus.sent) == start
+        assert p.fs_address.text() == str(tmp_path)
+    finally:
+        app.clipboard().setText(previous)
+
+
+def test_aurora_explorer_search_distinguishes_progress_empty_error_and_timeout(panel):
+    p, app = panel
+    p._switch_page(p.PAGE_FILES)
+    app.processEvents()
+    p.files_search.clear()
+    assert p._files_search_state == 'idle'
+    p.files_search.setText('отчёт')
+    p._files_find_button.click()
+    req = p.bus.sent[-1]
+    assert p._files_search_state == 'busy' and p._files_search_deadline.isActive()
+    assert not p._files_find_button.isEnabled()
+    before = len(p.bus.sent)
+    p.files_search.returnPressed.emit()
+    assert len(p.bus.sent) == before  # no duplicate while the same query is pending
+    p._handle_bus_files_results({'items': [], 'request_id': req['request_id']}, 'files.results')
+    assert p._files_search_state == 'empty' and p._files_find_button.isEnabled()
+    assert not p._files_smart_button.isHidden() and not p._files_search_deadline.isActive()
+
+    p._files_find_button.click()
+    req = p.bus.sent[-1]
+    p._handle_bus_files_results({'items': [], 'status': {'error': 'index IO failure'},
+                                'request_id': req['request_id']}, 'files.results')
+    assert p._files_search_state == 'error' and p._files_smart_button.isHidden()
+    assert 'index IO failure' not in p._files_state_hint.text()
+    p._files_find_button.click()
+    req = p.bus.sent[-1]
+    p._files_search_deadline.stop()
+    p._files_search_timed_out()
+    assert p._files_search_state == 'timeout' and p._files_find_button.isEnabled()
+    assert p.files_search.text() == 'отчёт'
+    late = {'items': [{'path': '/late', 'name': 'late'}], 'request_id': req['request_id']}
+    p._handle_bus_files_results(late, 'files.results')
+    assert p._files_search_state == 'timeout' and not p.files_list.count()
+    p.files_search.clear()
+    assert p._files_search_state == 'idle'
+
+
+def test_aurora_explorer_refresh_preserves_results_and_stops_polling_after_scan(panel):
+    p, app = panel
+    p._switch_page(p.PAGE_FILES)
+    app.processEvents()
+    p._handle_bus_files_status({'status': {'files': 4, 'background_enabled': False}}, 'files.status')
+    assert p._aurora_text('aurora.files_index_manual') in p.files_status_label.text()
+    p.files_search.setText('document')
+    p._files_find_button.click()
+    req = p.bus.sent[-1]
+    item = {'path': '/example/document.txt', 'name': 'document.txt', 'dir': '/example'}
+    p._handle_bus_files_results({'items': [item], 'request_id': req['request_id']}, 'files.results')
+    p.files_list.setCurrentRow(0)
+    selected = p.files_list.currentItem()
+    before = p.files_result.text()
+    p._files_rescan_button.click()
+    rescan = p.bus.sent[-1]
+    assert rescan['type'] == 'files.rescan' and rescan['request_id'] != req['request_id']
+    assert p._files_index_deadline.isActive() and not p._files_rescan_button.isEnabled()
+    p._handle_bus_files_results({'items': [], 'request_id': rescan['request_id'],
+                                'status': {'files': 4, 'scanning': True}}, 'files.results')
+    assert p._files_index_poll.isActive() and not p._files_rescan_button.isEnabled()
+    p._switch_page(p.PAGE_CHAT)
+    outgoing = len(p.bus.sent)
+    p._request_files_status()
+    assert len(p.bus.sent) == outgoing
+    p._switch_page(p.PAGE_FILES)
+    assert p.bus.sent[-1] == {'type': 'files.status'}
+    p._handle_bus_files_status({'status': {'files': 5, 'scanning': False}}, 'files.status')
+    assert not p._files_index_poll.isActive() and not p._files_index_deadline.isActive()
+    assert p._files_rescan_button.isEnabled() and '5' in p.files_status_label.text()
+    assert p.files_list.currentItem() is selected and p.files_result.text() == before
+    p._files_rescan_button.click()
+    rescan = p.bus.sent[-1]
+    p._handle_bus_files_results({'items': [], 'request_id': rescan['request_id'],
+                                'status': {'error': 'IO error'}}, 'files.results')
+    assert p._files_rescan_button.isEnabled() and p.files_list.currentItem() is selected
+    assert p.files_status_label.text() == p._aurora_text('aurora.files_index_error')
+    p._handle_bus_files_status({'status': {'files': 5}}, 'files.status')
+    p.files_search.clear()
+
+
+def test_aurora_explorer_folder_scope_requires_explicit_search_and_discards_stale_results(panel, tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    p, app = panel
+    p.show()
+    p.activateWindow()
+    p._switch_page(p.PAGE_FILES)
+    app.processEvents()
+    p._fs_goto('')
+    assert not p._files_scope.isEnabled()
+    first = tmp_path / 'work'
+    second = tmp_path / 'notes'
+    first.mkdir()
+    second.mkdir()
+    p._fs_set_root(str(first))
+    assert p._files_scope.isEnabled() and not p._files_scope.isChecked()
+    p.files_search.setText('report')
+    before = len(p.bus.sent)
+    p._files_scope.setFocus()
+    QTest.keyClick(p._files_scope, Qt.Key_Space)
+    assert p._files_scope.isChecked() and len(p.bus.sent) == before
+    p._files_find_button.click()
+    sent = p.bus.sent[-1]
+    assert sent['scope'] == 'folder' and sent['current_dir'] == str(first)
+    p._fs_set_root(str(second))
+    assert p.files_search.text() == 'report' and p._files_find_button.isEnabled()
+    assert p._files_scope.isChecked() and p._files_search_state == 'idle'
+    before = len(p.bus.sent)
+    p._handle_bus_files_results({'items': [{'name': 'stale', 'path': str(first / 'stale')}],
+                                'request_id': sent['request_id']}, 'files.results')
+    assert not p.files_list.count() and len(p.bus.sent) == before
+    p._files_find_button.click()
+    sent = p.bus.sent[-1]
+    assert sent['current_dir'] == str(second)
+    p._handle_bus_files_results({'items': [], 'request_id': sent['request_id']}, 'files.results')
+    assert p._files_smart_button.isHidden()
+    assert p._files_state_hint.text() == p._aurora_text('aurora.files_scope_empty')
+    p._files_find_button.click()
+    sent = p.bus.sent[-1]
+    p._handle_bus_files_results({'items': [], 'request_id': sent['request_id'],
+                                'folder_outside_index': True}, 'files.results')
+    assert p._files_search_state == 'outside' and p._files_smart_button.isHidden()
+    p._fs_goto('')
+    assert not p._files_scope.isChecked() and not p._files_scope.isEnabled()
+    assert p.files_search.text() == 'report'
+    p._files_find_button.click()
+    assert 'scope' not in p.bus.sent[-1] and p.bus.sent[-1]['current_dir'] == ''
+    p.files_search.clear()
+
+
+def test_aurora_reminder_preview_keeps_draft_until_matching_confirmation(panel):
+    import time
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    p, app = panel
+    p._reset_reminders_for_profile()
+    p.show()
+    p.activateWindow()
+    p._switch_page(p.PAGE_REMIND)
+    app.processEvents()
+    p.rem_text.setFocus()
+    p.rem_text.setText('Проверить письмо · 25:00')
+    start = len(p.bus.sent)
+    p._reminder_add.click()
+    assert len(p.bus.sent) == start and p.rem_text.text().endswith('25:00')
+    draft = 'Проверить письмо · +15m'
+    p.rem_text.setText(draft)
+    assert p._reminder_preview.text().startswith(p._aurora_text('remind.preview_short').split('{')[0])
+    if not p._reminder_compact:
+        assert 'Проверить письмо' in p._reminder_preview.text()
+    assert len(p.bus.sent) == start
+    QTest.keyClick(p.rem_text, Qt.Key_Return)
+    request = p.bus.sent[-1]
+    assert request['type'] == 'reminders.add' and request['text'] == 'Проверить письмо'
+    assert request['profile'] == p._profile_v
+    assert 895 < float(request['when']) - time.time() < 905
+    assert p.rem_text.text() == draft and not p._reminder_add.isEnabled()
+    QTest.keyClick(p.rem_text, Qt.Key_Return)
+    assert len(p.bus.sent) == start + 1
+    p._handle_bus_reminders_result({'ok': True, 'request_id': 'old'}, 'reminders.result')
+    assert p.rem_text.text() == draft and not p._reminder_add.isEnabled()
+    p._handle_bus_reminders_result({'ok': False, 'request_id': request['request_id']}, 'reminders.result')
+    assert p.rem_text.text() == draft and p._reminder_add.isEnabled()
+    assert p.remind_result.text() == p._aurora_text('remind.failed')
+    p._reminder_add.click()
+    request = p.bus.sent[-1]
+    p.rem_text.setText('Новый черновик · 18:30')
+    p._handle_bus_reminders_result({'ok': True, 'request_id': request['request_id']}, 'reminders.result')
+    assert p.rem_text.text() == 'Новый черновик · 18:30'
+    p._reminder_add.click()
+    request = p.bus.sent[-1]
+    p._handle_bus_reminders_result({'ok': True, 'request_id': request['request_id']}, 'reminders.result')
+    assert p.rem_text.text() == '' and p.remind_result.text() == p._aurora_text('remind.saved')
+
+
+def test_aurora_reminder_archive_and_selection_are_profile_scoped(panel, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QMessageBox
+
+    p, app = panel
+    p._reset_reminders_for_profile()
+    p._switch_page(p.PAGE_REMIND)
+    app.processEvents()
+    profile = p._profile_v
+    first = {'id': 11, 'due_ts': 1770000000, 'text': 'First reminder'}
+    second = {'id': 12, 'due_ts': 1770050000, 'text': 'Second reminder'}
+    p._handle_bus_reminders_list({'profile': profile, 'items': [second, first]}, 'reminders.list')
+    assert p.remind_list.item(0).data(Qt.UserRole) == 11
+    p.remind_list.setCurrentRow(1)
+    earlier = {'id': 10, 'due_ts': 1769000000, 'text': 'New earlier reminder'}
+    p._handle_bus_reminders_list({'profile': profile, 'items': [earlier, first, second]}, 'reminders.list')
+    assert p.remind_list.currentItem().data(Qt.UserRole) == 12 and p._reminder_delete.isEnabled()
+    p._handle_bus_reminders_list({'profile': 'other-profile', 'items': []}, 'reminders.list')
+    assert p.remind_list.count() == 3
+    note = {'id': 101, 'ts': 1770000100, 'text': 'Delivered'}
+    p._handle_bus_notifications_list({'profile': profile, 'items': [note]}, 'notifications.list')
+    p._handle_bus_notifications_list({'profile': 'other-profile', 'items': []}, 'notifications.list')
+    assert p.notify_list.count() == 1
+    assert p._reminder_tabs.count() == 2
+    p._reminder_tabs.setCurrentIndex(1)
+    assert not p.rem_text.isVisible()
+    monkeypatch.setattr(QMessageBox, 'question', lambda *_: QMessageBox.No)
+    start = len(p.bus.sent)
+    p._reminder_clear.click()
+    assert len(p.bus.sent) == start
+    monkeypatch.setattr(QMessageBox, 'question', lambda *_: QMessageBox.Yes)
+    p._reminder_clear.click()
+    assert p.bus.sent[-1] == {'type': 'notifications.clear', 'profile': profile}
+    p._reminder_tabs.setCurrentIndex(0)
+    p._reminder_delete.click()
+    assert p.bus.sent[-1]['id'] == 12
+    assert p.bus.sent[-1]['profile'] == profile
+    p._reset_reminders_for_profile()
+    assert not p.remind_list.count() and not p.notify_list.count()
+
+
+def test_aurora_reminder_compact_preview_does_not_overlap_the_editor(panel):
+    from PySide6.QtCore import QPoint
+
+    p, app = panel
+    previous = p.size()
+    p._reset_reminders_for_profile()
+    p.show()
+    p._switch_page(p.PAGE_REMIND)
+    p._reminder_tabs.setCurrentIndex(0)
+    try:
+        p.resize(860, 560)
+        p.rem_text.setText('Сверить отчёт · 18:30')
+        app.processEvents()
+        assert p._reminder_compact
+        assert '\n' not in p._reminder_preview.text()
+        bottom = p.rem_text.mapToGlobal(QPoint(0, p.rem_text.height())).y()
+        top = p._reminder_preview.mapToGlobal(QPoint()).y()
+        assert top >= bottom
+    finally:
+        p._reset_reminders_for_profile()
+        p.resize(previous)
+
+
+def test_aurora_reminder_editor_retains_creation_draft_and_updates_same_id(panel):
+    import time
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    p, app = panel
+    p._reset_reminders_for_profile()
+    p.show()
+    p.activateWindow()
+    p._switch_page(p.PAGE_REMIND)
+    p._reminder_tabs.setCurrentIndex(0)
+    stamp = time.time() + 2700.375
+    original = {'id': 73, 'due_ts': stamp, 'text': 'Разобрать документы'}
+    p._fill_reminders([original])
+    p.rem_text.setText('Несохранённый текст · +15m')
+    p.remind_list.setCurrentRow(0)
+    p.remind_list.setFocus()
+    app.processEvents()
+    outgoing = len(p.bus.sent)
+    QTest.keyClick(p.remind_list, Qt.Key_F2)
+    editor = p._reminder_editor
+    assert editor is not None and editor.isVisible() and editor.due.calendarPopup()
+    assert not editor.save.isEnabled()
+    editor.soon.click()
+    assert editor.save.isEnabled() and len(p.bus.sent) == outgoing
+    editor.cancel.click()
+    assert p._reminder_editor is None and len(p.bus.sent) == outgoing
+    p._reminder_edit.click()
+    editor = p._reminder_editor
+    editor.task.setText('Разобрать документы к встрече')
+    editor.save.click()
+    sent = p.bus.sent[-1]
+    assert sent['type'] == 'reminders.update' and sent['id'] == 73
+    assert sent['expected_text'] == original['text'] and sent['text'] != original['text']
+    assert sent['expected_due_ts'] == stamp and float(sent['when']) == stamp
+    assert not editor.cancel.isEnabled() and not editor.save.isEnabled()
+    editor.reject()
+    assert p._reminder_editor is editor
+    p._handle_bus_reminders_result({'ok': True, 'request_id': 'unrelated'}, 'reminders.result')
+    assert p._reminder_editor is editor
+    p._handle_bus_reminders_result({'ok': True, 'request_id': sent['request_id']}, 'reminders.result')
+    assert p._reminder_editor is None
+    assert p.rem_text.text() == 'Несохранённый текст · +15m'
+    p._fill_reminders([{**original, 'text': sent['text']}])
+    assert p.remind_list.currentItem().data(Qt.UserRole) == 73
+    assert sent['text'] in p.remind_list.currentItem().text()
+    p._reset_reminders_for_profile()
+
+
+def test_aurora_reminder_editor_disables_stale_snapshot_and_preserves_edits(panel):
+    import time
+
+    p, app = panel
+    p._reset_reminders_for_profile()
+    p._switch_page(p.PAGE_REMIND)
+    p._reminder_tabs.setCurrentIndex(0)
+    due = time.time() + 2700
+    row = {'id': 42, 'due_ts': due, 'text': 'Original'}
+    p._fill_reminders([row])
+    p.remind_list.setCurrentRow(0)
+    p._reminder_edit.click()
+    app.processEvents()
+    editor = p._reminder_editor
+    editor.task.setText('My unsaved revision')
+    p._fill_reminders([{**row, 'due_ts': due + 3600}])
+    assert editor.task.text() == 'My unsaved revision' and not editor.save.isEnabled()
+    assert editor.notice.text() == p._aurora_text('remind.edit_conflict')
+    editor.cancel.click()
+    p._reminder_edit.click()
+    editor = p._reminder_editor
+    editor.hour.click()
+    editor.save.click()
+    request = p.bus.sent[-1]
+    assert request['type'] == 'reminders.update' and request['id'] == 42
+    p._handle_bus_reminders_result({'ok': False, 'request_id': request['request_id'],
+                                    'reason': 'conflict'}, 'reminders.result')
+    assert p._reminder_editor is editor and not editor.save.isEnabled()
+    assert editor.notice.text() == p._aurora_text('remind.edit_conflict')
+    p._reset_reminders_for_profile()
+    assert p._reminder_editor is None and not p.remind_list.count()
+
+
+def test_aurora_global_search_workflows(panel, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from noah.i18n import tr
+
+    p, app = panel
+    header = p.titlebar
+    search = header.search
+    messages = []
+    monkeypatch.setattr(p.bus, "send", messages.append)
+    monkeypatch.setattr(p, "_actions_cache", [{"name": "test.inspect_only", "description": "Inspection"}])
+    p.show()
+    p.activateWindow()
+    original_language = p._ui_lang
+    p._apply_ui_language("fr")
+    original_reminder = p.rem_text.text()
+
+    def activate(key):
+        p._focus_search()
+        search.setText(tr(key, "fr"))
+        assert header.popup.currentItem() is not None
+        QTest.keyClick(search, Qt.Key_Return)
+        app.processEvents()
+        assert not header.popup.isVisible()
+
+    try:
+        p._switch_page(p.PAGE_AURORA)
+        app.processEvents()
+        QTest.keyClick(p, Qt.Key_K, Qt.ControlModifier)
+        assert len(header._matches("")) == 20
+        assert header.popup.isVisible()
+        QTest.keyClick(search, Qt.Key_Down)
+        assert header.popup.currentRow() == 1
+        QTest.keyClick(search, Qt.Key_Up)
+        assert header.popup.currentRow() == 0
+        QTest.keyClick(search, Qt.Key_Escape)
+        assert not header.popup.isVisible()
+        activate("chat.history_group")
+        assert p._aurora_history_toggle.isChecked()
+        activate("aurora.transcript_search")
+        assert p._aurora_transcript_find.isVisible()
+        activate("aurora.files_idle")
+        assert p.stack.currentIndex() == p.PAGE_FILES
+        assert p.files_search.hasFocus()
+        activate("aurora.tools_search")
+        assert p.stack.currentIndex() == p.PAGE_AURORA_TOOLS
+        p.rem_text.setText("Un brouillon")
+        activate("aurora.search_reminder")
+        assert p._reminder_tabs.currentIndex() == 0 and p.rem_text.hasFocus()
+        activate("aurora.search_archive")
+        assert p._reminder_tabs.currentIndex() == 1 and p.rem_text.text() == "Un brouillon"
+        activate("aurora.search_settings")
+        assert p._settings_search.hasFocus()
+        for key in ("aurora.settings_look", "aurora.settings_audio", "aurora.settings_privacy"):
+            activate(key)
+            assert p.stack.currentIndex() == p.PAGE_SETTINGS
+            assert p._settings_highlight is not None
+        p._focus_search()
+        search.setText("test.inspect_only")
+        point = header.popup.visualItemRect(header.popup.currentItem()).center()
+        QTest.mouseClick(header.popup.viewport(), Qt.LeftButton, pos=point)
+        assert p.stack.currentIndex() == p.PAGE_ACTIONS
+        assert p.actions_filter.text() == "test.inspect_only"
+        assert p.actions_list.currentItem().data(Qt.UserRole) == "test.inspect_only"
+        p._focus_search()
+        search.setText("no-match-abcdefg")
+        QTest.keyClick(search, Qt.Key_Return)
+        assert search.text() == "no-match-abcdefg"
+        assert header.popup.currentItem() is None
+        assert not any(str(m.get("type", "")).startswith(("chat.", "reminders.add", "action.run"))
+                       for m in messages)
+    finally:
+        header.popup.hide()
+        search.clear()
+        header.popup.hide()
+        p.rem_text.setText(original_reminder)
+        p.actions_filter.clear()
+        p._apply_ui_language(original_language)
+
+
+def test_aurora_global_search_localization_and_bounds(panel):
+    from noah.i18n import tr
+    from noah.ui.aurora_search import match_score
+    from noah.ui.theme import make_qss
+
+    p, app = panel
+    header = p.titlebar
+    original = p._ui_lang, p._ui_scale, p.styleSheet(), p.size()
+    assert match_score("reglage", "Réglage") > match_score("reglage", "Options", "Réglage") > 0
+    assert match_score("файлы архив", "Архив файлов") == 0
+    assert match_score("арх фай", "Архив файлов") > 0
+    try:
+        p._switch_page(p.PAGE_CHAT)
+        p.show()
+        p.activateWindow()
+        app.processEvents()
+        for scale in (80, 100, 140):
+            p._ui_scale = scale
+            p.setStyleSheet(make_qss(scale))
+            p.resize(round(920 * scale / 100), round(640 * scale / 100))
+            app.processEvents()
+            p._focus_search()
+            for locale in ("ru", "en", "de", "fr", "es", "uk", "kk"):
+                p._apply_ui_language(locale)
+                header.search.setText(tr("aurora.search_archive", locale))
+                assert header.popup.currentItem().text() == tr("aurora.search_archive", locale)
+                assert p.rect().contains(header.popup.geometry())
+            header.search.clear()
+            assert header.popup.count() == 20
+    finally:
+        header.search.clear()
+        header.popup.hide()
+        locale, p._ui_scale, qss, size = original
+        p.setStyleSheet(qss)
+        p.resize(size)
+        p._apply_ui_language(locale)
+
+
+def test_aurora_global_search_extended_routes_and_scopes(panel, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from noah.i18n import tr
+
+    p, app = panel
+    header = p.titlebar
+    original_language = p._ui_lang
+    sent = []
+    monkeypatch.setattr(p.bus, "send", sent.append)
+    monkeypatch.setattr(p, "_sessions", {"sample": {"title": "Atlas"}})
+    monkeypatch.setattr(p, "_actions_cache", [{"name": "atlas.inspect", "description": "Atlas"}])
+    routes = (
+        ("compose", p.PAGE_CHAT, p.input), ("address", p.PAGE_FILES, p.fs_address),
+        ("contact", p.PAGE_CONTACTS, p.ct_name), ("project", p.PAGE_PROJECTS, p.pr_name),
+        ("fact", p.PAGE_MIND, p.mind_note_text), ("idea", p.PAGE_MIND, p.mind_idea_text),
+        ("studio", p.PAGE_STUDIO, p.studio_prompt), ("activity", p.PAGE_LOG, p._activity_search),
+        ("policies", p.PAGE_ACTIONS, p.actions_filter),
+    )
+    drafts = [(field, field.text()) for _, _, field in routes]
+
+    def open_result(query):
+        p._focus_search()
+        header.search.setText(query)
+        assert header.popup.currentItem() is not None, query
+        QTest.keyClick(header.search, Qt.Key_Return)
+        app.processEvents()
+        assert not header.popup.isVisible()
+
+    try:
+        p._apply_ui_language("en")
+        p.show()
+        p.activateWindow()
+        app.processEvents()
+        assert len(header._matches(">")) == 20
+        assert len(header._matches("#")) == len(p.PAGE_LABELS)
+        assert [row[0] for row in header._matches("@ Atlas")] == [f"{tr('nav.chat', 'en')} · Atlas"]
+        assert [row[0] for row in header._matches("! Atlas")] == ["atlas.inspect · Atlas"]
+        assert not header._matches("# Atlas")
+        assert not header._matches("> Atlas")
+        for key, page, field in routes:
+            field.setText(f"draft-{key}")
+            open_result("> " + tr(f"aurora.search_{key}", "en"))
+            assert p.stack.currentIndex() == page
+            assert field.hasFocus(), key
+            assert field.text() == f"draft-{key}", key
+        open_result("> " + tr("aurora.settings_name", "en"))
+        assert p.stack.currentIndex() == p.PAGE_SETTINGS
+        assert p._settings_highlight is not None
+        assert not any(message.get("type") in {"chat.user", "chat.ask", "action.run"} for message in sent)
+    finally:
+        for field, draft in drafts:
+            field.setText(draft)
+        header.search.clear()
+        header.popup.hide()
+        p._apply_ui_language(original_language)

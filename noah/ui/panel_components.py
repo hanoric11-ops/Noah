@@ -878,11 +878,11 @@ class TitleBar(QFrame):
             b.clicked.connect(cb)
             h.addWidget(b)
 
-        self.popup = QListWidget(self)
+        self.popup = QListWidget(panel)
         self.popup.setObjectName("searchPop")
-        self.popup.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
-        self.popup.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.popup.setFocusPolicy(Qt.NoFocus)
+        self.popup.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.popup.setTextElideMode(Qt.ElideRight)
         self.popup.hide()
         self.popup.itemClicked.connect(self._on_pick)
 
@@ -897,8 +897,22 @@ class TitleBar(QFrame):
 
     # ---- ресайз-края: курсор и перетаскивание окна за шапку
     def eventFilter(self, obj, ev) -> bool:  # noqa: N802
-        if obj is self.search and ev.type() == ev.Type.FocusOut:
-            QTimer.singleShot(220, self.popup.hide)
+        if obj is self.search and ev.type() == QEvent.FocusIn:
+            self._on_search(self.search.text())
+        if obj is self.search and ev.type() == QEvent.FocusOut:
+            # Mouse clicks in the non-activating list must reach itemClicked.
+            QTimer.singleShot(0, self._hide_unfocused_search)
+        if obj is self.search and ev.type() == QEvent.KeyPress:
+            if ev.key() == Qt.Key_Escape and self.popup.isVisible():
+                self.popup.hide()
+                return True
+            if ev.key() in (Qt.Key_Up, Qt.Key_Down):
+                if not self.popup.isVisible():
+                    self._on_search(self.search.text())
+                elif self.popup.currentRow() >= 0:
+                    step = 1 if ev.key() == Qt.Key_Down else -1
+                    self.popup.setCurrentRow((self.popup.currentRow() + step) % self.popup.count())
+                return True
         return super().eventFilter(obj, ev)
 
     def mousePressEvent(self, ev) -> None:  # noqa: N802
@@ -916,78 +930,95 @@ class TitleBar(QFrame):
         if getattr(self, "sub", None) is not None:
             self.sub.setVisible(self.width() >= 900)
 
-    # ---- поиск
-    def _matches(self, query: str) -> list[tuple[str, str, object]]:
-        q = query.strip().lower()
-        out: list[tuple[str, str, object]] = []
-        if not q:
-            return out
+    def _hide_unfocused_search(self) -> None:
+        if not self.search.hasFocus():
+            self.popup.hide()
+
+    def _matches(self, query: str):
+        from noah.ui.aurora_search import match_score, split_scope
+
         p = self.panel
-        seen: set[str] = set()
+        scope, query = split_scope(query)
+        scored = []
 
-        def add(kind: str, title: str, data: object) -> None:
-            key = kind + str(data)
-            if key in seen:
-                return
-            seen.add(key)
-            icons = {"Диалог": "chat", "Действие": "zap", "Раздел": "list"}
-            out.append((f"{kind}: {title}", icons.get(kind, "info"), (kind, data)))
+        def add(title, icon, callback, *aliases, label=None):
+            score = match_score(query, title, *aliases) if query else 1
+            if score:
+                scored.append((score, label or title, icon, callback))
 
-        for sid, it in p._sessions.items():
-            title = it.get("title", "Диалог")
-            if q in title.lower():
-                add("Диалог", title, sid)
-        for a in p._actions_cache:
-            name = a.get("name", "")
-            if q in name.lower() or q in a.get("description", "").lower():
-                add("Действие", f"{name} — {a.get('description', '')[:40]}", name)
-        for idx, label in p.PAGE_LABELS:
-            if q in label.lower():
-                add("Раздел", label, idx)
-        return out[:8]
+        if scope in (None, "workflow"):
+            for key, icon, callback in p._aurora_search_routes():
+                add(p._aurora_text(key), icon, callback, i18nmod.tr(key, "en"))
+        if scope == "page" or (scope is None and query):
+            for idx, label in p.PAGE_LABELS:
+                key = p._PAGE_I18N_KEYS.get(idx)
+                title = p._aurora_text(key) if key else label
+                add(title, "list", lambda idx=idx: p._switch_page(idx), label,
+                    i18nmod.tr(key, "en") if key else "")
+        if scope == "session" or (scope is None and query):
+            for sid, session in p._sessions.items():
+                title = str(session.get("title") or p._aurora_text("nav.chat"))
+                add(title, "chat", lambda sid=sid: p._open_session_by_id(sid) if sid in p._sessions else None,
+                    label=f"{p._aurora_text('nav.chat')} · {title}")
+        if scope == "action" or (scope is None and query):
+            for action in p._actions_cache:
+                name = str(action.get("name") or "")
+                description = str(action.get("description") or "")
+                if name:
+                    add(name, "zap", lambda name=name: p._inspect_action_from_search(name),
+                        description, label=f"{name} · {description}" if description else name)
+        scored.sort(key=lambda row: -row[0])
+        return [(title, icon, callback) for _, title, icon, callback in scored[:30]]
 
     def _on_search(self, text: str) -> None:
-        found = self._matches(text)
-        if not found:
-            self.popup.clear()
-            self.popup.hide()
+        if not self.search.isVisible():
             return
+        found = self._matches(text)
         self.popup.clear()
-        for title, icon_name, payload in found:
-            ic = _qicon(icon_name)
-            row = QListWidgetItem(ic, title) if ic is not None else QListWidgetItem(title)
-            row.setData(Qt.UserRole, payload)
+        for title, icon_name, callback in found:
+            icon = _qicon(icon_name)
+            row = QListWidgetItem(icon, title) if icon is not None else QListWidgetItem(title)
+            row.setToolTip(title)
+            row.setData(Qt.UserRole, callback)
             self.popup.addItem(row)
-        self.popup.setFixedWidth(460)
-        self.popup.setFixedHeight(min(8, self.popup.count()) * 38 + 14)
-        pos = self.search.mapToGlobal(QPoint(0, self.search.height() + 6))
-        self.popup.move(pos)
+        if found:
+            self.popup.setCurrentRow(0)
+        else:
+            row = QListWidgetItem(self.panel._aurora_text("settings.search.empty"))
+            row.setFlags(Qt.ItemIsEnabled)
+            self.popup.addItem(row)
+        anchor = self.search.mapTo(self.panel, QPoint(0, self.search.height()))
+        bounds = self.panel.rect()
+        row_height = max(1, self.popup.sizeHintForRow(0))
+        width = min(bounds.width(), max(self.search.width(), round(420 * self.panel._ui_scale / 100)))
+        below = bounds.bottom() - anchor.y() - 6
+        above = anchor.y() - self.search.height() - bounds.top() - 6
+        height = min(8, self.popup.count()) * row_height + 8
+        open_above = below < height and above > below
+        height = max(1, min(height, above if open_above else below))
+        self.popup.setFixedSize(width, height)
+        self.popup.move(max(bounds.left(), min(anchor.x(), bounds.right() - width + 1)),
+                        anchor.y() - self.search.height() - 6 - height if open_above else anchor.y() + 6)
+        self.popup.raise_()
         self.popup.show()
 
     def _on_search_go(self) -> None:
-        if self.popup.count() > 0:
-            self._pick(self.popup.item(0))
+        if self.popup.isVisible():
+            self._on_pick(self.popup.currentItem())
         else:
-            text = self.search.text().strip()
-            if text:  # не нашли — спросим Ной прямо
-                self.search.clear()
-                self.popup.hide()
-                self.panel._ask_from_search(text)
+            self._on_search(self.search.text())
 
-    def _on_pick(self, item: QListWidgetItem) -> None:
-        self._pick(item)
-
-    def _pick(self, item: QListWidgetItem) -> None:
-        kind, data = item.data(Qt.UserRole)
-        self.search.clear()
+    def _on_pick(self, item: QListWidgetItem | None) -> None:
+        callback = item.data(Qt.UserRole) if item is not None else None
+        if not callable(callback):
+            return
+        self.search.blockSignals(True)
+        try:
+            self.search.clear()
+        finally:
+            self.search.blockSignals(False)
         self.popup.hide()
-        p = self.panel
-        if kind == "Диалог":
-            p._open_session_by_id(data)
-        elif kind == "Действие":
-            p._switch_page(p.PAGE_ACTIONS)
-        else:
-            p._switch_page(int(data))
+        callback()
 
 class _KeyTestWorker(QObject):
     """Фоновая проверка API-ключа (кнопка «Проверить» в настройках).

@@ -33,15 +33,16 @@ class _PanelBusCoreStateHandlersMixin:
         self._boot_tick("actions")
 
     def _handle_bus_reminders_list(self, msg: dict, mtype: str) -> None:
-        self._fill_reminders(msg.get("items") or [])
-        self._boot_tick("reminders")
+        if self._reminder_profile_matches(msg):
+            self._fill_reminders(msg.get("items") or [])
+            self._boot_tick("reminders")
 
     def _handle_bus_reminders_result(self, msg: dict, mtype: str) -> None:
-        self.remind_result.setText(msg.get("message", ""))
-        self._sessions_refresh.start()
-        # v0.9.1: после любого результата просим свежий список ещё раз —
-        # раздел всегда показывает правду, даже если одно сообщение потерялось
-        self.bus.send({"type": "reminders.list"})
+        if self._reminder_profile_matches(msg):
+            if msg.get("request_id"):
+                self._apply_reminder_mutation_result(msg)
+            else:
+                self.bus.send({"type": "reminders.list"})
 
     def _handle_bus_screen_changed(self, msg: dict, mtype: str) -> None:
         self._screen_changes_hour += 1
@@ -106,6 +107,7 @@ class _PanelBusCoreStateHandlersMixin:
                           msg.get("user_name") or "")
         if previous_profile != self._profile_v:
             self._clear_aurora_profile_draft()
+            self._reset_reminders_for_profile()
         # Синхронизируем поля настроек и список пользователей
         if hasattr(self, "cb_profile"):
             self.cb_profile.blockSignals(True)
@@ -309,11 +311,11 @@ class _PanelBusCoreStateHandlersMixin:
         self._fill_files(msg.get("items") or [], msg.get("status"),
                          smart=bool(msg.get("smart")),
                          smart_query=str(msg.get("smart_query", "")),
-                         request_id=str(msg.get("request_id") or ""))
+                         request_id=str(msg.get("request_id") or ""),
+                         folder_outside_index=bool(msg.get("folder_outside_index")))
 
     def _handle_bus_files_status(self, msg: dict, mtype: str) -> None:
-        self._files_status = msg.get("status") or {}
-        self._update_files_status()
+        self._receive_files_status(msg.get("status") or {})
 
     def _handle_bus_mind_status(self, msg: dict, mtype: str) -> None:
         if not msg.get("ok"):

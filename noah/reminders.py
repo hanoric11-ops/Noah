@@ -13,6 +13,7 @@
 parse_reminder_input() умеет разобрать напоминание ОДНОЙ строкой:
 «напомни через 5 мин выпить таблетки» → («выпить таблетки», «+300s»).
 """
+import math
 import re
 import sqlite3
 import threading
@@ -181,6 +182,17 @@ def parse_reminder_input(text: str) -> tuple[str, str | None]:
     t = str(text or "").strip()
     if not t:
         return "", None
+    # A portable time suffix works with any language in the task itself.
+    # Once the separator is used, never reinterpret an invalid time as prose.
+    task, separator, clock = t.rpartition(" · ")
+    if separator:
+        clock = clock.strip()
+        try:
+            if task.strip() and parse_due(clock) is not None:
+                return task.strip(), clock
+        except (OverflowError, ValueError, OSError):
+            pass
+        return t, None
     body = _REMIND_PREFIX_RE.sub("", t, count=1).strip() or t
     due: str | None = None
     day_m = _DAY_RE.search(body)
@@ -327,6 +339,20 @@ class ReminderStore:
                 (now, "Напоминание", int(reminder_id), profile),
             )
             return True
+
+    def update_pending(self, reminder_id: int, text: str, due_ts: float, *, profile: str,
+                       expected_text: str, expected_due_ts: float) -> bool:
+        """Update one unchanged pending reminder, without altering its identity."""
+        with self._lock, self._conn:
+            now = datetime.now().timestamp()
+            if profile != self.profile or not math.isfinite(due_ts) or due_ts <= now:
+                return False
+            cur = self._conn.execute(
+                "UPDATE reminders SET text = ?, due_ts = ? "
+                "WHERE id = ? AND profile = ? AND done = 0 AND text = ? AND due_ts = ? AND due_ts > ?",
+                (text, due_ts, int(reminder_id), profile, expected_text, expected_due_ts, now),
+            )
+            return bool(cur.rowcount)
 
     def mark_done(self, reminder_id: int) -> None:
         with self._lock, self._conn:

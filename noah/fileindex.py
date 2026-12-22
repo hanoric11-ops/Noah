@@ -397,6 +397,7 @@ class FileIndex:
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False, timeout=5.0)
         self._search_scope = self._configured_search_scope()
         self._conn.create_function("in_search_roots", 1, self._in_search_roots)
+        self._conn.create_function("in_search_folder", 2, self._in_search_folder)
         try:
             self._conn.execute("PRAGMA busy_timeout=5000")
             self._conn.execute("PRAGMA journal_mode=WAL")
@@ -535,6 +536,7 @@ class FileIndex:
             "roots_count": len(getattr(self, "_roots_cache", []) or []),
             "fts5": self._has_fts5,
             "scanning": scanning,
+            "background_enabled": bool(self.cfg.get("index_enabled", True)),
         }
 
     def scan_folder(self, folder: str | Path, max_depth: int = 5, limit_files: int = 5000) -> int:
@@ -607,6 +609,18 @@ class FileIndex:
         return any(path == root or path.startswith(os.path.join(root, ""))
                    for root in (roots + (current,) if current else roots))
 
+    def _in_search_folder(self, path: str, root: str) -> bool:
+        return self._normalize_search_path(path).startswith(os.path.join(root, ""))
+
+    def folder_overlaps_search_roots(self, folder: str | Path) -> bool:
+        """Whether explicit configuration can yield any results in this subtree."""
+        explicit, roots, _ = self._search_scope
+        if not explicit:
+            return True  # default mode permits on-demand indexing of the current folder
+        base = self._normalize_search_path(folder)
+        return any(base == root or base.startswith(os.path.join(root, ""))
+                   or root.startswith(os.path.join(base, "")) for root in roots)
+
     def reconfigure(self, cfg: dict) -> None:
         """После config.updated — новые корни/исключения; индекс перезапускаем."""
         self.cfg = cfg or {}
@@ -620,7 +634,7 @@ class FileIndex:
             self._rescan.set()
             self.start()
 
-    def search(self, query: str, limit: int = 20) -> list[dict]:
+    def search(self, query: str, limit: int = 20, *, folder: str | Path | None = None) -> list[dict]:
         """Умный поиск по имени файла (v0.9.2).
 
         Порядок: точное → начало имени → подстрока → имя папки → нечёткое
@@ -629,6 +643,13 @@ class FileIndex:
         («договоры» → «договор»). Ищем по name_low (нижний регистр хранится
         в базе — SQLite LIKE не умеет кириллицу).
         """
+        # Apply the optional folder constraint before candidate limits and
+        # ranking. It intersects, never replaces, the configured roots.
+        if folder is not None and (not str(folder).strip() or not Path(folder).is_absolute()):
+            return []
+        base = self._normalize_search_path(folder) if folder is not None else None
+        folder_filter = " AND in_search_folder(path, ?) " if base is not None else " "
+        folder_params = (base,) if base is not None else ()
         variants = expand_query(query)
         if not variants:
             return []
@@ -729,30 +750,38 @@ class FileIndex:
                 like = f"%{v}%"
                 rows = self._conn.execute(
                     "SELECT path, name, ext, dir, size, mtime, name_low FROM files "
-                    "WHERE name_low LIKE ? AND in_search_roots(path) "
+                    "WHERE name_low LIKE ? AND in_search_roots(path)" + folder_filter +
                     "ORDER BY (name_low = ?) DESC, (name_low LIKE ?) DESC, size DESC "
-                    "LIMIT ?", (like, v, v + "%", int(limit) * 3)).fetchall()
+                    "LIMIT ?", (like, *folder_params, v, v + "%", int(limit) * 3)).fetchall()
                 put(rows, 60)
             if len(best) < int(limit):
                 # совпадение по ИМЕНИ ПАПКИ: «кира» → всё, что лежит в Kira/
                 for v in variants:
                     rows = self._conn.execute(
                         "SELECT path, name, ext, dir, size, mtime, name_low FROM files "
-                        "WHERE dir_low LIKE ? AND in_search_roots(path) ORDER BY size DESC LIMIT ?",
-                        (f"%{v}%", int(limit) * 2)).fetchall()
+                        "WHERE dir_low LIKE ? AND in_search_roots(path)" + folder_filter +
+                        "ORDER BY size DESC LIMIT ?", (f"%{v}%", *folder_params, int(limit) * 2)).fetchall()
                     put(rows, 35)
 
         # нечёткий поиск (опечатки): только если прямые варианты дали мало
         if len(best) < max(3, int(limit) // 2) and q_low.isalpha() and len(q_low) >= 3:
-            put(self._fuzzy_scan(q_low, int(limit) * 2), 20)
+            fuzzy = self._fuzzy_scan(q_low, int(limit) * 2) if base is None else self._fuzzy_scan(
+                q_low, int(limit) * 2, base=base)
+            put(fuzzy, 20)
 
         ranked = sorted(best.values(), key=lambda p: -p[0])
-        return [item for _score, item in ranked if self._in_search_roots(item["path"])][:int(limit)]
+        return [item for _score, item in ranked if self._in_search_roots(item["path"])
+                and (base is None or self._in_search_folder(item["path"], base))][:int(limit)]
 
-    def _fuzzy_scan(self, q_low: str, limit: int) -> list[tuple]:
+    def _fuzzy_scan(self, q_low: str, limit: int, *, base: str | None = None) -> list[tuple]:
         """Нечёткий проход по индексу (difflib). На очень больших индексах
         (>50 тыс. строк) фильтруем кандидатов по похожей длине имени, чтобы
         поиск по опечаткам продолжал работать без тормозов."""
+        clause = "in_search_roots(path)"
+        params: tuple = ()
+        if base is not None:
+            clause += " AND in_search_folder(path, ?)"
+            params = (base,)
         try:
             with self._lock:
                 total = int(self._conn.execute("SELECT COUNT(*) FROM files").fetchone()[0])
@@ -760,13 +789,13 @@ class FileIndex:
                     q_len = max(3, len(q_low))
                     rows = self._conn.execute(
                         "SELECT path, name, ext, dir, size, mtime, name_low FROM files "
-                        "WHERE LENGTH(name_low) BETWEEN ? AND ? AND in_search_roots(path) "
-                        "LIMIT 50000",
-                        (max(1, q_len - 3), q_len + 12),
+                        "WHERE LENGTH(name_low) BETWEEN ? AND ? AND " + clause + " LIMIT 50000",
+                        (max(1, q_len - 3), q_len + 12, *params),
                     ).fetchall()
                 else:
                     rows = self._conn.execute(
-                        "SELECT path, name, ext, dir, size, mtime, name_low FROM files WHERE in_search_roots(path)"
+                        "SELECT path, name, ext, dir, size, mtime, name_low FROM files WHERE " + clause,
+                        params,
                     ).fetchall()
         except Exception:
             return []
