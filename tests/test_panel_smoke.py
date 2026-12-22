@@ -87,6 +87,9 @@ def _open_panel(*, persist=False):
 
         mp.setattr(panel_lifecycle_mixin, "BusClient", _DummyBus)
         p = panelmod.Panel(0)   # порт 0: сборка окна, а не сеть
+        # The dummy bus never sends startup replies. On a slower runner the
+        # real timeout would inject an unrelated system message mid-scenario.
+        p._boot_timer.stop()
         yield p, app
     finally:
         if p is not None:
