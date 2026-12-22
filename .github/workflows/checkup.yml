@@ -125,12 +125,13 @@ jobs:
           pip install -r requirements.txt || pip install requests websockets send2trash psutil mss Pillow PySide6 sounddevice numpy onnxruntime ruaccent
           pip install pytest pyflakes python-docx openpyxl python-pptx pypdf
 
-      - name: Windows settings persistence (all five tabs)
+      - name: Windows Aurora navigation and settings persistence
         if: runner.os == 'Windows'
         shell: bash
+        env:
+          NOAH_REQUIRE_QT_SMOKE: "1"
         run: |
-          python -c 'from PySide6.QtWidgets import QApplication; app = QApplication([])'
-          python -m pytest -q tests/test_panel_smoke.py::test_all_settings_tabs_persist_across_process_restart
+          python -m pytest -q tests/test_panel_smoke.py -k 'aurora or all_settings_tabs_persist'
 
       - name: 1. Release readiness check (prepare_release --check)
         shell: bash

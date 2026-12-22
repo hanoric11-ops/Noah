@@ -143,6 +143,31 @@ class _PanelAvatarSetupMixin(_PanelAvatarProvisioningMixin):
         if code != getattr(self, "_ui_lang", "ru"):
             self._apply_ui_language(code)
 
+    _PAGE_I18N_KEYS = {
+        0: "nav.home",
+        1: "nav.chat",
+        2: "nav.remind",
+        3: "nav.memory",
+        4: "nav.tools",
+        5: "nav.settings",
+        6: "nav.journal",
+        7: "nav.profiles",
+        8: "nav.contacts",
+        9: "nav.skills",
+        10: "nav.projects",
+        11: "nav.files",
+        12: "nav.mind",
+        13: "nav.studio",
+        14: "nav.appgen",
+        15: "nav.archmap",
+        16: "nav.security",
+        17: "nav.automation",
+        18: "nav.search_agents",
+        19: "nav.mind_pro",
+        20: "nav.avatar",
+        21: "nav.support",
+    }
+
     def _apply_ui_language(self, lang: str) -> None:
         """Применить локализацию интерфейса (все 7 языков из STRINGS) на лету."""
         code = i18nmod.normalize_lang(lang, default="ru")
@@ -151,30 +176,7 @@ class _PanelAvatarSetupMixin(_PanelAvatarProvisioningMixin):
             self.setWindowTitle(i18nmod.tr("app.title", code))
         except Exception:
             pass
-        page_i18n_keys = {
-            0: "nav.home",
-            1: "nav.chat",
-            2: "nav.remind",
-            3: "nav.memory",
-            4: "nav.tools",
-            5: "nav.settings",
-            6: "nav.journal",
-            7: "nav.profiles",
-            8: "nav.contacts",
-            9: "nav.skills",
-            10: "nav.projects",
-            11: "nav.files",
-            12: "nav.mind",
-            13: "nav.studio",
-            14: "nav.appgen",
-            15: "nav.archmap",
-            16: "nav.security",
-            17: "nav.automation",
-            18: "nav.search_agents",
-            19: "nav.mind_pro",
-            20: "nav.avatar",
-            21: "nav.support",
-        }
+        page_i18n_keys = self._PAGE_I18N_KEYS
         for b in getattr(self, "nav_buttons", []) or []:
             try:
                 pidx = int(b.property("page") or 0)
@@ -225,10 +227,17 @@ class _PanelAvatarSetupMixin(_PanelAvatarProvisioningMixin):
                     pass
         if hasattr(self, "titlebar"):
             try:
+                if hasattr(self.titlebar, "start_btn"):
+                    start_text = i18nmod.tr("aurora.start", code)
+                    self.titlebar.start_btn.setToolTip(f"{start_text} (Ctrl+0)")
+                    self.titlebar.start_btn.setAccessibleName(start_text)
                 if hasattr(self.titlebar, "sub"):
                     self.titlebar.sub.setText(i18nmod.tr("title.sub", code))
                 if hasattr(self.titlebar, "search"):
-                    self.titlebar.search.setPlaceholderText(i18nmod.tr("title.search", code))
+                    search_text = i18nmod.tr("title.search", code)
+                    self.titlebar.search.setPlaceholderText(search_text)
+                    self.titlebar.search.setToolTip(search_text)
+                    self.titlebar.search.setAccessibleName(search_text)
                 if hasattr(self.titlebar, "guard_btn"):
                     _hn = len(supervisor_mod.get_allowed_hosts())
                     _gtxt = i18nmod.tr("guard.chip", code, n=_hn).replace("🛡", "").strip()
@@ -285,6 +294,8 @@ class _PanelAvatarSetupMixin(_PanelAvatarProvisioningMixin):
                 val = i18nmod.tr(key, code)
                 if kind == "placeholder" and hasattr(wdg, "setPlaceholderText"):
                     wdg.setPlaceholderText(val)
+                elif kind == "accessible" and hasattr(wdg, "setAccessibleName"):
+                    wdg.setAccessibleName(val)
                 elif kind == "tooltip" and hasattr(wdg, "setToolTip"):
                     wdg.setToolTip(val)
                 elif kind == "title" and hasattr(wdg, "setTitle"):

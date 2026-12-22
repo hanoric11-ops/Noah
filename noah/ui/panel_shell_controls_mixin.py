@@ -2,16 +2,34 @@
 from __future__ import annotations
 
 from noah.ui.theme import ACCENT, ACCENT_LIGHT
-from noah import APP_NAME, __version__
+from noah import APP_NAME, RESOURCE_DIR, __version__
 from noah.ui.panel_helpers import sphere_pixmap, FlowLayout, _qicon
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QFrame, QScrollArea
-from PySide6.QtGui import QIcon, QColor, QCursor
-from PySide6.QtCore import Qt, QTimer, QSize
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QFrame, QScrollArea, QLineEdit, QMenu
+from PySide6.QtGui import QIcon, QColor, QCursor, QPixmap
+from PySide6.QtCore import Qt, QTimer, QSize, QPoint
 from noah import i18n as i18nmod
 
 
 class _PanelShellControlsMixin:
     """Panel methods for shellcontrols controls."""
+
+    PAGE_AURORA = 22
+
+    # Complete catalog; group identity and translation key travel together.
+    _ALL_GROUPS_SPEC = (
+        ("nav.group.noah", ((0, "home", "Командный центр"), (1, "chat", "Диалог"))),
+        ("nav.group.personal", ((7, "users", "Пользователи"), (20, "sparkle", "Персонаж"),
+                    (3, "memory", "Память"), (8, "contact", "Контакты"))),
+        ("nav.group.tools", ((2, "clock", "Напоминания"), (9, "puzzle", "Навыки"),
+                         (10, "folder", "Проекты"), (11, "folder", "Проводник"),
+                         (4, "zap", "Действия"))),
+        ("nav.group.pro", ((13, "image", "Студия"), (14, "code", "Приложения"),
+                          (15, "globe", "Архитектура"), (16, "shield", "Безопасность"),
+                          (17, "play", "Авто и Офис"), (18, "search", "Поиск и Агенты"),
+                          (19, "sparkle", "Разум PRO"))),
+        ("nav.group.system", ((6, "journal", "Журнал"), (5, "settings", "Настройки"),
+                      (12, "brain", "Разум"), (21, "lifebuoy", "Поддержка"))),
+    )
 
     def _glow_follow_cursor(self) -> None:
         g = self.glow
@@ -73,21 +91,6 @@ class _PanelShellControlsMixin:
         nv = QVBoxLayout(nav_content)
         nv.setContentsMargins(0, 0, 0, 0)
         nv.setSpacing(4)
-        # Полный каталог 22 подстраниц (контракт для поиска и тестов)
-        _ALL_GROUPS_SPEC = (
-            ("НОЙ", ((0, "home", "Командный центр"), (1, "chat", "Диалог"))),
-            ("ЛИЧНОЕ", ((7, "users", "Пользователи"), (20, "sparkle", "Персонаж"),
-                        (3, "memory", "Память"), (8, "contact", "Контакты"))),
-            ("ИНСТРУМЕНТЫ", ((2, "clock", "Напоминания"), (9, "puzzle", "Навыки"),
-                             (10, "folder", "Проекты"), (11, "folder", "Проводник"),
-                             (4, "zap", "Действия"))),
-            ("СТУДИЯ И PRO", ((13, "image", "Студия"), (14, "code", "Приложения"),
-                              (15, "globe", "Архитектура"), (16, "shield", "Безопасность"),
-                              (17, "play", "Авто и Офис"), (18, "search", "Поиск и Агенты"),
-                              (19, "sparkle", "Разум PRO"))),
-            ("СИСТЕМА", ((6, "journal", "Журнал"), (5, "settings", "Настройки"),
-                          (12, "brain", "Разум"), (21, "lifebuoy", "Поддержка"))),
-        )
         # Понятные 8 хабов в боковом рельсе + подвкладки сверху справа
         self._hub_subpages: dict[int, list[tuple[int, str, str]]] = {
             0: [(0, "home", "Командный центр")],
@@ -117,7 +120,6 @@ class _PanelShellControlsMixin:
                                          (12, "brain", "Разум и Щит"))),
             ("СИСТЕМА", ((5, "settings", "Настройки"), (6, "journal", "Система"))),
         )
-        self._all_groups_spec = _ALL_GROUPS_SPEC
         self._nav_group_labels: list[QLabel] = []
         for group, items in groups:
             cap = QLabel(group)
@@ -177,6 +179,195 @@ class _PanelShellControlsMixin:
         self._glow_on = False
         self._glow_timer.start()
         return bar
+
+    def _aurora_text(self, key: str) -> str:
+        return i18nmod.tr(key, getattr(self, "_ui_lang", "ru"))
+
+    def _build_aurora_page(self) -> QWidget:
+        page = QFrame()
+        page.setObjectName("auroraHome")
+        page.setStyleSheet("""
+            QFrame#auroraHome {
+                background: qradialgradient(cx:0.81, cy:0.44, radius:0.65,
+                  stop:0 #583566, stop:0.31 #30254f, stop:0.72 #1a1529, stop:1 #121019);
+            }
+            QLabel#auroraGreeting { color: #f5eaff; font-size: 34px; font-weight: 650; }
+            QLineEdit#auroraInput { background: #292139; color: #f5eaff;
+                border: 1px solid #77608e; border-radius: 15px; padding: 10px 14px; }
+            QLineEdit#auroraInput:focus { border-color: #ddb1ff; }
+        """)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(32, 20, 32, 20)
+        layout.addStretch()
+        row = QHBoxLayout()
+        row.setSpacing(24)
+        content = QVBoxLayout()
+        content.setSpacing(14)
+        greeting = self._reg_i18n(QLabel(self._aurora_text("aurora.greeting")), "aurora.greeting")
+        greeting.setObjectName("auroraGreeting")
+        greeting.setWordWrap(True)
+        content.addWidget(greeting)
+        composer = QHBoxLayout()
+        self._aurora_input = QLineEdit()
+        self._aurora_input.setObjectName("auroraInput")
+        self._aurora_input.setPlaceholderText(self._aurora_text("chat.placeholder"))
+        self._aurora_input.setAccessibleName(self._aurora_text("chat.placeholder"))
+        self._reg_i18n(self._aurora_input, "chat.placeholder", "accessible")
+        self._reg_i18n(self._aurora_input, "chat.placeholder", "placeholder")
+        self._aurora_input.textChanged.connect(
+            lambda text: self._copy_aurora_draft(self.input, text))
+        self.input.textChanged.connect(
+            lambda text: self._copy_aurora_draft(self._aurora_input, text))
+        self._aurora_input.returnPressed.connect(self._aurora_send)
+        composer.addWidget(self._aurora_input, 1)
+        send = QPushButton("→")
+        send.setObjectName("dockBtn")
+        self._reg_i18n(send, "aurora.send", "tooltip")
+        self._reg_i18n(send, "aurora.send", "accessible")
+        send.setAccessibleName(self._aurora_text("aurora.send"))
+        send.setToolTip(self._aurora_text("aurora.send"))
+        send.clicked.connect(self._aurora_send)
+        composer.addWidget(send)
+        content.addLayout(composer)
+        shortcuts = QWidget()
+        shortcut_layout = FlowLayout(shortcuts, margin=0, spacing=8)
+        for key, callback in (
+            ("aurora.attach", self._aurora_attach),
+            ("nav.remind", lambda: self._switch_page(self.PAGE_REMIND)),
+            ("aurora.model", self._aurora_pick_model),
+            ("aurora.history", self._focus_aurora_chat),
+        ):
+            button = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
+            button.setObjectName("dockBtn")
+            button.clicked.connect(callback)
+            shortcut_layout.addWidget(button)
+        content.addWidget(shortcuts)
+        row.addLayout(content, 3)
+        emblem = QLabel()
+        art = QPixmap(str(RESOURCE_DIR / "assets" / "aurora" / "companion.png"))
+        emblem.setPixmap(sphere_pixmap(136) if art.isNull() else art.scaled(
+            252, 252, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        emblem.setAlignment(Qt.AlignCenter)
+        row.addWidget(emblem, 1)
+        layout.addLayout(row)
+        layout.addStretch()
+        return page
+
+    @staticmethod
+    def _copy_aurora_draft(target: QLineEdit, text: str) -> None:
+        if target.text() != text:
+            target.setText(text)
+
+    def _focus_aurora_start(self) -> None:
+        self._switch_page(self.PAGE_AURORA)
+        self._aurora_input.setFocus()
+
+    def _focus_aurora_chat(self) -> None:
+        self._switch_page(self.PAGE_CHAT)
+        self.input.setFocus()
+
+    def _aurora_send(self) -> None:
+        if not self._aurora_input.text().strip():
+            return
+        if self._pending_attachments:
+            # The landing composer does not show attachments. Review them in chat
+            # before sending, instead of silently carrying files into a new request.
+            self._switch_page(self.PAGE_CHAT)
+            self.input.setFocus()
+            return
+        self._send()
+
+    def _aurora_attach(self) -> None:
+        self._switch_page(self.PAGE_CHAT)
+        self._attach_files_clicked()
+        self.input.setFocus()
+
+    def _aurora_pick_model(self) -> None:
+        self._switch_page(self.PAGE_CHAT)
+        self.chat_model_cb.setFocus()
+        self.chat_model_cb.showPopup()
+
+    def _build_aurora_navigation(self) -> QWidget:
+        dock = QFrame()
+        dock.setObjectName("commandDock")
+        layout = QHBoxLayout(dock)
+        layout.setContentsMargins(12, 6, 12, 6)
+        self._aurora_buttons = {}
+        for name, key, icon, callback in (
+            ("chat", "nav.chat", "chat", self._focus_aurora_chat),
+            ("tools", "aurora.tools", "puzzle", self._open_aurora_tools),
+            ("settings", "nav.settings", "settings", lambda: self._switch_page(self.PAGE_SETTINGS)),
+        ):
+            button = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
+            button.setObjectName("dockBtn")
+            button.setCheckable(True)
+            button.setStyleSheet("QPushButton:checked { background: #40304f; border-color: #9874b5; }")
+            icon_value = _qicon(icon)
+            if icon_value is not None:
+                button.setIcon(icon_value)
+            button.clicked.connect(callback)
+            if name == "tools":
+                button.setToolTip("Alt+T")
+            self._aurora_buttons[name] = button
+            layout.addWidget(button)
+        return dock
+
+    def _sync_aurora_navigation(self, page: int) -> None:
+        buttons = getattr(self, "_aurora_buttons", {})
+        target = ("chat" if page in (self.PAGE_AURORA, self.PAGE_CHAT)
+                  else "settings" if page == self.PAGE_SETTINGS else "tools")
+        for name, button in buttons.items():
+            button.setChecked(name == target)
+
+    def _aurora_tools_menu(self) -> QMenu:
+        menu = QMenu(self)
+        for group_key, pages in self._ALL_GROUPS_SPEC:
+            submenu = menu.addMenu(self._aurora_text(group_key))
+            for page, icon, label in pages:
+                if page in (self.PAGE_CHAT, self.PAGE_SETTINGS):
+                    continue
+                key = self._PAGE_I18N_KEYS.get(page)
+                action = submenu.addAction(self._aurora_text(key) if key else label)
+                icon_value = _qicon(icon)
+                if icon_value is not None:
+                    action.setIcon(icon_value)
+                action.setData(page)
+                action.setCheckable(True)
+                action.setChecked(page == self.stack.currentIndex())
+                action.triggered.connect(lambda checked=False, idx=page: self._switch_page(idx))
+        profile = menu.addMenu(self._aurora_text("aurora.switch_profile"))
+        self._populate_profile_menu(profile)
+        classic = menu.addAction(self._aurora_text("aurora.classic"))
+        classic.setCheckable(True)
+        classic.setChecked(not self._sidebar_widget.isHidden())
+        classic.toggled.connect(self._set_aurora_classic_menu)
+        commands = menu.addAction(self._aurora_text("aurora.controls"))
+        commands.setCheckable(True)
+        commands.setChecked(not self._command_dock.isHidden())
+        commands.toggled.connect(self._command_dock.setVisible)
+        return menu
+
+    def _set_aurora_classic_menu(self, visible: bool) -> None:
+        self._sidebar_widget.setVisible(visible)
+        self._refresh_subtab_bar(self.stack.currentIndex())
+
+    def _open_aurora_tools(self) -> None:
+        self._sync_aurora_navigation(self.stack.currentIndex())
+        button = self._aurora_buttons["tools"]
+        if getattr(self, "_aurora_open_menu", None) is not None:
+            self._aurora_open_menu.close()
+            return
+        menu = self._aurora_tools_menu()
+        self._aurora_open_menu = menu
+
+        def clear_menu() -> None:
+            self._aurora_open_menu = None
+            menu.deleteLater()
+
+        menu.aboutToHide.connect(clear_menu)
+        menu.popup(button.mapToGlobal(QPoint(0, -menu.sizeHint().height())))
+        if menu.actions():
+            menu.setActiveAction(menu.actions()[0])
 
     def _build_command_dock(self) -> QWidget:
         """Нижний стеклянный Command Dock: живая телеметрия ядра + быстрые голосовые/экранные команды."""

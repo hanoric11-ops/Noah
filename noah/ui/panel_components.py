@@ -406,12 +406,22 @@ class TitleBar(QFrame):
 
         h = QHBoxLayout(self)
         h.setContentsMargins(16, 8, 12, 8)
-        h.setSpacing(12)
+        h.setSpacing(6)
 
-        logo = QLabel()
-        logo.setPixmap(sphere_pixmap(26))
-        logo.setFixedSize(26, 26)
-        h.addWidget(logo)
+        self.start_btn = QPushButton()
+        self.start_btn.setObjectName("auroraStart")
+        self.start_btn.setIcon(QIcon(sphere_pixmap(24)))
+        self.start_btn.setIconSize(QSize(24, 24))
+        self.start_btn.setFixedSize(30, 30)
+        self.start_btn.setCursor(Qt.PointingHandCursor)
+        self.start_btn.setStyleSheet(
+            "QPushButton { border: 1px solid transparent; border-radius: 6px; background: transparent; }"
+            "QPushButton:hover, QPushButton:focus { border-color: #b78de0; }")
+        start_text = i18nmod.tr("aurora.start", getattr(panel, "_ui_lang", "ru"))
+        self.start_btn.setToolTip(f"{start_text} (Ctrl+0)")
+        self.start_btn.setAccessibleName(start_text)
+        self.start_btn.clicked.connect(panel._focus_aurora_start)
+        h.addWidget(self.start_btn)
         brand = QLabel(APP_NAME.upper())
         brand.setObjectName("brand")
         h.addWidget(brand)
@@ -419,13 +429,15 @@ class TitleBar(QFrame):
         sub.setObjectName("brandSub")
         self.sub = sub
         h.addWidget(sub)
-        h.addStretch(1)
+        sub.hide()  # Decorative subtitle; give the operational controls the space.
 
         self.search = QLineEdit()
         self.search.setObjectName("search")
         self.search.setPlaceholderText("⌘  Быстрый поиск по Ною…      Ctrl+K")
-        self.search.setMinimumWidth(180)
+        self.search.setMinimumWidth(88)
         self.search.setMaximumWidth(440)
+        self.search.setToolTip(self.search.placeholderText())
+        self.search.setAccessibleName(self.search.placeholderText())
         self.search.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._on_search)
@@ -481,8 +493,6 @@ class TitleBar(QFrame):
         )
         self.help_btn.clicked.connect(panel._toggle_help_mode)
         h.addWidget(self.help_btn)
-
-        h.addStretch(1)
 
         for text, cb, name in (("—", panel.showMinimized, "wbtn"),
                                ("□", panel._toggle_maximize, "wbtn"),

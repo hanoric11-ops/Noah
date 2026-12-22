@@ -258,7 +258,8 @@ def test_panel_memory_remind_contacts_handlers_headless():
     # Извлекаем _switch_page, _contact_edit, _contact_add_clicked, _contact_delete
     panel_classes = [n for n in tree.body if isinstance(n, ast.ClassDef)
                      and (n.name == "Panel" or n.name.endswith("Mixin"))]
-    wanted = {"_switch_page", "_contact_edit", "_contact_add_clicked", "_contact_delete"}
+    wanted = {"_switch_page", "_sync_aurora_navigation", "_contact_edit",
+              "_contact_add_clicked", "_contact_delete"}
     fn_nodes = [n for cls in panel_classes for n in cls.body
                 if isinstance(n, ast.FunctionDef) and n.name in wanted]
     mod = ast.Module(body=fn_nodes, type_ignores=[])
@@ -309,12 +310,20 @@ def test_panel_memory_remind_contacts_handlers_headless():
         PAGE_MIND_PRO = 19
         PAGE_AVATAR = 20
         PAGE_SUPPORT = 21
+        PAGE_AURORA = 22
         PAGE_LABELS = ()
 
         def __init__(self) -> None:
             self.bus = _DummyBus()
             self.nav_buttons = []
-            self.stack = types.SimpleNamespace(setCurrentIndex=lambda _i: None, widget=lambda _i: None)
+            self.stack = types.SimpleNamespace(setCurrentIndex=lambda _i: None,
+                                               widget=lambda _i: None, count=lambda: 23)
+            self.aurora_checks = {}
+            self._aurora_buttons = {
+                key: types.SimpleNamespace(setChecked=lambda checked, k=key:
+                                           self.aurora_checks.__setitem__(k, checked))
+                for key in ("chat", "tools", "settings")
+            }
             self.ct_name = _FakeLine()
             self.ct_phone = _FakeLine()
             self.ct_email = _FakeLine()
@@ -332,12 +341,16 @@ def test_panel_memory_remind_contacts_handlers_headless():
             return self._contacts_cache[0] if self._contacts_cache else None
 
         _switch_page = ns["_switch_page"]
+        _sync_aurora_navigation = ns["_sync_aurora_navigation"]
         _contact_edit = ns["_contact_edit"]
         _contact_add_clicked = ns["_contact_add_clicked"]
         _contact_delete = ns["_contact_delete"]
 
     fp = _FakePanel()
+    fp._switch_page(fp.PAGE_AURORA)
+    assert fp.aurora_checks == {"chat": True, "tools": False, "settings": False}
     fp._switch_page(fp.PAGE_MEMORY)
+    assert fp.aurora_checks == {"chat": False, "tools": True, "settings": False}
     sent_types = [(m.get("type"), m.get("action"), m.get("kind")) for m in fp.bus.sent]
     assert ("personal.list", None, "prefs") in sent_types
     assert ("mind.action", "what_i_know", None) in sent_types
@@ -383,3 +396,74 @@ def test_home_widgets_cyrillic_profiles_isolated(tmp_path: Path):
     assert [t["title"] for t in s_def.snapshot()["tasks"]] == ["Задача default"]
     assert [t["title"] for t in s_mar.snapshot()["tasks"]] == ["Задача Мария"]
     assert [t["title"] for t in s_ir.snapshot()["tasks"]] == ["Задача Ирина"]
+
+
+def test_aurora_send_requires_review_for_unseen_attachments():
+    import ast
+    from types import SimpleNamespace
+    from tests.panel_source import panel_implementation_source
+
+    tree = ast.parse(panel_implementation_source())
+    method = next(node for node in ast.walk(tree)
+                  if isinstance(node, ast.FunctionDef) and node.name == "_aurora_send")
+    namespace = {}
+    exec(compile(ast.Module(body=[method], type_ignores=[]), "aurora_extract", "exec"), namespace)
+    events = []
+    panel = SimpleNamespace(
+        PAGE_CHAT=1, _aurora_input=SimpleNamespace(text=lambda: "draft"),
+        input=SimpleNamespace(setFocus=lambda: events.append("focus")),
+        _switch_page=lambda page: events.append(page),
+        _send=lambda: events.append("send"), _pending_attachments=[{"name": "notes.txt"}],
+    )
+    namespace["_aurora_send"](panel)
+    assert events == [panel.PAGE_CHAT, "focus"]
+    panel._pending_attachments.clear()
+    events.clear()
+    namespace["_aurora_send"](panel)
+    assert events == ["send"]
+
+
+def test_aurora_navigation_preferences_preserve_fresh_config():
+    import ast
+    from types import SimpleNamespace
+    from tests.panel_source import panel_implementation_source
+
+    tree = ast.parse(panel_implementation_source())
+    method = next(node for node in ast.walk(tree)
+                  if isinstance(node, ast.FunctionDef) and node.name == "_remember_geometry")
+    fresh = {"ui": {"scale": 125}, "voice": {"wake_enabled": False}}
+    saved = []
+    namespace = {"cfgmod": SimpleNamespace(load=lambda: fresh, save=saved.append)}
+    exec(compile(ast.Module(body=[method], type_ignores=[]), "aurora_extract", "exec"), namespace)
+    panel = SimpleNamespace(
+        cfg={"voice": {"wake_enabled": True}}, width=lambda: 1000, height=lambda: 700,
+        isMaximized=lambda: False, _sidebar_widget=SimpleNamespace(isHidden=lambda: False),
+        _command_dock=SimpleNamespace(isHidden=lambda: True),
+    )
+    namespace["_remember_geometry"](panel)
+    assert saved == [{"ui": {"scale": 125, "window": {"w": 1000, "h": 700, "max": False},
+                             "classic_navigation": True, "auxiliary_controls": False},
+                      "voice": {"wake_enabled": False}}]
+
+
+def test_tray_exit_saves_layout_before_quitting_qt():
+    import ast
+    from types import SimpleNamespace
+    from tests.panel_source import panel_implementation_source
+
+    tree = ast.parse(panel_implementation_source())
+    method = next(node for node in ast.walk(tree)
+                  if isinstance(node, ast.FunctionDef) and node.name == "_quit_app")
+    events = []
+    namespace = {
+        "QApplication": SimpleNamespace(quit=lambda: events.append("quit")),
+        "NotificationBubble": SimpleNamespace(close_all=lambda: None),
+    }
+    exec(compile(ast.Module(body=[method], type_ignores=[]), "aurora_extract", "exec"), namespace)
+    panel = SimpleNamespace(
+        _remember_geometry=lambda: events.append("save"),
+        bus=SimpleNamespace(stop=lambda: events.append("stop")),
+        avatar=None, island=None, tray=None,
+    )
+    namespace["_quit_app"](panel)
+    assert events == ["save", "stop", "quit"]

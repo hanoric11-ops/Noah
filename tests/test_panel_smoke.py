@@ -25,19 +25,22 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
-def _qt_works() -> bool:
-    code = "from PySide6.QtWidgets import QApplication; QApplication([])"
+def _qt_problem() -> str:
+    code = "from PySide6.QtWidgets import QApplication; app = QApplication([])"
     try:
-        r = subprocess.run([sys.executable, "-c", code], capture_output=True,
-                           text=True, timeout=120, env=dict(os.environ))
-    except Exception:
-        return False
-    return r.returncode == 0
+        result = subprocess.run([sys.executable, "-c", code], capture_output=True,
+                                text=True, timeout=30, env=dict(os.environ))
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return str(exc)
+    if result.returncode == 0:
+        return ""
+    return (result.stderr or result.stdout).strip()[-1000:] or f"Qt exited with {result.returncode}"
 
 
-pytestmark = pytest.mark.skipif(
-    not _qt_works(),
-    reason="Qt в этом окружении не загружается — проверяется на машине хозяина")
+_QT_PROBLEM = _qt_problem()
+if _QT_PROBLEM and os.environ.get("NOAH_REQUIRE_QT_SMOKE") == "1":
+    pytest.fail(f"Mandatory Qt smoke test cannot start: {_QT_PROBLEM}", pytrace=False)
+pytestmark = pytest.mark.skipif(bool(_QT_PROBLEM), reason=f"Qt unavailable: {_QT_PROBLEM}")
 
 
 @pytest.fixture(scope="module")
@@ -448,3 +451,180 @@ def test_recommendation_probe_requires_confirmation_and_keeps_selection(panel, m
         with QSignalBlocker(p.cmb_local_provider), QSignalBlocker(p.cb_model):
             p.cmb_local_provider.setCurrentText(engine)
             p.cb_model.setCurrentText(original_model)
+
+
+def test_aurora_navigation_preserves_all_existing_pages(panel):
+    p, _app = panel
+    assert set(p._aurora_buttons) == {"chat", "tools", "settings"}
+    assert p._sidebar_widget.isHidden()
+    assert p._side_ears.parentWidget() is p.titlebar
+    p.titlebar.start_btn.click()
+    assert p.stack.currentIndex() == p.PAGE_AURORA
+    p._aurora_buttons["chat"].click()
+    assert p.stack.currentIndex() == p.PAGE_CHAT
+    assert p._aurora_buttons["chat"].isChecked()
+    menu = p._aurora_tools_menu()
+    try:
+        entries = [action for item in menu.actions() if item.menu()
+                   for action in item.menu().actions() if isinstance(action.data(), int)]
+        assert sorted(a.data() for a in entries) == sorted(
+            set(range(p.PAGE_AURORA)) - {p.PAGE_CHAT, p.PAGE_SETTINGS})
+        for action in entries:
+            action.trigger()
+            assert p.stack.currentIndex() == action.data()
+            assert p._aurora_buttons["tools"].isChecked()
+        classic, commands = menu.actions()[-2:]
+        classic.trigger()
+        assert not p._sidebar_widget.isHidden()
+        classic.trigger()
+        assert p._sidebar_widget.isHidden() and p._subtab_bar.isHidden()
+        was_hidden = p._command_dock.isHidden()
+        commands.trigger()
+        assert p._command_dock.isHidden() != was_hidden
+        commands.trigger()
+    finally:
+        menu.deleteLater()
+    p._aurora_buttons["settings"].click()
+    assert p.stack.currentIndex() == p.PAGE_SETTINGS
+    assert p._aurora_buttons["settings"].isChecked()
+
+
+def test_aurora_uses_existing_chat_draft_and_send_route(panel):
+    p, _app = panel
+    p.titlebar.start_btn.click()
+    p.input.setText("Черновик")
+    assert p._aurora_input.text() == "Черновик"
+    p._aurora_input.setText("Запрос из Aurora")
+    p._aurora_input.returnPressed.emit()
+    sent = [m for m in p.bus.sent if m.get("type") == "chat.user"]
+    assert sent[-1]["text"] == "Запрос из Aurora"
+    assert p.stack.currentIndex() == p.PAGE_CHAT
+    assert p._aurora_buttons["chat"].isChecked()
+    assert not p.input.text() and not p._aurora_input.text()
+
+
+def test_aurora_does_not_send_hidden_attachments(panel, tmp_path):
+    p, _app = panel
+    file = tmp_path / "notes.txt"
+    file.write_text("notes", encoding="utf-8")
+    p._add_attachments([str(file)])
+    try:
+        p._switch_page(p.PAGE_AURORA)
+        p._aurora_input.setText("Черновик с вложением")
+        start = len(p.bus.sent)
+        p._aurora_input.returnPressed.emit()
+        assert p.stack.currentIndex() == p.PAGE_CHAT
+        assert p.input.text() == "Черновик с вложением"
+        assert p._pending_attachments[0]["path"] == str(file)
+        assert not any(msg["type"] == "chat.user" for msg in p.bus.sent[start:])
+    finally:
+        p._clear_attachments()
+        p.input.clear()
+
+
+def test_aurora_tools_popup_is_localized_and_can_reopen(panel):
+    p, app = panel
+    previous_language = p._ui_lang
+    try:
+        p._apply_ui_language("en")
+        p._open_aurora_tools()
+        menu = p._aurora_open_menu
+        assert menu is not None and menu.activeAction() is menu.actions()[0]
+        entries = {a.data(): a.text() for group in menu.actions() if group.menu()
+                   for a in group.menu().actions() if isinstance(a.data(), int)}
+        from noah.i18n import tr
+        assert entries[p.PAGE_REMIND] == tr("nav.remind", "en")
+        p._open_aurora_tools()
+        app.processEvents()
+        assert p._aurora_open_menu is None
+        p._open_aurora_tools()
+        assert p._aurora_open_menu is not None
+    finally:
+        if getattr(p, "_aurora_open_menu", None) is not None:
+            p._aurora_open_menu.close()
+        p._apply_ui_language(previous_language)
+
+
+def test_aurora_header_keeps_controls_at_small_window_width(panel):
+    from noah.ui.theme import make_qss
+
+    p, app = panel
+    original_qss = p.styleSheet()
+    try:
+        for scale in (80, 100, 140):
+            p.setStyleSheet(make_qss(scale))
+            app.processEvents()
+            header = p.titlebar
+            assert header.layout().minimumSize().width() <= int(860 * scale / 100)
+            assert not header.search.isHidden() and not p._side_ears.isHidden()
+            assert header.search.accessibleName() == header.search.placeholderText()
+            assert header.sub.isHidden()
+    finally:
+        p.setStyleSheet(original_qss)
+
+
+def _aurora_restart_phase(phase, exit_route):
+    from noah import config
+
+    with _open_panel(persist=True) as (p, app):
+        assert p.stack.currentIndex() == p.PAGE_AURORA
+        if phase == "write":
+            assert p._sidebar_widget.isHidden()
+            assert p._command_dock.isHidden()
+            menu = p._aurora_tools_menu()
+            try:
+                classic, controls = menu.actions()[-2:]
+                assert not classic.isChecked() and not controls.isChecked()
+                classic.trigger()
+                controls.trigger()
+            finally:
+                menu.deleteLater()
+        else:
+            menu = p._aurora_tools_menu()
+            try:
+                assert all(action.isChecked() for action in menu.actions()[-2:])
+            finally:
+                menu.deleteLater()
+        app.processEvents()
+        assert not p._sidebar_widget.isHidden()
+        assert not p._command_dock.isHidden()
+        if phase == "write" and exit_route == "tray":
+            p._quit_app()
+            # Check before fixture teardown: its closeEvent could otherwise mask a bug.
+            saved = config.load()["ui"]
+            assert saved["classic_navigation"] and saved["auxiliary_controls"]
+    ui = config.load()["ui"]
+    assert ui["classic_navigation"] is True
+    assert ui["auxiliary_controls"] is True
+
+
+@pytest.mark.parametrize("exit_route", ["window", "tray"])
+def test_aurora_panel_choices_persist_across_process_restart(tmp_path, exit_route):
+    from pathlib import Path
+
+    script_path = Path(__file__).resolve()
+    env = dict(os.environ, NOAH_CONFIG_PATH=str(tmp_path / "config.json"),
+               NOAH_DATA_DIR=str(tmp_path / "data"))
+    script = ("import runpy, sys; "
+              "runpy.run_path(sys.argv[1])['_aurora_restart_phase'](sys.argv[2], sys.argv[3])")
+    for phase in ("write", "read"):
+        result = subprocess.run([sys.executable, "-c", script, str(script_path), phase, exit_route],
+                                env=env, cwd=script_path.parents[1], capture_output=True,
+                                text=True, encoding="utf-8", errors="replace", timeout=90)
+        assert result.returncode == 0, f"{phase}:\n{result.stdout}\n{result.stderr}"
+
+
+def test_aurora_keyboard_routes_focus_the_composer(panel):
+    from PySide6.QtGui import QKeySequence, QShortcut
+    from noah.i18n import tr
+
+    p, _app = panel
+    shortcuts = {item.key().toString(QKeySequence.PortableText): item
+                 for item in p.findChildren(QShortcut)}
+    shortcuts["Ctrl+0"].activated.emit()
+    assert p.stack.currentIndex() == p.PAGE_AURORA
+    assert p.focusWidget() is p._aurora_input
+    assert p._aurora_input.accessibleName() == tr("chat.placeholder", p._ui_lang)
+    shortcuts["Ctrl+2"].activated.emit()
+    assert p.stack.currentIndex() == p.PAGE_CHAT
+    assert p.focusWidget() is p.input

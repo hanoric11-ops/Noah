@@ -195,6 +195,11 @@ class _PanelWindowMixin:
             fresh = cfgmod.load()
             fresh.setdefault("ui", {})["window"] = {
                 "w": self.width(), "h": self.height(), "max": self.isMaximized()}
+            for key, widget_name in (("classic_navigation", "_sidebar_widget"),
+                                     ("auxiliary_controls", "_command_dock")):
+                widget = getattr(self, widget_name, None)
+                if widget is not None:
+                    fresh["ui"][key] = not widget.isHidden()
             cfgmod.save(fresh)
         except Exception:
             pass

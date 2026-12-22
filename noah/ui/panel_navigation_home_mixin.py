@@ -155,11 +155,16 @@ class _PanelNavigationHomeMixin:
         self.stack.addWidget(self._mind_pro_page())   # 19 «Разум PRO»
         self.stack.addWidget(self._avatar_page())     # 20 «Персонаж»
         self.stack.addWidget(self._support_page())    # 21 «Поддержка»
+        self.stack.addWidget(self._build_aurora_page())  # 22; existing IDs stay stable
         wv.addWidget(self.stack, 1)
         return wrap
 
     def _refresh_subtab_bar(self, idx: int) -> None:
         if not hasattr(self, "_subtab_bar"):
+            return
+        sidebar = getattr(self, "_sidebar_widget", None)
+        if sidebar is not None and sidebar.isHidden():
+            self._subtab_bar.hide()
             return
         hub_map = getattr(self, "_page_to_hub", {})
         subs_map = getattr(self, "_hub_subpages", {})
@@ -200,7 +205,10 @@ class _PanelNavigationHomeMixin:
         self._subtab_bar.update()
 
     def _switch_page(self, idx: int) -> None:
+        if not 0 <= idx < self.stack.count():
+            return
         self.stack.setCurrentIndex(idx)
+        self._sync_aurora_navigation(idx)
         hub = getattr(self, "_page_to_hub", {}).get(idx, idx)
         for b in self.nav_buttons:
             b.setChecked(int(b.property("page") or 0) == hub)

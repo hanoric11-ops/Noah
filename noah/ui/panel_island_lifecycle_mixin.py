@@ -441,6 +441,8 @@ class _PanelIslandLifecycleMixin:
         self._sessions_refresh.start()
 
     def _quit_app(self) -> None:
+        # The tray action quits Qt directly; do not rely on closeEvent for persistence.
+        self._remember_geometry()
         self._really_quit = True
         try:
             if getattr(self, "_ipc_raise", None) is not None:
