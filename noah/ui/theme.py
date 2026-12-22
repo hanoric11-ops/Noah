@@ -439,6 +439,7 @@ QFrame#proactiveCard { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
                        stop:0 rgba(216, 175, 244, 0.14), stop:0.55 rgba(38, 26, 51, 0.94),
                        stop:1 rgba(139, 92, 246, 0.18));
                        border: 1px solid rgba(216, 175, 244, 0.36); border-radius: 16px; }
+QLabel#auroraFollowupHeading { color: @TEXT2@; font-size: 12px; font-weight: 700; }
 QFrame#chatFollowupsBar { background: rgba(33, 23, 45, 0.72);
                           border: 1px solid rgba(216, 175, 244, 0.22);
                           border-radius: 12px; }

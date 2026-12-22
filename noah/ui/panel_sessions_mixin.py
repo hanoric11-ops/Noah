@@ -21,6 +21,10 @@ class _PanelSessionsMixin:
         self.bus.send({"type": "chat.open_session", "session": sid, "switch": True})
         self._switch_page(self.PAGE_CHAT)
 
+    def _start_aurora_new_chat(self) -> None:
+        self._new_session()
+        self.input.setFocus(Qt.ShortcutFocusReason)
+
     def _new_session(self) -> None:
         self.bus.send({"type": "chat.new_session"})
         self._clear_chat()

@@ -1507,3 +1507,65 @@ def test_aurora_tools_normalizes_labels_once_per_translation(panel, monkeypatch)
     finally:
         button.setText(previous)
         p._reset_aurora_tools_search()
+
+
+def test_aurora_new_chat_with_history_hidden_and_from_welcome(panel):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    p, app = panel
+    p.show()
+    p.activateWindow()
+    p._focus_aurora_chat()
+    app.processEvents()
+    history = p._aurora_history_toggle
+    original = history.isChecked()
+    try:
+        history.setChecked(False)
+        p.input.setText("Keep this draft")
+        p._append_bubble("assistant", "Previous conversation")
+        assert p._aurora_new_chat.isVisible()
+        start = len(p.bus.sent)
+        p._aurora_new_chat.click()
+        app.processEvents()
+        assert p.input.hasFocus() and p.input.text() == "Keep this draft"
+        assert not p._chat_records
+        assert sum(msg["type"] == "chat.new_session" for msg in p.bus.sent[start:]) == 1
+        history.setChecked(True)
+        assert p._aurora_new_chat.isHidden()
+        p._focus_aurora_start()
+        app.processEvents()
+        start = len(p.bus.sent)
+        QTest.keyClick(p.input, Qt.Key_N, Qt.ControlModifier)
+        assert not p._aurora_welcome and p.input.text() == "Keep this draft"
+        assert sum(msg["type"] == "chat.new_session" for msg in p.bus.sent[start:]) == 1
+    finally:
+        history.setChecked(original)
+        p.input.clear()
+
+
+def test_aurora_followup_is_editable_and_preserves_draft_and_attachments(panel, tmp_path):
+    p, app = panel
+    p.show()
+    p.activateWindow()
+    p._focus_aurora_chat()
+    app.processEvents()
+    file = tmp_path / "draft.txt"
+    file.write_text("example", encoding="utf-8")
+    try:
+        p._add_attachments([str(file)])
+        p.input.setText("Existing draft.")
+        p.input.selectAll()
+        p._set_chat_followups([{"label": "⚡ Summarize", "prompt": "Summarize the answer."}])
+        start = len(p.bus.sent)
+        p._followup_buttons[0].click()
+        app.processEvents()
+        assert p.input.text() == "Existing draft. Summarize the answer."
+        assert p.input.hasFocus() and [item["path"] for item in p._pending_attachments] == [str(file)]
+        assert not any(msg["type"] == "chat.user" for msg in p.bus.sent[start:])
+        p.input.undo()
+        assert p.input.text() == "Existing draft."
+    finally:
+        p.input.clear()
+        p._clear_attachments()
+        p._set_chat_followups([])

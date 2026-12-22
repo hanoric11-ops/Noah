@@ -533,6 +533,8 @@ class _PanelNavigationHomeMixin:
         expanded_width = (history.fontMetrics().horizontalAdvance(history.text())
                           + round(280 * scale) + round(90 * scale))
         for button, key in buttons:
+            if button.isHidden():
+                continue
             expanded_width += (button.fontMetrics().horizontalAdvance(self._aurora_text(key))
                                + round((56 if not button.icon().isNull() else 34) * scale))
         compact = width < max(round(850 * scale), expanded_width)
@@ -544,9 +546,10 @@ class _PanelNavigationHomeMixin:
         for button, key in buttons:
             label = self._aurora_text(key)
             button.setAccessibleName(label)
-            if button in (self._aurora_transcript_trigger, self._aurora_chat_options):
-                suffix = " (Ctrl+F)" if button is self._aurora_transcript_trigger else ""
-                button.setToolTip(f"{label}{suffix}")
+            if button in (self._aurora_transcript_trigger, self._aurora_chat_options, self._aurora_new_chat):
+                shortcut = {self._aurora_transcript_trigger: "Ctrl+F",
+                            self._aurora_new_chat: "Ctrl+N"}.get(button)
+                button.setToolTip(f"{label} ({shortcut})" if shortcut else label)
             icon_only = compact and not button.icon().isNull()
             if button.property("auroraCompact") != icon_only:
                 button.setProperty("auroraCompact", icon_only)
@@ -561,6 +564,10 @@ class _PanelNavigationHomeMixin:
         self.chat_model_cb.setMaximumWidth(round((182 if compact else 280) * scale))
         self.chat_model_cb.setMinimumHeight(round(36 * scale))
         history.setMinimumHeight(round(36 * scale))
+
+    def _sync_aurora_new_chat_button(self, history_shown: bool) -> None:
+        self._aurora_new_chat.setVisible(not history_shown)
+        self._reflow_aurora_chat_actions(self._chat_panel.width())
 
     def _resize_aurora_send_button(self) -> None:
         scale = max(.8, min(1.4, self._ui_scale / 100))
@@ -695,7 +702,8 @@ class _PanelNavigationHomeMixin:
             new_btn.setIcon(_nb_ic)
             new_btn.setIconSize(QSize(16, 16))
         new_btn.setCursor(Qt.PointingHandCursor)
-        new_btn.clicked.connect(self._new_session)
+        new_btn.clicked.connect(self._start_aurora_new_chat)
+        new_btn.setToolTip("Ctrl+N")
         self._reg_i18n(new_btn, "chat.new_btn", "text")
         sv.addWidget(new_btn)
         cap = QLabel("ИСТОРИЯ ДИАЛОГОВ")
@@ -772,6 +780,18 @@ class _PanelNavigationHomeMixin:
         history.toggled.connect(side.setVisible)
         self._aurora_history_toggle = history
         top_bar.addWidget(history)
+        key = "chat.new_btn"
+        new_chat = QPushButton(self._aurora_text(key))
+        new_chat.setObjectName("auroraChatControl")
+        new_chat.setCursor(Qt.PointingHandCursor)
+        icon = _qicon("plus")
+        if icon is not None:
+            new_chat.setIcon(icon)
+        new_chat.clicked.connect(self._start_aurora_new_chat)
+        self._aurora_new_chat = new_chat
+        top_bar.addWidget(new_chat)
+        new_chat.setVisible(not history.isChecked())
+        history.toggled.connect(lambda shown: self._sync_aurora_new_chat_button(shown))
         self.chat_model_cb = AuroraModelCombo()
         self._reg_i18n(self.chat_model_cb, "aurora.model", "accessible")
         self.chat_model_cb.setAccessibleName(self._aurora_text("aurora.model"))
@@ -865,6 +885,7 @@ class _PanelNavigationHomeMixin:
         self._aurora_chat_options = options
         self._aurora_transcript_trigger = find_button
         self._aurora_chat_action_buttons = (
+            (new_chat, "chat.new_btn"),
             (self.regen_btn, "chat.regen"), (self.artifact_toggle_btn, "chat.artifact"),
             (self.copy_last_btn, "chat.copy"), (find_button, "aurora.transcript_search"),
             (options, "aurora.chat_options"),
@@ -952,8 +973,9 @@ class _PanelNavigationHomeMixin:
         cf_lay = QHBoxLayout(self.chat_followups_bar)
         cf_lay.setContentsMargins(10, 6, 8, 6)
         cf_lay.setSpacing(8)
-        cf_lbl = QLabel("✦ Дальше:")
-        cf_lbl.setStyleSheet("color:#dbc0ee; font-size:11px; font-weight:700; border:none; background:transparent;")
+        key = "aurora.followup_heading"
+        cf_lbl = self._reg_i18n(QLabel(self._aurora_text(key)), key)
+        cf_lbl.setObjectName("auroraFollowupHeading")
         cf_lay.addWidget(cf_lbl, 0)
         self.chat_followups_flow = FlowLayout(margin=0, spacing=6, center_rows=True)
         cf_lay.addLayout(self.chat_followups_flow, 1)
@@ -969,7 +991,11 @@ class _PanelNavigationHomeMixin:
         cf_close.setCursor(Qt.PointingHandCursor)
         cf_close.setFixedSize(24, 24)
         self._aurora_followup_close = cf_close
-        cf_close.setToolTip("Скрыть предложенные продолжения")
+        key = "aurora.followup_hide"
+        cf_close.setToolTip(self._aurora_text(key))
+        cf_close.setAccessibleName(self._aurora_text(key))
+        self._reg_i18n(cf_close, key, "tooltip")
+        self._reg_i18n(cf_close, key, "accessible")
         cf_close.clicked.connect(lambda: self.chat_followups_bar.setVisible(False))
         cf_lay.addWidget(cf_close, 0)
         self.chat_followups_bar.setVisible(False)
@@ -1073,4 +1099,7 @@ class _PanelNavigationHomeMixin:
         self._aurora_welcome_page = self._build_aurora_page()
         self._aurora_dialogue_view.addWidget(w)
         self._aurora_dialogue_view.addWidget(self._aurora_welcome_page)
+        shortcut = QShortcut(QKeySequence.StandardKey.New, self._aurora_dialogue_view)
+        shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+        shortcut.activated.connect(self._start_aurora_new_chat)
         return self._aurora_dialogue_view
