@@ -264,7 +264,7 @@ class _PanelNavigationHomeMixin:
             self.bus.send({"type": "stats.get"})
             self._reflow_memory_grids()
         elif idx == self.PAGE_FILES:
-            self.bus.send({"type": "files.status"})
+            self._request_files_status()
         elif idx == self.PAGE_MIND:
             self._refresh_mind()
         elif idx == self.PAGE_STUDIO:

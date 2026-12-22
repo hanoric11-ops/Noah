@@ -312,8 +312,7 @@ class _PanelBusCoreStateHandlersMixin:
                          request_id=str(msg.get("request_id") or ""))
 
     def _handle_bus_files_status(self, msg: dict, mtype: str) -> None:
-        self._files_status = msg.get("status") or {}
-        self._update_files_status()
+        self._receive_files_status(msg.get("status") or {})
 
     def _handle_bus_mind_status(self, msg: dict, mtype: str) -> None:
         if not msg.get("ok"):

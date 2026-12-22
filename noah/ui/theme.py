@@ -302,6 +302,8 @@ QPushButton#auroraCategory:checked { background: #40304f; color: @TEXT0@; }
 QPushButton#auroraCategory:hover, QPushButton#auroraCategory:focus { border-color: @ACCENT_LIGHT@; }
 QGroupBox[auroraSettingTarget="true"] { border-color: @ACCENT_LIGHT@; }
 
+QLabel#auroraFileStateTitle { background: transparent; color: @TEXT0@;
+    font-family: Georgia, "Times New Roman", serif; font-size: 23px; }
 QStackedWidget#auroraFileSearchPane, QTreeView#auroraFileTree {
     background: rgba(43, 32, 56, 0.70); border: 1px solid transparent; border-radius: 15px;
 }

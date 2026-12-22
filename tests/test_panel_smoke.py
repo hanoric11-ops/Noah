@@ -1896,3 +1896,81 @@ def test_aurora_explorer_context_menu_copies_result_path_without_opening(panel, 
         assert p.fs_address.text() == str(tmp_path)
     finally:
         app.clipboard().setText(previous)
+
+
+def test_aurora_explorer_search_distinguishes_progress_empty_error_and_timeout(panel):
+    p, app = panel
+    p._switch_page(p.PAGE_FILES)
+    app.processEvents()
+    p.files_search.clear()
+    assert p._files_search_state == 'idle'
+    p.files_search.setText('отчёт')
+    p._files_find_button.click()
+    req = p.bus.sent[-1]
+    assert p._files_search_state == 'busy' and p._files_search_deadline.isActive()
+    assert not p._files_find_button.isEnabled()
+    before = len(p.bus.sent)
+    p.files_search.returnPressed.emit()
+    assert len(p.bus.sent) == before  # no duplicate while the same query is pending
+    p._handle_bus_files_results({'items': [], 'request_id': req['request_id']}, 'files.results')
+    assert p._files_search_state == 'empty' and p._files_find_button.isEnabled()
+    assert not p._files_smart_button.isHidden() and not p._files_search_deadline.isActive()
+
+    p._files_find_button.click()
+    req = p.bus.sent[-1]
+    p._handle_bus_files_results({'items': [], 'status': {'error': 'index IO failure'},
+                                'request_id': req['request_id']}, 'files.results')
+    assert p._files_search_state == 'error' and p._files_smart_button.isHidden()
+    assert 'index IO failure' not in p._files_state_hint.text()
+    p._files_find_button.click()
+    req = p.bus.sent[-1]
+    p._files_search_deadline.stop()
+    p._files_search_timed_out()
+    assert p._files_search_state == 'timeout' and p._files_find_button.isEnabled()
+    assert p.files_search.text() == 'отчёт'
+    late = {'items': [{'path': '/late', 'name': 'late'}], 'request_id': req['request_id']}
+    p._handle_bus_files_results(late, 'files.results')
+    assert p._files_search_state == 'timeout' and not p.files_list.count()
+    p.files_search.clear()
+    assert p._files_search_state == 'idle'
+
+
+def test_aurora_explorer_refresh_preserves_results_and_stops_polling_after_scan(panel):
+    p, app = panel
+    p._switch_page(p.PAGE_FILES)
+    app.processEvents()
+    p._handle_bus_files_status({'status': {'files': 4, 'background_enabled': False}}, 'files.status')
+    assert p._aurora_text('aurora.files_index_manual') in p.files_status_label.text()
+    p.files_search.setText('document')
+    p._files_find_button.click()
+    req = p.bus.sent[-1]
+    item = {'path': '/example/document.txt', 'name': 'document.txt', 'dir': '/example'}
+    p._handle_bus_files_results({'items': [item], 'request_id': req['request_id']}, 'files.results')
+    p.files_list.setCurrentRow(0)
+    selected = p.files_list.currentItem()
+    before = p.files_result.text()
+    p._files_rescan_button.click()
+    rescan = p.bus.sent[-1]
+    assert rescan['type'] == 'files.rescan' and rescan['request_id'] != req['request_id']
+    assert p._files_index_deadline.isActive() and not p._files_rescan_button.isEnabled()
+    p._handle_bus_files_results({'items': [], 'request_id': rescan['request_id'],
+                                'status': {'files': 4, 'scanning': True}}, 'files.results')
+    assert p._files_index_poll.isActive() and not p._files_rescan_button.isEnabled()
+    p._switch_page(p.PAGE_CHAT)
+    outgoing = len(p.bus.sent)
+    p._request_files_status()
+    assert len(p.bus.sent) == outgoing
+    p._switch_page(p.PAGE_FILES)
+    assert p.bus.sent[-1] == {'type': 'files.status'}
+    p._handle_bus_files_status({'status': {'files': 5, 'scanning': False}}, 'files.status')
+    assert not p._files_index_poll.isActive() and not p._files_index_deadline.isActive()
+    assert p._files_rescan_button.isEnabled() and '5' in p.files_status_label.text()
+    assert p.files_list.currentItem() is selected and p.files_result.text() == before
+    p._files_rescan_button.click()
+    rescan = p.bus.sent[-1]
+    p._handle_bus_files_results({'items': [], 'request_id': rescan['request_id'],
+                                'status': {'error': 'IO error'}}, 'files.results')
+    assert p._files_rescan_button.isEnabled() and p.files_list.currentItem() is selected
+    assert p.files_status_label.text() == p._aurora_text('aurora.files_index_error')
+    p._handle_bus_files_status({'status': {'files': 5}}, 'files.status')
+    p.files_search.clear()

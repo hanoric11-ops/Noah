@@ -313,23 +313,30 @@ class _PanelFilesMixin:
         idle_layout = QVBoxLayout(idle)
         idle_layout.setContentsMargins(18, 12, 18, 12)
         idle_layout.addStretch(1)
-        key = "aurora.files_idle"
-        idle_title = self._reg_i18n(QLabel(self._aurora_text(key)), key)
-        idle_title.setObjectName("auroraEmptyTitle")
-        idle_title.setWordWrap(True)
-        idle_title.setAlignment(Qt.AlignCenter)
-        idle_layout.addWidget(idle_title)
-        key = "aurora.files_idle_hint"
-        idle_hint = self._reg_i18n(QLabel(self._aurora_text(key)), key)
-        idle_hint.setObjectName("pageSub")
-        idle_hint.setWordWrap(True)
-        idle_hint.setAlignment(Qt.AlignCenter)
-        idle_layout.addWidget(idle_hint)
+        self._files_state_title = QLabel()
+        self._files_state_hint = QLabel()
+        for label, name in ((self._files_state_title, "auroraFileStateTitle"),
+                            (self._files_state_hint, "pageSub")):
+            label.setObjectName(name)
+            label.setTextFormat(Qt.PlainText)
+            label.setWordWrap(True)
+            label.setAlignment(Qt.AlignCenter)
+            idle_layout.addWidget(label)
+        self._set_files_search_state("idle")
+        key = "aurora.files_smart"
+        self._files_smart_button = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
+        self._files_smart_button.setObjectName("auroraChatControl")
+        self._files_smart_button.setMinimumHeight(round(36 * self._ui_scale / 100))
+        self._files_smart_button.clicked.connect(self._files_smart_clicked)
+        self._files_smart_button.hide()
+        idle_layout.addWidget(self._files_smart_button, alignment=Qt.AlignHCenter)
         idle_layout.addStretch(1)
         self._files_results_stack.addWidget(idle)
         self._files_results_stack.addWidget(self.files_list)
         lv.addWidget(self._files_results_stack, 1)
-        lrow = QHBoxLayout()
+        actions = QWidget()
+        lrow = QHBoxLayout(actions)
+        lrow.setContentsMargins(0, 0, 0, 0)
         lrow.setSpacing(6)
         b_open = self._reg_i18n(QPushButton(self._aurora_text("aurora.files_open")), "aurora.files_open")
         b_open.setCursor(Qt.PointingHandCursor)
@@ -347,19 +354,27 @@ class _PanelFilesMixin:
         b_rescan.setToolTip(self._aurora_text("aurora.files_rescan_hint"))
         self._reg_i18n(b_rescan, "aurora.files_rescan_hint", "tooltip")
         b_rescan.clicked.connect(self._files_rescan_clicked)
+        self._files_rescan_button = b_rescan
+        self._files_rescan_id = None
+        self._files_index_problem = None
+        self._files_index_poll = QTimer(w)
+        self._files_index_poll.setSingleShot(True)
+        self._files_index_poll.timeout.connect(self._request_files_status)
+        self._files_index_deadline = QTimer(w)
+        self._files_index_deadline.setSingleShot(True)
+        self._files_index_deadline.timeout.connect(self._files_index_timed_out)
+        self._files_search_deadline = QTimer(w)
+        self._files_search_deadline.setSingleShot(True)
+        self._files_search_deadline.timeout.connect(self._files_search_timed_out)
         lrow.addWidget(b_open)
         lrow.addWidget(b_show)
         lrow.addStretch(1)
         self._files_result_actions = (b_open, b_show)
         self.files_list.currentItemChanged.connect(self._sync_files_result_actions)
         self._sync_files_result_actions()
-        key = "aurora.files_smart"
-        self._files_smart_button = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
-        self._files_smart_button.setObjectName("auroraChatControl")
-        self._files_smart_button.clicked.connect(self._files_smart_clicked)
-        self._files_smart_button.hide()
-        lv.addLayout(lrow)
-        lv.addWidget(self._files_smart_button, alignment=Qt.AlignLeft)
+        lv.addWidget(actions)
+        actions.hide()
+        self._files_results_stack.currentChanged.connect(lambda idx: actions.setVisible(idx == 1))
         self.files_result = QLabel("")
         self._files_feedback = None
         self.files_result.setObjectName("pageSub")
@@ -434,9 +449,9 @@ class _PanelFilesMixin:
         self.fs_tree.sortByColumn(0, Qt.AscendingOrder)
         header = self.fs_tree.header()
         header.setStretchLastSection(True)
-        metrics = header.fontMetrics()
-        for column, example in enumerate(("Длинное имя файла — пример.txt", "999.9 MiB", "text/plain", "22 Dec 2026 15:43:38")):
-            header.resizeSection(column, metrics.horizontalAdvance(example) + 28)
+        # Reserve room for the text and sort indicator at the configured scale.
+        for column, width in enumerate((260, 94, 112, 190)):
+            header.resizeSection(column, round(width * self._ui_scale / 100))
         self.fs_tree.setHorizontalScrollMode(QTreeView.ScrollPerPixel)
         self.fs_tree.activated.connect(self._fs_tree_double)
         for view, is_result in ((self.fs_tree, False), (self.files_list, True)):
@@ -622,6 +637,7 @@ class _PanelFilesMixin:
         self.fs_model.refresh_headers()
         self._reflow_explorer_places()
         self._refresh_fs_notice()
+        self._set_files_search_state(self._files_search_state)
         if self._files_feedback:
             key, values = self._files_feedback
             self._set_files_feedback(key, **values)
@@ -654,12 +670,59 @@ class _PanelFilesMixin:
         self._files_feedback = (key, values) if key else None
         self.files_result.setText(self._aurora_text("aurora.files_" + key).format(**values) if key else "")
 
+    def _set_files_search_state(self, state: str) -> None:
+        self._files_search_state = state
+        title, hint = {
+            "idle": ("idle", "idle_hint"),
+            "busy": ("searching", "searching_hint"),
+            "empty": ("no_matches", "empty"),
+            "error": ("search_error", "search_error_hint"),
+            "timeout": ("search_timeout", "search_timeout_hint"),
+        }[state]
+        self._files_state_title.setText(self._aurora_text("aurora.files_" + title))
+        self._files_state_hint.setText(self._aurora_text("aurora.files_" + hint))
+
     def _files_rescan_clicked(self) -> None:
-        self._set_files_feedback("rescan_wait")
-        if hasattr(self, "_files_status") and isinstance(self._files_status, dict):
-            self._files_status["scanning"] = True
-            self._update_files_status()
-        self.bus.send({"type": "files.rescan"})
+        if not self._files_rescan_button.isEnabled():
+            return
+        self._files_rescan_id = f"files-{next(_FILES_REQUESTS)}"
+        self._files_index_problem = None
+        self._files_index_poll.stop()
+        self._files_index_deadline.start(45_000)
+        self._update_files_status()
+        self.bus.send({"type": "files.rescan", "request_id": self._files_rescan_id})
+
+    def _request_files_status(self) -> None:
+        if self.stack.currentIndex() != self.PAGE_FILES or self._files_rescan_id is not None:
+            return
+        self._files_index_deadline.start(12_000)
+        self.bus.send({"type": "files.status"})
+
+    def _receive_files_status(self, status: dict) -> None:
+        if self._files_rescan_id is None:
+            self._files_index_deadline.stop()
+        self._files_index_problem = "index_error" if status.get("error") else None
+        if not self._files_index_problem:
+            self._files_status = status
+        self._update_files_status()
+        if (not self._files_index_problem and status.get("scanning")
+                and self.stack.currentIndex() == self.PAGE_FILES and self._files_rescan_id is None):
+            self._files_index_poll.start(1800)
+        else:
+            self._files_index_poll.stop()
+
+    def _files_index_timed_out(self) -> None:
+        self._files_rescan_id = None
+        self._files_index_problem = "index_timeout"
+        self._files_index_poll.stop()
+        self._update_files_status()
+
+    def _files_search_timed_out(self) -> None:
+        if self._files_request_id is None:
+            return
+        self._files_request_id = None
+        self._files_find_button.setEnabled(bool(self.files_search.text().strip()))
+        self._set_files_search_state("timeout")
 
     def _focus_files_search(self) -> None:
         self.files_search.setFocus(Qt.ShortcutFocusReason)
@@ -672,9 +735,12 @@ class _PanelFilesMixin:
 
     def _files_query_edited(self, query: str) -> None:
         self._files_request_id = None
+        self._files_search_deadline.stop()
+        self._set_files_search_state("idle")
         self._files_smart_button.hide()
         self._files_find_button.setEnabled(bool(query.strip()))
         self.files_list.clear()
+        self._files_cache = []
         self._files_results_stack.setCurrentIndex(0)
         self._set_files_feedback(None)
 
@@ -692,13 +758,17 @@ class _PanelFilesMixin:
 
     def _request_aurora_files_search(self, action: str) -> None:
         query = self.files_search.text().strip()
-        if not query:
+        if not query or self._files_request_id is not None:
             return
         self._files_smart_button.hide()
         self.files_list.clear()
         request_id = f"files-{next(_FILES_REQUESTS)}"
         self._files_request_id = request_id
-        self._set_files_feedback("wait")
+        self._files_search_deadline.start(120_000 if action == "files.smart_search" else 30_000)
+        self._files_find_button.setEnabled(False)
+        self._files_results_stack.setCurrentIndex(0)
+        self._set_files_search_state("busy")
+        self._set_files_feedback(None)
         self.bus.send({"type": action, "query": query, "request_id": request_id,
                        "current_dir": self._fs_root_dir})
 
@@ -712,14 +782,19 @@ class _PanelFilesMixin:
         # Opening a file also produces a bus result; it is not a search refresh.
         if status and "opened" in status:
             return
+        if request_id and request_id == self._files_rescan_id:
+            self._files_rescan_id = None
+            self._receive_files_status(status or {})
+            return
         pending = self._files_request_id
         if request_id != pending or pending is None:
             return
         self._files_request_id = None
+        self._files_search_deadline.stop()
+        self._files_find_button.setEnabled(bool(self.files_search.text().strip()))
         self._files_cache = items
-        if status:
-            self._files_status = status
-        self._update_files_status()
+        if status and not status.get("error"):
+            self._receive_files_status(status)
         self.files_list.clear()
         icon = _qicon("journal")
         for f in items:
@@ -741,19 +816,34 @@ class _PanelFilesMixin:
         self._files_results_stack.setCurrentIndex(1 if items else 0)
         if status and status.get("error"):
             self._set_files_feedback(None)
-            self.files_result.setText(str(status["error"]))
+            self._set_files_search_state("error")
         elif items:
             self._set_files_feedback("found", count=len(items))
         else:
-            self._set_files_feedback("empty")
+            self._set_files_search_state("empty")
             self._files_smart_button.setVisible(not smart)
 
     def _update_files_status(self) -> None:
         st = self._files_status or {}
+        if self._files_rescan_id is not None:
+            self._files_rescan_button.setEnabled(False)
+            self.files_status_label.setText(self._aurora_text("aurora.files_rescan_wait"))
+            return
+        if self._files_index_problem:
+            self._files_rescan_button.setEnabled(True)
+            self.files_status_label.setText(self._aurora_text("aurora.files_" + self._files_index_problem))
+            return
+        scanning = bool(st.get("scanning"))
+        self._files_rescan_button.setEnabled(not scanning)
         if not st:
             self.files_status_label.setText(self._aurora_text("aurora.files_index_wait"))
             return
-        state = "aurora.files_index_scan" if st.get("scanning") else "aurora.files_index_ready"
+        if scanning:
+            state = "aurora.files_index_scan"
+        elif st.get("background_enabled") is False:
+            state = "aurora.files_index_manual"
+        else:
+            state = "aurora.files_index_ready"
         self.files_status_label.setText(self._aurora_text("aurora.files_index_count").format(
             count=int(st.get("files", 0)), state=self._aurora_text(state)))
 

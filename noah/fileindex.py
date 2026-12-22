@@ -535,6 +535,7 @@ class FileIndex:
             "roots_count": len(getattr(self, "_roots_cache", []) or []),
             "fts5": self._has_fts5,
             "scanning": scanning,
+            "background_enabled": bool(self.cfg.get("index_enabled", True)),
         }
 
     def scan_folder(self, folder: str | Path, max_depth: int = 5, limit_files: int = 5000) -> int:
