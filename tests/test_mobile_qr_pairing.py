@@ -182,7 +182,14 @@ def test_paired_poll_reconnect_threshold_and_auth_failure():
 const assert = require('node:assert/strict');
 const PAIRED = true;
 const _authHdr = () => ({});
-const document = {querySelector: () => null};
+const classes = new Map();
+const document = {
+  querySelector: () => null,
+  getElementById: id => ({classList: {
+    toggle: (_name, hidden) => classes.set(id, hidden),
+    add: () => classes.set(id, true),
+  }}),
+};
 let _mobileAccessRequested = 0, accessUpdates = 0;
 function applyMobileScreenAccess(_ev, request) { assert.equal(request, _mobileAccessRequested); accessUpdates++; }
 let _lastEvTs = 0, reconnects = 0, scheduled = 0, result = 200;
@@ -208,10 +215,12 @@ let _pollBackoffMs = 4000;
   assert.equal(reconnects, 1);
   result = 401;
   await pollEventsLoop();
+  assert.equal(classes.get('pairedSessionUnavailable'), false);
   await pollEventsLoop();
   assert.equal(reconnects, 1);
   assert.equal(scheduled, 7);
-  assert.equal(accessUpdates, 1);
+  assert.equal(accessUpdates, 3);
+  assert.equal(classes.get('pairedSessionUnavailable'), false);
 })().catch(e => { console.error(e); process.exitCode = 1; });
 '''
     subprocess.run([node, "-e", harness], check=True, capture_output=True, text=True)

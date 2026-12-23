@@ -838,6 +838,11 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
   </div>
 </div>
 <div class="statusRow"><span class="dot"></span><div id="status">подключение…</div></div>
+<div id="pairedSessionUnavailable" class="card hidden" role="status">
+  <b>QR-сессия больше недоступна</b>
+  <p>Чтобы снова подключить чат и файлы, откройте «Сканировать QR» в NoahMobile и отсканируйте новый код с ПК.</p>
+  <button id="pairedSessionSettings" class="pill hidden" onclick="window.NoahAndroid.openSettings()">Открыть настройки подключения</button>
+</div>
 <div id="confirmBanner" class="hidden"></div>
 
 <div class="tabs">
@@ -2421,6 +2426,17 @@ async function requestRemoteProactive() {{
 // ---------- Устойчивый live-polling с exponential backoff ----------
 let _pollBackoffMs = 4000;
 let _pairedPollFailures = 0;
+function showPairedSessionUnavailable(unavailable) {{
+  if (!PAIRED) return;
+  const banner = document.getElementById('pairedSessionUnavailable');
+  banner.classList.toggle('hidden', !unavailable);
+  const settings = document.getElementById('pairedSessionSettings');
+  settings.classList.toggle('hidden', !window.NoahAndroid || typeof window.NoahAndroid.openSettings !== 'function');
+  const dot = document.querySelector('.dot');
+  if (dot && unavailable) dot.style.background = 'var(--bad)';
+  document.getElementById('status').textContent = unavailable ? 'QR-сессия недоступна' : 'Подключено по QR';
+}}
+
 async function pollEventsLoop() {{
   try {{
     if (!PAIRED) {{
@@ -2431,6 +2447,11 @@ async function pollEventsLoop() {{
     const response = await fetch('/api/events?since=' + _lastEvTs, {{headers: _authHdr(), cache: 'no-store'}});
     if (!response.ok) {{
       if (response.status < 500) {{
+        if (PAIRED && response.status === 401) {{
+          applyMobileScreenAccess({{screen_allowed:false, control_allowed:false}}, accessRequest);
+          document.getElementById('mobileScreenRevoked').classList.add('hidden');
+          showPairedSessionUnavailable(true);
+        }}
         _pairedPollFailures = 0;
         _pollBackoffMs = 16000;
         return;
@@ -2439,6 +2460,7 @@ async function pollEventsLoop() {{
     }}
     const ev = await response.json();
     applyMobileScreenAccess(ev, accessRequest);
+    showPairedSessionUnavailable(false);
     _pairedPollFailures = 0;
     (ev.events || []).forEach(it => {{
       _lastEvTs = Math.max(_lastEvTs, Number(it.ts || 0));
