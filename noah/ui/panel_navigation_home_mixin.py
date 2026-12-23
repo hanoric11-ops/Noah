@@ -209,6 +209,9 @@ class _PanelNavigationHomeMixin:
     def _switch_page(self, idx: int) -> None:
         if not 0 <= idx < self.stack.count():
             return
+        route = getattr(self, "_aurora_tool_return", None)
+        if route is not None and idx != route.page:
+            self._aurora_tool_return = None
         welcome = idx == self.PAGE_AURORA
         unified = getattr(self, "_aurora_dialogue_view", None) is not None
         if unified and idx in (self.PAGE_AURORA, self.PAGE_CHAT):

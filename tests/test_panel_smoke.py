@@ -2707,3 +2707,88 @@ def test_aurora_pinned_welcome_wraps_at_normal_and_large_ui_scales(panel, monkey
         natural.setFont(greeting.font())
         natural.setWordWrap(True)
         assert greeting.minimumHeight() <= natural.heightForWidth(greeting.width()) + 2
+
+
+def test_aurora_sections_return_to_origin_and_toggle_pins_without_leaving(panel, monkeypatch, tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from noah.ui import panel_shell_controls_mixin as shell
+
+    p, app = panel
+    monkeypatch.setattr(shell, "app_data_dir", lambda: tmp_path)
+    p._restore_aurora_pins()
+    p.show()
+    p._focus_aurora_start()
+    p.input.setText("Черновик на старте")
+    p._focus_aurora_tools()
+    p._reset_aurora_tools_search()
+    app.processEvents()
+    files = p._aurora_tool_buttons[p.PAGE_FILES]
+    search = p._aurora_tools_search
+    search.setText(files.text())
+    QTest.keyClick(search, Qt.Key_Down)
+    assert files.hasFocus()
+    QTest.keyClick(files, Qt.Key_Return)
+    assert p.stack.currentIndex() == p.PAGE_FILES
+    assert p._aurora_section_pin.text() == p._aurora_text("aurora.pin_tool")
+    p._aurora_section_pin.click()
+    assert p.stack.currentIndex() == p.PAGE_FILES
+    assert p._aurora_section_pin.text() == p._aurora_text("aurora.unpin_tool")
+    p._aurora_section_back.click()
+    assert p.stack.currentIndex() == p.PAGE_AURORA_TOOLS
+    assert search.text() == files.text() and files.hasFocus()
+
+    p._focus_aurora_start()
+    _, buttons = p._aurora_pinned_welcome
+    buttons[0].click()
+    assert p.stack.currentIndex() == p.PAGE_FILES
+    assert p._aurora_section_back.text() == p._aurora_text("aurora.start")
+    p._aurora_section_back.click()
+    assert p.stack.currentIndex() == p.PAGE_CHAT and p._aurora_welcome
+    assert buttons[0].hasFocus() and p.input.text() == "Черновик на старте"
+
+    buttons[0].click()
+    p._aurora_section_pin.click()
+    p._aurora_section_back.click()
+    assert p._aurora_welcome and p.input.hasFocus()
+    assert not p._aurora_pinned_pages and p.input.text() == "Черновик на старте"
+    assert not p._aurora_section_pin.isVisible()
+    for page in (p.PAGE_PROJECTS, p.PAGE_MEMORY, p.PAGE_REMIND, p.PAGE_STUDIO):
+        assert p._set_aurora_tool_pinned(page, True)
+    p._switch_page(p.PAGE_FILES)
+    assert p._aurora_section_pin.isVisible() and not p._aurora_section_pin.isEnabled()
+    p._switch_page(p.PAGE_PROJECTS)
+    assert p._aurora_section_pin.isEnabled()  # unpin still works at capacity
+
+
+def test_aurora_pinned_filter_search_and_empty_state(panel, monkeypatch, tmp_path):
+    from noah.ui import panel_shell_controls_mixin as shell
+
+    p, app = panel
+    monkeypatch.setattr(shell, "app_data_dir", lambda: tmp_path)
+    p._restore_aurora_pins()
+    p.show()
+    p._focus_aurora_tools()
+    p._reset_aurora_tools_search()
+    p._aurora_pinned_filter.click()
+    app.processEvents()
+    assert p._aurora_tools_empty.text() == p._aurora_text("aurora.pins_empty")
+    assert p._aurora_tools_reset.text() == p._aurora_text("aurora.manage_pins")
+    assert p._aurora_tools_count.text().startswith("0 /")
+    assert p._set_aurora_tool_pinned(p.PAGE_FILES, True)
+    assert p._set_aurora_tool_pinned(p.PAGE_MEMORY, True)
+    assert p._aurora_tools_count.text().startswith("2 /")
+    assert p._aurora_pinned_tools[0].isHidden()  # no duplicate card above the filter results
+    search = p._aurora_tools_search
+    search.setText(p._aurora_tool_buttons[p.PAGE_FILES].text())
+    assert p._matching_aurora_tools() == [p._aurora_tool_buttons[p.PAGE_FILES]]
+    p._open_single_aurora_tool()
+    assert p.stack.currentIndex() == p.PAGE_FILES
+    p._aurora_section_pin.click()
+    p._aurora_section_back.click()
+    assert search.hasFocus() and search.text() and p._aurora_pinned_filter.isChecked()
+    assert p._aurora_tools_reset.text() == p._aurora_text("aurora.tools_reset")
+    search.clear()
+    assert p._matching_aurora_tools() == [p._aurora_tool_buttons[p.PAGE_MEMORY]]
+    p._aurora_tools_categories.button(0).click()
+    assert len(p._matching_aurora_tools()) == 20
