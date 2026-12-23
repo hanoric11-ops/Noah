@@ -519,7 +519,7 @@ function bindAuroraCompanion(root) {
   lavender.position.set(-2.0, 2.9, -0.85);
   const sunset = new THREE.DirectionalLight(0xff9a74, 3.45);
   sunset.position.set(2.35, 0.38, -0.38);
-  const overhead = new THREE.DirectionalLight(0xd8c2ff, 1.05);
+  const overhead = new THREE.DirectionalLight(0xe0caff, 0.85);
   overhead.position.set(-0.55, 3.15, 2.1);
   overhead.target.position.y = 0.81;
   if (renderer?.shadowMap) {
@@ -541,9 +541,11 @@ function bindAuroraCompanion(root) {
     });
   }
   const chestLight = new THREE.PointLight(0xffad78, 0.20, 0.60, 2);
-  const lowerRim = new THREE.PointLight(0xffa684, 0.42, 1.85, 2);
-  lowerRim.position.set(.92, .30, -.10);
-  lighting.add(lavender, sunset, overhead, overhead.target, chestLight, lowerRim);
+  const lowerRim = new THREE.PointLight(0xffaa80, 0.69, 2.15, 2);
+  lowerRim.position.set(.86, .18, -.13);
+  const violetRim = new THREE.PointLight(0xa781ff, .43, 2.2, 2);
+  violetRim.position.set(-.86, .71, -.28);
+  lighting.add(lavender, sunset, overhead, overhead.target, chestLight, lowerRim, violetRim);
   visor.material.envMapIntensity = 0.45;
   const blink = attachAuroraBlink(visor.material);
 

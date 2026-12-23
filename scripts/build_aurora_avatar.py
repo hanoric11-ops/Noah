@@ -265,9 +265,9 @@ def quat(axis, angle):
 
 def build(destination):
     g = GLB()
-    ceramic = g.material('Lavender pearlescent ceramic', 'b69cdf', .29, .37, coat=.43)
-    body_mat = g.material('Periwinkle pearlescent chassis', '9f8bc9', .30, .43, coat=.38)
-    arm_mat = g.material('Muted lilac fin ceramic', 'b098cd', .28, .35, coat=.5)
+    ceramic = g.material('Lavender pearlescent ceramic', 'ae94da', .26, .33, coat=.42)
+    body_mat = g.material('Periwinkle pearlescent chassis', '8773b4', .24, .37, coat=.36)
+    arm_mat = g.material('Muted lilac fin ceramic', '9a80bf', .24, .38, coat=.43)
     seam = g.material('Dark violet panel gaskets', '654b88', .47, .46)
     satin = g.material('Anodized titanium', '453653', .67, .32, coat=.27)
     bezel = g.material('Glossy indigo visor surround', '2e214d', .46, .28, coat=.5)
@@ -388,15 +388,19 @@ def build(destination):
 
     arms = []
     for sign, side in ((-1, 'Left'), (1, 'Right')):
-        arm = g.node(f'AuroraArm{side}', chassis, offset=(sign*.334, .755, -.014), rotation=quat(2, sign*.32))
+        arm = g.node(f'AuroraArm{side}', chassis, offset=(sign*.348, .754, -.047), rotation=quat(2, sign*.32))
         arms.append(arm)
-        g.capsule(f'{side} shoulder pivot', arm, satin, (0, -.029, -.018), (.075, .080, .085), sides=40)
+        g.capsule(f'{side} shoulder pivot', arm, satin, (0, -.020, -.015), (.066, .072, .079), sides=40)
         def fin(v, angle, sign=sign):
             a = (v-.5)*m.pi
-            y = -.198+.235*m.sin(a)
+            y = -.188+.216*m.sin(a)
             r = m.cos(a)**.92 * (1+.13*m.sin(a))
-            return sign*(.025+.041*(.5-v))+.098*r*m.cos(angle), y, .024-.109*r*m.sin(angle)
-        g.surface(f'{side} tapered fin', arm, arm_mat, fin, 28, 60)
+            return sign*(.031+.063*(.5-v))+.086*r*m.cos(angle), y, .022-.112*r*m.sin(angle)
+        def fin_shade(point, normal, sign=sign):
+            inner = max(0., -sign*normal[0])
+            heel = min(1., max(0., (point[1]+.21)/.22))
+            return (.96-.32*inner*heel, .89-.31*inner*heel, 1.-.19*inner*heel)
+        g.surface(f'{side} tapered fin', arm, arm_mat, fin, 28, 60, shade=fin_shade)
         g.capsule(f'{side} articulated liner', arm, seam, (-sign*.048, -.173, -.020), (.051, .154, .083), sides=40)
 
         def fin_seam(v, sign=sign):
@@ -404,22 +408,22 @@ def build(destination):
             return sign*(.022+.103*m.cos(angle)), -.222+.20*m.sin(angle), .067
         g.tube(f'{side} fin housing seam', arm, seam, fin_seam, .0024, steps=24, sides=8, taper=True)
 
-    medallion = g.node('Chest medallion', chassis, offset=(0, .545, .238))
+    medallion = g.node('Chest medallion', chassis, offset=(0, .522, .235))
     def badge(v, a, x, y, depth, offset):
         s = (v-.5)*m.pi
         r = m.cos(s)**.69
         return (x*r*m.cos(a), y*r*m.sin(a), offset+depth*m.sin(s))
     for label, mat, dims in (
-        ('Core seal gasket', satin, (.166, .167, .025, 0)),
-        ('Polished medallion rim', edge, (.157, .157, .025, .011)),
-        ('Amethyst enamel inset', inset, (.139, .139, .030, .014)),
+        ('Core seal gasket', satin, (.154, .156, .016, 0)),
+        ('Polished medallion rim', edge, (.149, .150, .014, .004)),
+        ('Amethyst enamel inset', inset, (.137, .139, .024, .009)),
     ):
         g.surface(label, medallion, mat, lambda v, a, dims=dims: badge(v, a, *dims), 22, 56)
     points = [(0, .115), (-.031, .038), (-.109, 0), (-.030, -.036),
               (0, -.110), (.031, -.035), (.112, 0), (.032, .037)]
     for i in range(8):
         a, b = points[i], points[(i+1)%8]
-        verts = [(0, 0, .091), (*a, .048), (*b, .048)]
+        verts = [(0, 0, .072), (*a, .040), (*b, .040)]
         n = unit(cross(sub(verts[1], verts[0]), sub(verts[2], verts[0])))
         g.mesh(f'Star facet {i+1}', medallion, verts, [n]*3, [0, 1, 2], star if i%3 else star_dim)
     g.glow_plane('Warm star halo', medallion, core_halo, 0, 0, .049, .146)
