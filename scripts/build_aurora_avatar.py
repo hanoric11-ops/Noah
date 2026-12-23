@@ -111,6 +111,19 @@ class GLB:
         image = self.add('images', {'bufferView': view, 'mimeType': 'image/png'})
         return self.add('textures', {'source': image})
 
+    def ceramic_finish(self):
+        """Tile-free, low-contrast roughness variation; keep the glaze clean."""
+        size = 192
+        pixels = bytearray()
+        for j in range(size):
+            pixels.append(0)
+            for i in range(size):
+                u, v = TAU*i/size, TAU*j/size
+                cloud = m.sin(3*u+2*m.sin(v))*m.cos(2*v-u)
+                fine = m.sin(29*u+11*v)*m.cos(19*v-13*u)
+                pixels.extend((255, round(229+10*cloud+4*fine), 255, 255))
+        return self.png(size, size, pixels)
+
     def eye_emission(self):
         """Static open-eye phosphor for GLB viewers without Noah's shader."""
         w, h = 384, 192
@@ -263,6 +276,11 @@ def build(destination):
     ceramic = g.material('Lavender pearlescent ceramic', 'ae94da', .26, .33, coat=.42)
     body_mat = g.material('Periwinkle pearlescent chassis', '8773b4', .24, .37, coat=.36)
     arm_mat = g.material('Muted lilac fin ceramic', '9a80bf', .24, .38, coat=.43)
+    finish = g.ceramic_finish()
+    for material in (ceramic, body_mat, arm_mat):
+        pbr = g.doc['materials'][material]['pbrMetallicRoughness']
+        pbr['roughnessFactor'] /= .9
+        pbr['metallicRoughnessTexture'] = {'index': finish}
     seam = g.material('Dark violet panel gaskets', '654b88', .47, .46)
     satin = g.material('Anodized titanium', '453653', .67, .32, coat=.27)
     bezel = g.material('Glossy indigo visor surround', '2e214d', .46, .28, coat=.5)
@@ -326,7 +344,8 @@ def build(destination):
         side = abs(x)/.6
         return (.96-.15*lower, .89-.21*lower-.10*side, 1.0-.04*lower)
 
-    g.surface('Continuous ceramic helmet and display lip', head, ceramic, helmet, 64, 112, shade=shell_shade, start_normal=(0, 0, -1))
+    g.surface('Continuous ceramic helmet and display lip', head, ceramic, helmet, 62, 104, shade=shell_shade, start_normal=(0, 0, -1),
+              uv=lambda p: (.5+p[0]/1.24, .5+(p[1]+.24*p[2])/1.26))
 
     def visor(v, angle, *, border=False):
         radius = max(0.000001, 1-v)
@@ -378,8 +397,11 @@ def build(destination):
         collar = .27*m.exp(-.5*((y-.841)/.054)**2)
         side = .13*abs(x)/.38
         lower = .12*max(0, (.36-y)/.36)
-        return (.91-collar-side-lower, .86-collar-side-lower, .99-collar*.7-lower)
-    g.surface('Pear-shaped floating capsule chassis', chassis, body_mat, body, 42, 84, shade=body_shade)
+        socket = .15*m.exp(-.5*(((abs(x)-.337)/.063)**2+((y-.745)/.077)**2+((z+.035)/.122)**2))
+        return (.91-collar-side-lower-socket, .86-collar-side-lower-socket,
+                .99-collar*.7-lower-socket*.7)
+    g.surface('Pear-shaped floating capsule chassis', chassis, body_mat, body, 42, 84, shade=body_shade,
+              uv=lambda p: (.5+p[0]/.83, .05+.86*p[1]+.14*p[2]))
 
     for index, angle in enumerate((-m.pi/2, m.pi/2, -.76, -m.pi+.76, .23, m.pi-.23)):
         def panel_curve(v, angle=angle):
@@ -405,7 +427,8 @@ def build(destination):
             inner = max(0., -sign*normal[0])
             heel = min(1., max(0., (point[1]+.21)/.22))
             return (.96-.32*inner*heel, .89-.31*inner*heel, 1.-.19*inner*heel)
-        g.surface(f'{side} tapered fin', arm, arm_mat, fin, 28, 60, shade=fin_shade)
+        g.surface(f'{side} tapered fin', arm, arm_mat, fin, 28, 60, shade=fin_shade,
+                  uv=lambda p: (.5+p[2]/.29, .87+1.75*p[1]))
 
     medallion = g.node('Chest medallion', chassis, offset=(0, .522, .235))
     def badge(v, a, x, y, depth, offset):

@@ -530,9 +530,9 @@ function bindAuroraCompanion(root) {
     overhead.shadow.mapSize.set(shadowSize, shadowSize);
     Object.assign(overhead.shadow.camera, { left: -1.2, right: 1.2, top: 1.3, bottom: -1.25, near: 0.45, far: 6.4 });
     overhead.shadow.camera.updateProjectionMatrix();
-    overhead.shadow.normalBias = 0.010;
+    overhead.shadow.normalBias = 0.008;
     overhead.shadow.bias = -0.00025;
-    overhead.shadow.intensity = 0.76;
+    overhead.shadow.intensity = 0.70;
     root.traverse(obj => {
       if (!obj.isMesh || obj.material?.transparent) return;
       const fineDetail = /seam|panel_line|grille_slot|fillet_line|AuroraVisor/i.test(obj.name);
