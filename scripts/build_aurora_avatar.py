@@ -395,9 +395,25 @@ def build(destination):
             return sign*(.600+.016*m.cos(a)), -.016+.211*m.sin(a), .103+.013*m.cos(a)
         g.tube(f'{side} rim fillet line', head, edge, audio_join, .004, steps=30, sides=8, taper=True)
 
-    g.capsule('Neck isolation ring', chassis, satin, (0, .902, -.018), (.222, .078, .183), power=.63)
-    g.capsule('Neck upper polished collar', chassis, edge, (0, .934, -.018), (.210, .022, .174), power=.54)
-    g.capsule('Neck lower dark sleeve', chassis, seam, (0, .875, -.016), (.221, .027, .182), power=.61)
+    # Neck assembly is fixed to the torso. The opaque inner spindle fills
+    # the gap when the head tilts; only thin curved rings read from the front.
+    def neck_profile(v, theta):
+        a = (v-.5)*m.pi
+        y = .912+.085*m.sin(a)
+        r = m.cos(a)**.62*(1+.075*m.sin(a))
+        return (.184*r*m.cos(theta), y, -.018-.145*r*m.sin(theta))
+    g.surface('Recessed neck spindle', chassis, satin, neck_profile, 22, 56)
+    for name, material, y, rx, rz, gauge in (
+        ('Shoulder deck socket', seam, .872, .209, .169, .013),
+        ('Neck isolation gasket', seam, .903, .188, .150, .010),
+        ('Neck upper chamfer', edge, .935, .185, .146, .0055),
+        ('Neck lower chamfer', satin, .886, .200, .161, .007),
+    ):
+        def ring(v, theta, y=y, rx=rx, rz=rz, gauge=gauge):
+            a = TAU*v
+            return ((rx+gauge*m.cos(a))*m.cos(theta), y+gauge*m.sin(a),
+                    -.018-(rz+gauge*m.cos(a))*m.sin(theta))
+        g.surface(name, chassis, material, ring, 10, 56)
 
     def body(v, theta):
         a = (v-.5)*m.pi
@@ -415,11 +431,11 @@ def build(destination):
     g.surface('Pear-shaped floating capsule chassis', chassis, body_mat, body, 42, 84, shade=body_shade,
               uv=lambda p: (.5+p[0]/.83, .05+.86*p[1]+.14*p[2]))
 
-    for index, angle in enumerate((-m.pi/2, m.pi/2, -.76, -m.pi+.76, .23, m.pi-.23)):
+    for index, angle in enumerate((-m.pi/2, m.pi/2, -.76, -m.pi+.76)):
         def panel_curve(v, angle=angle):
             x, y, z = body(.055+.897*v, angle)
-            return (x*1.002, y, z*1.002)
-        g.tube(f'Chassis panel line {index+1}', chassis, seam, panel_curve, .0024, steps=36, sides=8)
+            return (x*1.001, y, z*1.001)
+        g.tube(f'Chassis panel line {index+1}', chassis, seam, panel_curve, .0019, steps=38, sides=7, taper=True)
 
     arms = []
     for sign, side in ((-1, 'Left'), (1, 'Right')):
