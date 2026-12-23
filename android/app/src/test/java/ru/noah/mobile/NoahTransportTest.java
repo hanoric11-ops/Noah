@@ -21,6 +21,30 @@ import static org.junit.Assert.*;
 public class NoahTransportTest {
 
     @Test
+    public void decodesQrPixelsWithZxingAndParsesSettings() throws Exception {
+        String uri = "noah://connect?pair=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                + "&lan=10.0.2.2%3A8800&relay=https%3A%2F%2Frelay.example.org&node=home";
+        com.google.zxing.common.BitMatrix matrix = new com.google.zxing.qrcode.QRCodeWriter()
+                .encode(uri, com.google.zxing.BarcodeFormat.QR_CODE, 360, 360);
+        int width = matrix.getWidth(), height = matrix.getHeight();
+        int[] pixels = new int[width * height];
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                pixels[y * width + x] = matrix.get(x, y) ? 0xff000000 : 0xffffffff;
+            }
+        }
+        com.google.zxing.BinaryBitmap bitmap = new com.google.zxing.BinaryBitmap(
+                new com.google.zxing.common.HybridBinarizer(new com.google.zxing.RGBLuminanceSource(width, height, pixels)));
+        String scanned = new com.google.zxing.qrcode.QRCodeReader().decode(bitmap).getText();
+        assertEquals(uri, scanned);
+        NoahTransport.PairingQr config = NoahTransport.parsePairingQr(scanned);
+        assertNotNull(config);
+        assertEquals("10.0.2.2:8800", config.host);
+        assertEquals("https://relay.example.org", config.relay);
+        assertEquals("home", config.node);
+    }
+
+    @Test
     public void pairingParsesAutomaticRelayAndRejectsUnsafeTargets() {
         String qr = "noah://connect?pair=" + "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" + "&lan=192.168.1.5%3A8800";
         assertEquals("", NoahTransport.parsePairingQr(qr).relay);

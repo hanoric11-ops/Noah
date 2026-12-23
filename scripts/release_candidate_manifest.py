@@ -22,10 +22,11 @@ from scripts.verify_source_release import _unique_json_object
 MAX_MANIFEST = 64 * 1024
 
 
-def _identity(root: Path) -> tuple[str, str]:
+def _identity(root: Path, platform: str) -> tuple[str, str]:
     revision = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=root, check=True, text=True,
                               timeout=10, capture_output=True).stdout.strip()
-    version = (root / 'VERSION.txt').read_text(encoding='utf-8').strip()
+    version_file = 'android/VERSION.txt' if platform == 'android' else 'VERSION.txt'
+    version = (root / version_file).read_text(encoding='utf-8').strip()
     if not re.fullmatch(r'[a-f0-9]{40}', revision) or not re.fullmatch(r'\d+\.\d+(?:\.\d+)?', version):
         raise ValueError('invalid checkout revision or release version')
     return revision, version
@@ -41,7 +42,7 @@ def _expected_names(platform: str, version: str) -> set[str]:
 
 
 def _manifest(platform: str, files: list[Path], root: Path) -> dict:
-    revision, version = _identity(root)
+    revision, version = _identity(root, platform)
     names = {file.name for file in files}
     if len(names) != len(files) or names != _expected_names(platform, version):
         raise ValueError('candidate filenames do not match the platform and version')

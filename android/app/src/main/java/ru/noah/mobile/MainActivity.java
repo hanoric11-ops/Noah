@@ -93,7 +93,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     private static final String MODE_LAN = "lan";
     private static final String MODE_RELAY = "relay";
     private static final String MODE_TG = "telegram";
-    private static final String APP_VERSION = "1.0";
+    private static final String APP_VERSION = BuildConfig.VERSION_NAME;
 
     private SharedPreferences prefs;
     private WebView web;

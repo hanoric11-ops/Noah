@@ -10,8 +10,12 @@ android {
         applicationId "ru.noah.mobile"
         minSdk 24
         targetSdk 34
-        versionCode 6
-        versionName "1.0"
+        versionCode rootProject.file("VERSION_CODE.txt").getText("UTF-8").trim().toInteger()
+        versionName rootProject.file("VERSION.txt").getText("UTF-8").trim()
+    }
+
+    buildFeatures {
+        buildConfig true
     }
 
     buildTypes {
