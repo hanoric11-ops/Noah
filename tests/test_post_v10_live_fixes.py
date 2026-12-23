@@ -172,7 +172,7 @@ const src = fs.readFileSync('./noah/ui/web3d/scene.js', 'utf8')
 
 class MockWebGLRenderer {
   constructor() { this.outputColorSpace = ''; this.toneMapping = 0; this.toneMappingExposure = 1; }
-  setPixelRatio() {} setSize() {} setClearColor() {} render() {}
+  setPixelRatio() {} setSize() {} setDrawingBufferSize() {} setClearColor() {} render() {}
 }
 const MockTHREE = { ...THREE };
 MockTHREE.WebGLRenderer = MockWebGLRenderer;

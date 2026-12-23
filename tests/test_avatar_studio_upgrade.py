@@ -70,7 +70,7 @@ globalThis.__THREE__ = {
   ...THREE,
   WebGLRenderer: class {
     constructor(o) { this.domElement = o.canvas || fakeCanvas; this.shadowMap = {}; this.outputColorSpace = THREE.SRGBColorSpace; }
-    setPixelRatio() {} setSize() {} setClearColor() {} render() {} dispose() {} getContext() { return {}; }
+    setPixelRatio() {} setSize() {} setDrawingBufferSize() {} setClearColor() {} render() {} dispose() {} getContext() { return {}; }
   },
   PMREMGenerator: class { fromScene() { return { texture: new THREE.Texture() }; } dispose() {} },
 };
@@ -112,6 +112,7 @@ for (const style of ['android', 'aria-3d', 'seed-san', 'cat-cc0', 'dragon-cc0'])
   report[style] = {
     mode: s.mode,
     tris: s.triangles,
+    subtype: s.subtype,
     hasBones: s.hasBones,
     bonesCount: s.bonesCount,
     camZ: Number(probe.camera.position.z.toFixed(3)),
@@ -124,7 +125,7 @@ console.log(JSON.stringify(report));
                        cwd=str(ROOT), capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, f"Node probe failed: {r.stderr}"
     rep = json.loads(r.stdout.strip().splitlines()[-1])
-    assert rep["android"]["mode"] == "glb" and rep["android"]["tris"] >= 3000 and rep["android"]["bonesCount"] >= 20
+    assert rep["android"]["mode"] == "glb" and rep["android"]["tris"] >= 3000 and rep["android"]["subtype"] == "aurora_companion"
     assert rep["aria-3d"]["mode"] == "vrm" and rep["aria-3d"]["tris"] >= 20000 and rep["aria-3d"]["hasBones"] is True
     assert rep["seed-san"]["mode"] == "vrm" and rep["cat-cc0"]["mode"] == "glb" and rep["dragon-cc0"]["mode"] == "glb"
     assert all(st["hasCapture"] and st["camZ"] > 0.3 for st in rep.values())
@@ -147,7 +148,7 @@ const src = fs.readFileSync('./noah/ui/web3d/scene.js', 'utf8')
 
 class MockWebGLRenderer {
   constructor() { this.outputColorSpace = ''; this.toneMapping = 0; this.toneMappingExposure = 1; this.shadowMap = {}; this.domElement = { toDataURL: () => '' }; }
-  setPixelRatio() {} setSize() {} setClearColor() {} render() {} getContext() { return {}; }
+  setPixelRatio() {} setSize() {} setDrawingBufferSize() {} setClearColor() {} render() {} getContext() { return {}; }
 }
 const MockTHREE = { ...THREE };
 MockTHREE.WebGLRenderer = MockWebGLRenderer;

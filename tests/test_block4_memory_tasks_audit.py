@@ -245,7 +245,7 @@ def test_reminders_midnight_phrase_and_colon_cleanup():
     assert txt2 == "позвонить врачу"
 
 
-def test_panel_memory_remind_contacts_handlers_headless():
+def test_panel_memory_remind_handlers_headless():
     """Проверка UI-логики panel.py через AST-извлечение методов без libGL."""
     from tests.panel_source import panel_implementation_source
     src = panel_implementation_source()
@@ -253,39 +253,18 @@ def test_panel_memory_remind_contacts_handlers_headless():
 
     # Проверяем наличие returnPressed на строке ввода напоминания
     assert "self.rem_text.returnPressed.connect(self._add_reminder_clicked)" in src
-    assert 'b_add = QPushButton("Добавить / сохранить")' in src
 
-    # Извлекаем _switch_page, _contact_edit, _contact_add_clicked, _contact_delete
+    # Extract navigation without loading Qt.
     panel_classes = [n for n in tree.body if isinstance(n, ast.ClassDef)
                      and (n.name == "Panel" or n.name.endswith("Mixin"))]
     wanted = {"_switch_page", "_sync_aurora_navigation", "_sync_aurora_section_path",
-              "_remember_aurora_tool", "_contact_edit", "_contact_add_clicked", "_contact_delete"}
+              "_remember_aurora_tool"}
     fn_nodes = [n for cls in panel_classes for n in cls.body
                 if isinstance(n, ast.FunctionDef) and n.name in wanted]
     mod = ast.Module(body=fn_nodes, type_ignores=[])
     ast.fix_missing_locations(mod)
     ns: dict = {"ui_tooltips": types.SimpleNamespace(apply_tooltips_to_tree=lambda *a, **k: None)}
     exec(compile(mod, "panel_extract", "exec"), ns)
-
-    class _FakeLine:
-        def __init__(self, v: str = "") -> None:
-            self._v = v
-
-        def text(self) -> str:
-            return self._v
-
-        def setText(self, v: str) -> None:
-            self._v = v
-
-        def clear(self) -> None:
-            self._v = ""
-
-    class _FakeLabel:
-        def __init__(self) -> None:
-            self.val = ""
-
-        def setText(self, v: str) -> None:
-            self.val = v
 
     class _FakePanel:
         PAGE_HOME = 0
@@ -324,29 +303,14 @@ def test_panel_memory_remind_contacts_handlers_headless():
                                            self.aurora_checks.__setitem__(k, checked))
                 for key in ("chat", "tools", "settings")
             }
-            self.ct_name = _FakeLine()
-            self.ct_phone = _FakeLine()
-            self.ct_email = _FakeLine()
-            self.ct_note = _FakeLine()
-            self.contacts_result = _FakeLabel()
-            self._contacts_cache = [
-                {"id": 42, "name": "Ирина", "phone": "111", "email": "", "note": ""},
-            ]
-            self._editing_contact_id = None
             self._ui_lang = "en"
 
         def _refresh_subtab_bar(self, _i): pass
         def _reflow_memory_grids(self): pass
-        def _contact_current(self):
-            return self._contacts_cache[0] if self._contacts_cache else None
-
         _switch_page = ns["_switch_page"]
         _sync_aurora_navigation = ns["_sync_aurora_navigation"]
         _sync_aurora_section_path = ns["_sync_aurora_section_path"]
         _remember_aurora_tool = ns["_remember_aurora_tool"]
-        _contact_edit = ns["_contact_edit"]
-        _contact_add_clicked = ns["_contact_add_clicked"]
-        _contact_delete = ns["_contact_delete"]
 
     fp = _FakePanel()
     fp._switch_page(fp.PAGE_AURORA)
@@ -358,26 +322,6 @@ def test_panel_memory_remind_contacts_handlers_headless():
     assert ("mind.action", "what_i_know", None) in sent_types
     assert ("stats.get", None, None) in sent_types
 
-    fp.bus.sent.clear()
-    fp._contact_edit()
-    assert fp._editing_contact_id == 42
-    fp.ct_name.setText("Ирина Новая")
-    fp._contact_add_clicked()
-    add_msg = fp.bus.sent[-1]
-    assert add_msg["type"] == "contacts.add"
-    assert add_msg["id"] == 42
-    assert add_msg["name"] == "Ирина Новая"
-    assert fp._editing_contact_id is None
-
-    # Удаление текущего редактируемого контакта сбрасывает _editing_contact_id и форму
-    fp._contact_edit()
-    assert fp._editing_contact_id == 42
-    fp._contact_delete()
-    assert fp._editing_contact_id is None
-    assert fp.ct_name.text() == ""
-    assert fp.bus.sent[-1] == {"type": "contacts.delete", "id": 42}
-
-    # Проверяем наличие сброса состояния при profiles.deleted(was_active=True) и profile.changed
     assert 'if msg.get("was_active"):' in src
     assert 'self.bus.send({"type": "mind.action", "action": "what_i_know"})' in src
 

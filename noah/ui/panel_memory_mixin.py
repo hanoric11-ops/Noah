@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 from noah.ui.theme import ACCENT_TEXT, TEXT1, TEXT2
-from noah import APP_NAME
+from html import escape
+from uuid import uuid4
+
+from noah import APP_NAME, i18n
+from noah.ui.settings_search import catalog_search_text
 from noah.ui.panel_helpers import FlowLayout, _qicon
 from noah.personal import PREF_CATEGORIES
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLineEdit, QPushButton, QLabel, QMessageBox, QFrame, QListWidget, QListWidgetItem, QScrollArea, QInputDialog, QSizePolicy
-from PySide6.QtCore import Qt, QSize
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLineEdit, QPushButton, QLabel, QMessageBox, QFrame, QListWidget, QListWidgetItem, QScrollArea, QInputDialog, QSizePolicy, QApplication, QComboBox, QPlainTextEdit
+from PySide6.QtCore import Qt, QSize, QTimer
 from noah.ui.panel_components import _AdaptiveScrollArea
 
 
@@ -98,19 +102,12 @@ class _PanelMemoryMixin:
         fv.setContentsMargins(16, 14, 16, 14)
         fv.setSpacing(8)
         fhead = FlowLayout(margin=0, spacing=8)
-        fhead.addWidget(self._card_title("Факты памяти и Ночной дайджест", "memory.facts_title"))
-        self.btn_mem_digest = QPushButton("🌙 Собрать дайджест")
-        self.btn_mem_digest.setObjectName("ghost")
-        self.btn_mem_digest.setCursor(Qt.PointingHandCursor)
-        self.btn_mem_digest.clicked.connect(
-            lambda: self.bus.send({"type": "mind.action", "action": "daily_digest", "hours": 24})
-        )
-        self._reg_i18n(self.btn_mem_digest, "memory.digest", "text")
+        fhead.addWidget(self._card_title("Факты памяти", "memory.workbench_facts"))
         self.btn_mem_facts_refresh = QPushButton("↻ Обновить факты")
         self.btn_mem_facts_refresh.setObjectName("ghost")
         self.btn_mem_facts_refresh.setCursor(Qt.PointingHandCursor)
         self.btn_mem_facts_refresh.clicked.connect(
-            lambda: self.bus.send({"type": "mind.action", "action": "what_i_know"})
+            self._mem_request_facts
         )
         self._reg_i18n(self.btn_mem_facts_refresh, "memory.refresh_facts", "text")
         self.btn_mem_fact_edit = QPushButton("✎ Править")
@@ -123,27 +120,71 @@ class _PanelMemoryMixin:
         self.btn_mem_fact_del.setCursor(Qt.PointingHandCursor)
         self.btn_mem_fact_del.clicked.connect(self._mem_fact_del_clicked)
         self._reg_i18n(self.btn_mem_fact_del, "memory.forget_fact", "text")
-        fhead.addWidget(self.btn_mem_digest)
-        fhead.addWidget(self.btn_mem_facts_refresh)
-        fhead.addWidget(self.btn_mem_fact_edit)
-        fhead.addWidget(self.btn_mem_fact_del)
+        self._mem_fact_copy = self._memory_button("memory.workbench_copy")
+        self._mem_fact_copy.clicked.connect(self._mem_copy_fact)
+        for button in (self.btn_mem_facts_refresh, self.btn_mem_fact_edit,
+                       self.btn_mem_fact_del, self._mem_fact_copy):
+            fhead.addWidget(button)
         fv.addLayout(fhead)
-
+        filters = FlowLayout(spacing=8)
+        key = "memory.workbench_query"
+        self._mem_fact_query = self._reg_i18n(QLineEdit(), key, "placeholder")
+        self._reg_i18n(self._mem_fact_query, key, "accessible")
+        self._mem_fact_query.setClearButtonEnabled(True)
+        self._mem_fact_topic = QComboBox()
+        self._reg_i18n(self._mem_fact_topic, "memory.workbench_topics", "accessible")
+        filters.addWidget(self._mem_fact_query)
+        filters.addWidget(self._mem_fact_topic)
+        fv.addLayout(filters)
+        self._mem_fact_count = QLabel()
+        self._mem_fact_count.setObjectName("pageSub")
+        self._mem_fact_count.setWordWrap(True)
+        fv.addWidget(self._mem_fact_count)
         self.mem_facts_list = QListWidget()
         self.mem_facts_list.setWordWrap(True)
         self.mem_facts_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.mem_facts_list.setTextElideMode(Qt.ElideNone)
-        self.mem_facts_list.setMaximumHeight(165)
+        self.mem_facts_list.setMaximumHeight(175)
+        self.mem_facts_list.currentItemChanged.connect(self._mem_update_fact_preview)
+        self.mem_facts_list.itemActivated.connect(lambda _item: self._mem_fact_edit_clicked())
         fv.addWidget(self.mem_facts_list)
-
-        self.mem_digest_lab = QLabel(
-            "Нажмите «Собрать дайджест», чтобы увидеть сводку новых фактов, "
-            "отложенных задач (Park & Resume) и напоминаний за последние 24 часа."
-        )
-        self.mem_digest_lab.setObjectName("pageSub")
-        self.mem_digest_lab.setWordWrap(True)
-        fv.addWidget(self.mem_digest_lab)
+        self._mem_fact_preview = self._memory_reader("memory.workbench_preview", 104)
+        fv.addWidget(self._mem_fact_preview)
         v.addWidget(facts_card)
+
+        digest_card = self._card()
+        dv = QVBoxLayout(digest_card)
+        dv.setContentsMargins(16, 14, 16, 14)
+        dv.addWidget(self._card_title("Дайджест памяти", "memory.workbench_digest"))
+        digest_actions = FlowLayout(spacing=8)
+        self._mem_digest_period = QComboBox()
+        self._reg_i18n(self._mem_digest_period, "memory.workbench_period", "accessible")
+        for hours, key in ((24, "memory.workbench_day"), (72, "memory.workbench_three"),
+                           (168, "memory.workbench_week")):
+            self._mem_digest_period.addItem(self._aurora_text(key), hours)
+            self._reg_i18n(self._mem_digest_period, key, f"combo:{self._mem_digest_period.count() - 1}")
+        self.btn_mem_digest = self._memory_button("memory.digest")
+        self.btn_mem_digest.clicked.connect(self._mem_request_digest)
+        self._mem_digest_copy = self._memory_button("memory.workbench_copy")
+        self._mem_digest_copy.setEnabled(False)
+        self._mem_digest_copy.clicked.connect(self._mem_copy_digest)
+        for control in (self._mem_digest_period, self.btn_mem_digest, self._mem_digest_copy):
+            digest_actions.addWidget(control)
+        dv.addLayout(digest_actions)
+        self.mem_digest_lab = self._memory_reader("memory.workbench_digest_empty", 165)
+        dv.addWidget(self.mem_digest_lab)
+        self._mem_digest_status = QLabel()
+        self._mem_digest_status.setObjectName("pageSub")
+        self._mem_digest_status.setWordWrap(True)
+        dv.addWidget(self._mem_digest_status)
+        self._mem_digest_pending = None
+        self._mem_digest_timer = QTimer(w)
+        self._mem_digest_timer.setSingleShot(True)
+        self._mem_digest_timer.timeout.connect(self._mem_digest_timeout)
+        v.addWidget(digest_card)
+        self._mem_facts_cache = []
+        self._mem_fact_query.textChanged.connect(self._mem_render_facts)
+        self._mem_fact_topic.currentIndexChanged.connect(self._mem_render_facts)
+        self._mem_refresh_facts_locale()
 
         self.clear_btn = QPushButton(f"Стереть диалоги профиля «{self._profile_v}»")
         self.clear_btn.setObjectName("danger")
@@ -283,43 +324,164 @@ class _PanelMemoryMixin:
         idx = rows.index(val)
         self.bus.send({"type": "prefs.delete", "id": self._prefs_cache[idx]["id"]})
 
+    def _memory_button(self, key: str) -> QPushButton:
+        button = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
+        button.setObjectName("ghost")
+        button.setCursor(Qt.PointingHandCursor)
+        return button
+
+    def _memory_reader(self, key: str, height: int) -> QPlainTextEdit:
+        reader = QPlainTextEdit()
+        reader.setReadOnly(True)
+        reader.setPlaceholderText(self._aurora_text(key))
+        self._reg_i18n(reader, key, "placeholder")
+        self._reg_i18n(reader, key, "accessible")
+        reader.setFixedHeight(height)
+        return reader
+
+    def _mem_request_facts(self) -> None:
+        self.bus.send({"type": "mind.action", "action": "what_i_know", "limit": 100,
+                       "expected_profile": self._profile_v})
+
     def _mem_fill_facts(self, items: list[dict]) -> None:
-        lst = getattr(self, "mem_facts_list", None)
-        if lst is None:
-            return
-        lst.clear()
         self._mem_facts_cache = list(items or [])
-        for it in self._mem_facts_cache[:80]:
-            nid = it.get("id")
-            topic = f"[{it['topic']}] " if it.get("topic") else ""
-            txt = str(it.get("content") or "").strip()
-            row = QListWidgetItem(f"#{nid} · {topic}{txt[:280]}")
-            row.setToolTip(txt)
+        self._mem_refresh_facts_locale()
+
+    def _mem_refresh_facts_locale(self) -> None:
+        combo = self._mem_fact_topic
+        topic = combo.currentData()
+        blocked = combo.blockSignals(True)
+        try:
+            combo.clear()
+            combo.addItem(self._aurora_text("memory.workbench_topics"), None)
+            topics = sorted({str(it.get("topic") or "") for it in self._mem_facts_cache},
+                            key=catalog_search_text)
+            for value in topics:
+                combo.addItem(value or self._aurora_text("memory.workbench_untagged"), value)
+            combo.setCurrentIndex(max(0, combo.findData(topic)))
+        finally:
+            combo.blockSignals(blocked)
+        self._mem_render_facts()
+
+    def _mem_render_facts(self, *_args) -> None:
+        lst = self.mem_facts_list
+        old = lst.currentItem()
+        sid = old.data(Qt.UserRole) if old is not None else None
+        query = catalog_search_text(self._mem_fact_query.text()).split()
+        topic = self._mem_fact_topic.currentData()
+        lst.clear()
+        for fact in self._mem_facts_cache:
+            value = str(fact.get("topic") or "")
+            text = str(fact.get("content") or "")
+            nid = fact.get("id")
+            if topic is not None and topic != value:
+                continue
+            if not all(word in catalog_search_text(f"{value} {text}") for word in query):
+                continue
+            prefix = f"[{value}] " if value else ""
+            excerpt = " ".join(text.split())
+            if len(excerpt) > 180:
+                excerpt = excerpt[:179] + "…"
+            row = QListWidgetItem(prefix + excerpt)
             row.setData(Qt.UserRole, nid)
-            row.setData(Qt.UserRole + 1, txt)
+            row.setData(Qt.UserRole + 1, text)
             lst.addItem(row)
+            if sid is not None and sid == nid:
+                lst.setCurrentItem(row)
+        total = len(self._mem_facts_cache)
+        count = lst.count()
+        key = "memory.workbench_empty" if not total else (
+            "memory.workbench_no_match" if not count else "memory.workbench_count")
+        self._mem_fact_count.setText(i18n.tr(key, getattr(self, "_ui_lang", "ru"), shown=count, total=total))
+        self._mem_update_fact_preview()
+
+    def _mem_update_fact_preview(self, *_args) -> None:
+        selected = self.mem_facts_list.currentItem()
+        text = str(selected.data(Qt.UserRole + 1) or "") if selected is not None else ""
+        self._mem_fact_preview.setPlainText(text)
+        self._mem_fact_copy.setEnabled(bool(text))
+        actionable = selected is not None and selected.data(Qt.UserRole) is not None
+        self.btn_mem_fact_edit.setEnabled(actionable)
+        self.btn_mem_fact_del.setEnabled(actionable)
+
+    def _mem_copy_fact(self) -> None:
+        text = self._mem_fact_preview.toPlainText()
+        if text:
+            QApplication.clipboard().setText(text)
 
     def _mem_fact_edit_clicked(self) -> None:
-        lst = getattr(self, "mem_facts_list", None)
-        item = lst.currentItem() if lst is not None else None
-        if item is None:
+        item = self.mem_facts_list.currentItem()
+        if item is None or item.data(Qt.UserRole) is None:
             return
         nid = item.data(Qt.UserRole)
-        cur_txt = str(item.data(Qt.UserRole + 1) or "")
-        new_txt, ok = QInputDialog.getText(
-            self, "Редактировать факт памяти", f"Факт #{nid}:", text=cur_txt
-        )
-        if ok and new_txt.strip() and nid is not None:
-            self.bus.send({"type": "mind.action", "action": "edit", "id": int(nid), "content": new_txt.strip()})
+        text = str(item.data(Qt.UserRole + 1) or "")
+        profile = self._profile_v
+        value, ok = QInputDialog.getMultiLineText(self, self._aurora_text("memory.edit_fact"),
+                                                 self._aurora_text("memory.workbench_preview"), text)
+        if ok and value.strip() and value.strip() != text.strip() and profile == self._profile_v:
+            self.bus.send({"type": "mind.action", "action": "edit", "id": int(nid),
+                           "content": value.strip(), "expected_profile": profile})
 
     def _mem_fact_del_clicked(self) -> None:
-        lst = getattr(self, "mem_facts_list", None)
-        item = lst.currentItem() if lst is not None else None
-        if item is None:
+        item = self.mem_facts_list.currentItem()
+        if item is None or item.data(Qt.UserRole) is None:
             return
         nid = item.data(Qt.UserRole)
-        if nid is not None:
-            self.bus.send({"type": "mind.action", "action": "forget", "id": int(nid)})
+        profile = self._profile_v
+        excerpt = str(item.data(Qt.UserRole + 1) or "")[:220]
+        answer = QMessageBox.question(
+            self, self._aurora_text("memory.forget_fact"),
+            f"<span>{escape(self._aurora_text('memory.workbench_confirm'))}<br>{escape(excerpt)}</span>",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer == QMessageBox.Yes and self._profile_v == profile:
+            self.bus.send({"type": "mind.action", "action": "forget", "id": int(nid),
+                           "expected_profile": profile})
+
+    def _mem_request_digest(self) -> None:
+        if self._mem_digest_pending is not None:
+            return
+        rid = uuid4().hex
+        self._mem_digest_pending = rid
+        self.btn_mem_digest.setEnabled(False)
+        self._mem_digest_status.setText(self._aurora_text("memory.workbench_working"))
+        self._mem_digest_timer.start(15_000)
+        self.bus.send({"type": "mind.action", "action": "daily_digest", "rid": rid,
+                       "hours": self._mem_digest_period.currentData(), "expected_profile": self._profile_v})
+
+    def _mem_finish_digest(self, msg: dict, text: str) -> bool:
+        rid = msg.get("rid")
+        if rid and self._mem_digest_pending != rid:
+            return False
+        if rid:
+            self._mem_digest_pending = None
+            self._mem_digest_timer.stop()
+            self.btn_mem_digest.setEnabled(True)
+            self._mem_digest_status.setText("" if msg.get("ok") else
+                                            self._aurora_text("memory.workbench_failed"))
+        if msg.get("ok"):
+            self.mem_digest_lab.setPlainText(text)
+            self._mem_digest_copy.setEnabled(bool(text))
+        return True
+
+    def _mem_digest_timeout(self) -> None:
+        self._mem_finish_digest({"rid": self._mem_digest_pending, "ok": False}, "")
+
+    def _mem_copy_digest(self) -> None:
+        text = self.mem_digest_lab.toPlainText()
+        if text:
+            QApplication.clipboard().setText(text)
+
+    def _reset_memory_for_profile(self) -> None:
+        self._mem_digest_timer.stop()
+        self._mem_digest_pending = None
+        self.btn_mem_digest.setEnabled(True)
+        self._mem_digest_copy.setEnabled(False)
+        self._mem_digest_status.clear()
+        self.mem_digest_lab.clear()
+        self._mem_fact_query.clear()
+        self._mem_fact_topic.setCurrentIndex(0)
+        self._mem_fill_facts([])
+        self._fill_prefs([])
 
     def _clear_memory(self) -> None:
         box = QMessageBox(self)

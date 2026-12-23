@@ -9,14 +9,14 @@ AVATARS_DIR = Path(DATA_DIR) / "avatars"
 
 BUILTIN_MODEL_SPECS: dict[str, dict] = {
     "android": {
-        "filename": "robot-expressive.glb",
+        "filename": "aurora-companion.glb",
         "preview": "android.png",
-        "name": "Ной (RobotExpressive · CC0)",
-        "source": "Three.js / Quaternius + Don McCurdy",
-        "source_url": "https://github.com/mrdoob/three.js/tree/dev/examples/models/gltf/RobotExpressive",
-        "license": "CC0 1.0 (Public Domain)",
-        "ui_badge": "Встроенный 3D · CC0",
-        "desc": "Дружелюбный 3D-робот из открытой библиотеки Three.js / Quaternius (CC0 1.0): 14 скелетных анимаций (ходьба, приветствие, танец, кивок) и живая мимика.",
+        "name": "Ной — Aurora",
+        "source": "Noah / Aurora",
+        "source_url": "https://github.com/hanoric11-ops/Noah",
+        "license": "Лицензия проекта Noah",
+        "ui_badge": "Встроенный 3D · Aurora",
+        "desc": "Оригинальный парящий робот Aurora: лиловый корпус, стеклянный визор, светящиеся глаза и звезда. Моргание, жесты и световой отклик на речь.",
     },
     "aria-3d": {
         "filename": "aria-vrm1.vrm",
@@ -61,5 +61,5 @@ BUILTIN_MODEL_SPECS: dict[str, dict] = {
 }
 
 def is_builtin(style: str) -> bool:
-    """Встроенный open-source 3D-аватар, работающий локально без скачивания."""
+    """Встроенный 3D-аватар, работающий локально без скачивания."""
     return str(style or "").strip() in BUILTIN_MODEL_SPECS

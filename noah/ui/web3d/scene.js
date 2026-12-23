@@ -12,7 +12,7 @@ import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 // ═══════════════════════════════════════════════════════════════════════════
 
 const BUILTIN_MODEL_URLS = {
-  android: '/builtin-models/robot-expressive.glb',
+  android: '/builtin-models/aurora-companion.glb',
   'aria-3d': '/builtin-models/aria-vrm1.vrm',
   'seed-san': '/builtin-models/seed-san.vrm',
   'cat-cc0': '/builtin-models/avatar-cat.glb',
@@ -57,6 +57,7 @@ const state = {
   mouthWidth: 0.5,
   blink: 0.0,
   nextBlinkAt: 2.2,
+  blinkDurationOverride: 0,
   doubleBlinkPending: false,
   lookX: 0.0,
   lookY: 0.0,
@@ -80,6 +81,7 @@ const state = {
   mood: 'calm',
   hovered: false,
   sleeping: false,
+  sleepMotionUntil: 0,
   sitting: false,
   perched: false,
   sitTransitionAt: -1.0,
@@ -124,6 +126,7 @@ let glbRig = null;
 let vrmRig = null;
 let creatureRig = null;
 let faceRig = null;
+let auroraRig = null;
 let secondarySprings = [];
 let roboArmRig = null;
 let modelArchetype = null;
@@ -141,6 +144,8 @@ let loadedModelUrl = '';
 let pendingModelUrl = '';
 let pendingLoadPromise = null;
 let lastRenderStepMs = performance.now();
+let frameDirty = true;
+let encodedFrame = '';
 let lastActivityMs = performance.now();
 let lastPoseNowS = -1.0;
 const poseCur = {};
@@ -198,6 +203,16 @@ function buildStudioEnvMap(glRenderer) {
   }
 }
 
+function resizeDrawingBuffer(width, height) {
+  // Bound fragment work on large/high-DPI previews. CSS dimensions and the
+  // camera aspect stay unchanged, and the buffer is only resized on demand.
+  const deviceDpr = window.devicePixelRatio || 1;
+  const maxDpr = width <= 280 ? 1.25 : 1.5;
+  const budgetDpr = Math.sqrt(1_500_000 / (width * height));
+  renderer.setDrawingBufferSize(width, height, Math.min(deviceDpr, maxDpr, budgetDpr));
+  frameDirty = true;
+}
+
 function initThree() {
   try {
     renderer = new THREE.WebGLRenderer({
@@ -208,9 +223,7 @@ function initThree() {
       antialias: true,
       powerPreference: 'high-performance',
     });
-    const maxDpr = (window.innerWidth || 200) <= 280 ? 1.25 : 1.5;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
-    renderer.setSize(window.innerWidth || 200, window.innerHeight || 200, false);
+    resizeDrawingBuffer(window.innerWidth || 200, window.innerHeight || 200);
     renderer.setClearColor(0x000000, 0);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -405,7 +418,7 @@ function stepAmbientAura(dt, nowS) {
   }
 
   const hex = state.sleeping ? 0x6366f1 : (STATE_HEX[state.aiState] || STATE_HEX.idle);
-  _targetRimColor.setHex(hex);
+  _targetRimColor.setHex(auroraRig && state.aiState === 'idle' ? 0xc095ff : hex);
   const warmMix = Math.min(0.82, (state.petImpulse || 0) * 0.75 + (state.tapImpulse || 0) * 0.65);
   if (warmMix > 0.02) {
     _targetRimColor.lerp(_warmPetColor, warmMix);
@@ -451,7 +464,177 @@ function disposeObject(obj) {
   });
 }
 
+// Generate the same ellipse segments once, instead of evaluating sine and
+// cosine inside every visor fragment. Keep squared distances through the glow.
+const auroraEyeSegments = Array.from({ length: 24 }, (_, i) => {
+  const angle = 1.5707963 + (0.14 - 1.5707963) * (i + 1) / 24;
+  return `{
+    vec2 next = vec2(${(0.091 * Math.cos(angle)).toFixed(10)}, rise * ${Math.sin(angle).toFixed(10)});
+    vec2 segment = next - previous;
+    vec2 delta = p - previous;
+    float closest = clamp(dot(delta, segment) / dot(segment, segment), 0.0, 1.0);
+    vec2 residual = delta - closest * segment;
+    distanceSq = min(distanceSq, dot(residual, residual));
+    previous = next;
+  }`;
+}).join('\n');
+
+function attachAuroraBlink(material) {
+  const closure = { value: 0 };
+  if (material.emissiveMap) {
+    const screen = material.emissiveMap;
+    screen.wrapS = screen.wrapT = THREE.ClampToEdgeWrapping;
+    screen.repeat.set(1, 1);
+    screen.offset.set(0, 0);
+    screen.needsUpdate = true;
+  }
+  if (material.userData.eyeDisplay !== 'aurora-single-curve-v1' || !material.emissiveMap) return closure;
+  material.onBeforeCompile = shader => {
+    const display = `
+      uniform float auroraBlink;
+      float auroraEyeDistanceSq(vec2 p, float rise) {
+        // No visible glow beyond this distance from the ellipse bounds.
+        vec2 gap = max(max(vec2(0.0, -p.y), p - vec2(0.091, rise)), vec2(0.0));
+        if (dot(gap, gap) > 0.0625) return 0.0625;
+        float distanceSq = 1.0;
+        vec2 previous = vec2(0.0, rise);
+        ${auroraEyeSegments}
+        return distanceSq;
+      }
+    `;
+    shader.uniforms.auroraBlink = closure;
+    shader.fragmentShader = display + shader.fragmentShader.replace(
+      '#include <emissivemap_fragment>',
+      `#ifdef USE_EMISSIVEMAP
+        vec2 glass = vec2((vEmissiveMapUv.x - 0.5) * 1.10, (0.5 - vEmissiveMapUv.y) * 0.76);
+        vec2 p = vec2(abs(abs(glass.x) - 0.202), glass.y + 0.092);
+        float blink = smoothstep(0.0, 1.0, auroraBlink);
+        float aa = clamp(max(fwidth(glass.x), fwidth(glass.y)) * 0.44, 0.001, 0.009);
+        float dSq = auroraEyeDistanceSq(p, mix(0.074, 0.003, blink));
+        float width = 0.0065 + aa;
+        float core = exp(-0.5 * dSq / (width * width));
+        float glow = exp(-0.5 * dSq / (0.021 * 0.021));
+        float haze = exp(-0.5 * dSq / (0.041 * 0.041));
+        vec3 phosphor = vec3(0.62, 0.37, 0.95) * core
+                     + vec3(0.081, 0.033, 0.175) * glow
+                     + vec3(0.015, 0.006, 0.036) * haze;
+        totalEmissiveRadiance *= phosphor * mix(1.0, 0.61, blink);
+      #endif`
+    );
+  };
+  material.customProgramCacheKey = () => 'aurora-one-arc-v2';
+  material.needsUpdate = true;
+  return closure;
+}
+
+function bindAuroraCompanion(root) {
+  const hover = root.getObjectByName('AuroraHover');
+  const gaze = root.getObjectByName('AuroraGaze');
+  const eyes = ['AuroraEyeLeft', 'AuroraEyeRight'].map(name => root.getObjectByName(name));
+  const visor = root.getObjectByName('AuroraVisor');
+  const core = root.getObjectByName('AuroraCoreLight');
+  if (!gaze || eyes.some(eye => !eye) || !core?.material || !visor?.material) return null;
+
+  const lighting = new THREE.Group();
+  lighting.name = 'Aurora studio: violet key and peach rim';
+  const lavender = new THREE.DirectionalLight(0xc0a8ff, 2.3);
+  lavender.position.set(-2.0, 2.9, -0.85);
+  const sunset = new THREE.DirectionalLight(0xff9a74, 3.45);
+  sunset.position.set(2.35, 0.38, -0.38);
+  const overhead = new THREE.DirectionalLight(0xe0caff, 0.85);
+  overhead.position.set(-0.55, 3.15, 2.1);
+  overhead.target.position.y = 0.81;
+  if (renderer?.shadowMap) {
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
+    overhead.castShadow = true;
+    const shadowSize = window.innerWidth <= 480 ? 512 : 1024;
+    overhead.shadow.mapSize.set(shadowSize, shadowSize);
+    Object.assign(overhead.shadow.camera, { left: -1.2, right: 1.2, top: 1.3, bottom: -1.25, near: 0.45, far: 6.4 });
+    overhead.shadow.camera.updateProjectionMatrix();
+    overhead.shadow.normalBias = 0.008;
+    overhead.shadow.bias = -0.00025;
+    overhead.shadow.intensity = 0.70;
+    root.traverse(obj => {
+      if (!obj.isMesh || obj.material?.transparent) return;
+      // Tiny trim, pins and emissive facets do not contribute a useful
+      // silhouette to a 512px map. Keep them in the main color pass.
+      obj.castShadow = /ceramic.helmet|floating.capsule|tapered.fin|ceramic.audio.cover|neck.spindle|shoulder.socket/i.test(obj.name);
+      obj.receiveShadow = obj !== visor;
+    });
+  }
+  const chestLight = new THREE.PointLight(0xffad78, 0.20, 0.60, 2);
+  const lowerRim = new THREE.PointLight(0xffaa80, 0.69, 2.15, 2);
+  lowerRim.position.set(.86, .18, -.13);
+  const violetRim = new THREE.PointLight(0xa781ff, .43, 2.2, 2);
+  violetRim.position.set(-.86, .71, -.28);
+  lighting.add(lavender, sunset, overhead, overhead.target, chestLight, lowerRim, violetRim);
+  visor.material.envMapIntensity = 0.45;
+  const blink = attachAuroraBlink(visor.material);
+
+  const glowTexture = makeAuraParticleTexture();
+  if (glowTexture) proceduralTextures.push(glowTexture);
+  const glows = [];
+  if (glowTexture) {
+    for (const [tint, opacity, x, y, w, h] of [
+      [0x9e62ff, 0.48, -0.12, 1.18, 1.85, 2.08],
+      [0xff8051, 0.32, 0.29, 0.86, 1.27, 1.77],
+    ]) {
+      const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: glowTexture, color: tint, opacity, transparent: true, depthWrite: false, toneMapped: false,
+      }));
+      glow.position.set(x, y, -0.64);
+      glow.scale.set(w, h, 1);
+      lighting.add(glow);
+      glows.push(glow);
+    }
+  }
+  scene.add(lighting);
+  return { hover, gaze, eyes, core, visor, blink, lighting, overhead, chestLight, glows,
+           coreWorld: new THREE.Vector3(), corePulse: 0, baseGlow: core.material.emissiveIntensity };
+}
+
+function stepAuroraCompanion(nowS, dt) {
+  if (!auroraRig) return;
+  const { gaze, eyes, core, visor, blink, chestLight, coreWorld, baseGlow, glows } = auroraRig;
+  blink.value = THREE.MathUtils.clamp(state.sleeping ? 1 : state.blink, 0, 1);
+  for (const eye of eyes) eye.scale.y = 1 - 0.92 * blink.value;
+  visor.material.emissiveIntensity = (state.sleeping ? 1.42 : 2.25) * (1 + 0.20 * state.proactivePulse);
+  const ease = 1 - Math.exp(-10 * dt);
+  const speech = state.speaking ? Math.sin(nowS * 8) * state.speakLevel * 0.065 : 0;
+  gaze.rotation.x += (speech - state.lookY * 0.14 - gaze.rotation.x) * ease;
+  gaze.rotation.y += (state.lookX * 0.20 - gaze.rotation.y) * ease;
+  // Filter syllable-sized peaks and carry the light with the chassis, even
+  // when a gesture pitches or rolls the chest away from the viewer.
+  const mouth = THREE.MathUtils.clamp(state.mouth, 0, 1);
+  auroraRig.corePulse += (mouth - auroraRig.corePulse) * (1 - Math.exp(-(mouth > auroraRig.corePulse ? 18 : 10) * dt));
+  const pulse = auroraRig.corePulse;
+  const resting = state.sleeping ? .56 : state.sitting ? .84 : 1;
+  core.material.emissiveIntensity = baseGlow * (resting + pulse * 1.55 + state.proactivePulse * .55
+                                                + Math.sin(nowS * (state.sleeping ? 1.6 : 2.5)) * .09);
+  coreWorld.set(0, 0, .17);
+  chestLight.position.copy(core.localToWorld(coreWorld));
+  chestLight.intensity = .17 * resting + pulse * .18;
+  if (groundShadow && auroraRig.hover) {
+    // The wider, fainter footprint is a cue that the chassis is higher.
+    // Keep it on the floor and use the authored hover height, not camera tilt.
+    const height = THREE.MathUtils.clamp(auroraRig.hover.position.y, -.11, .07);
+    const spread = 1 + height * 2.2;
+    const blend = 1 - Math.exp(-12 * dt);
+    groundShadow.scale.x += (1.25 * spread - groundShadow.scale.x) * blend;
+    groundShadow.scale.y += (1.02 * spread - groundShadow.scale.y) * blend;
+    groundShadow.material.opacity += (.62 - 2.1 * height - groundShadow.material.opacity) * blend;
+    groundShadow.position.x = activeRoot.position.x - .055 - height * .35;
+    groundShadow.position.z = activeRoot.position.z - .035;
+  }
+  if (glows.length) {
+    glows[0].material.opacity = .48 + .04 * Math.sin(nowS * 1.25);
+    glows[1].material.opacity = .32 + .06 * state.mouth;
+  }
+}
+
 function clearModel() {
+  frameDirty = true;
   loadedModelUrl = '';
   lastPoseNowS = -1.0;
   for (const k of Object.keys(poseCur)) delete poseCur[k];
@@ -487,6 +670,13 @@ function clearModel() {
   vrmRig = null;
   creatureRig = null;
   faceRig = null;
+  if (auroraRig) {
+    if (scene) scene.remove(auroraRig.lighting);
+    for (const glow of auroraRig.glows) glow.material.dispose();
+    auroraRig.overhead.shadow.dispose();
+    if (renderer?.shadowMap) renderer.shadowMap.enabled = false;
+  }
+  auroraRig = null;
   secondarySprings = [];
   roboArmRig = null;
   modelArchetype = null;
@@ -2155,7 +2345,12 @@ function fitCameraToObject(obj) {
   let radius = Math.max(size.x, size.y, size.z) * 0.54;
   let radiusX = size.x * 0.52;
 
-  if (camProf === 'centered' || arch === 'sphere' || arch === 'object') {
+  if (auroraRig) {
+    const framing = state.cameraMode === 'bust' ? 0.38 : (state.cameraMode === 'full' ? 0.55 : 0.50);
+    targetY = center.y + (state.cameraMode === 'bust' ? height * 0.14 : 0);
+    radius = height * framing;
+    radiusX = Math.max(size.x, size.z) * 0.54;
+  } else if (camProf === 'centered' || arch === 'sphere' || arch === 'object') {
     const padFactor = state.cameraMode === 'full' ? 0.65 : (state.cameraMode === 'bust' ? 0.58 : 0.50);
     targetY = center.y;
     radius = Math.max(size.x, size.y, size.z) * padFactor;
@@ -2222,7 +2417,7 @@ function clipHasRealMotion(clip) {
   return false;
 }
 
-function buildClipController(animations, animMixer) {
+function buildClipController(animations, animMixer, authoredAurora = false) {
   if (!animations || !animations.length || !animMixer) return null;
   const byRole = {};
   const token = '(?:^|[|:/_.\\s-])';
@@ -2253,7 +2448,8 @@ function buildClipController(animations, animMixer) {
         const act = animMixer.clipAction(clip);
         // Short "sit" clips are commonly transition moves, not idles: play them once and hold the landed pose.
         const oneShot = ['wave', 'thumbs', 'yes', 'no', 'bow', 'think', 'stretch', 'look_around', 'present', 'crouch'].includes(role)
-          || (role === 'sit' && (clip.duration || 0) <= 1.2);
+          || (role === 'sit' && (clip.duration || 0) <= 1.2)
+          || (authoredAurora && role === 'sleep');
         if (oneShot) {
           act.setLoop(THREE.LoopOnce, 1);
           act.clampWhenFinished = true;
@@ -2290,18 +2486,25 @@ function buildClipController(animations, animMixer) {
       if (oneshotDur > 0.0) {
         ctrl.oneshotUntil = performance.now() / 1000 + oneshotDur;
       }
-      if (next === ctrl.currentAction) {
-        if (oneshotDur > 0.0) next.reset().play();
+      const repeat = next === ctrl.currentAction;
+      if (repeat && oneshotDur <= 0.0) return;
+      // Aurora's authored gestures should reach their ending pose at the
+      // requested deadline, not freeze early or be cut off by that deadline.
+      const scale = authoredAurora && oneshotDur > 0.0
+        ? next.getClip().duration / oneshotDur
+        : 1.0;
+      if (repeat && !authoredAurora) {
+        next.reset().play();
         return;
       }
       const prev = ctrl.currentAction;
       next.enabled = true;
       next.reset();
-      next.setEffectiveTimeScale(1.0);
+      next.setEffectiveTimeScale(scale);
       next.setEffectiveWeight(1.0);
       next.play();
       if (prev && prev !== next) {
-        prev.crossFadeTo(next, fadeS, true);
+        prev.crossFadeTo(next, fadeS, !authoredAurora);
       }
       ctrl.currentAction = next;
       ctrl.currentRole = role;
@@ -2519,6 +2722,15 @@ async function loadExternalModel(url, kindHint = 'auto') {
           normalizeExternalRoot(activeRoot);
           const rawAnims = gltf.animations || [];
           modelArchetype = classifyLoadedModel(activeRoot, { url: normUrl, animations: rawAnims, styleHint: kindHint });
+          if (cleanPath.endsWith(BUILTIN_MODEL_URLS.android)) {
+            auroraRig = bindAuroraCompanion(activeRoot);
+            if (auroraRig) {
+              Object.assign(modelArchetype, {
+                archetype: 'object', subtype: 'aurora_companion', labelRu: 'Парящий робот Aurora',
+                confidence: 1, shouldAutoRigHumanoid: false, cameraProfile: 'compact',
+              });
+            }
+          }
           state.archetype = modelArchetype.archetype;
           state.subtype = modelArchetype.subtype;
           state.archetypeLabelRu = modelArchetype.labelRu;
@@ -2527,7 +2739,7 @@ async function loadExternalModel(url, kindHint = 'auto') {
           let usedMixer = false;
           if (rawAnims.length > 0) {
             mixer = new THREE.AnimationMixer(activeRoot);
-            clipCtrl = buildClipController(rawAnims, mixer);
+            clipCtrl = buildClipController(rawAnims, mixer, Boolean(auroraRig));
             if (clipCtrl) {
               mixer.update(0.016);
               usedMixer = true;
@@ -2567,7 +2779,12 @@ async function loadExternalModel(url, kindHint = 'auto') {
           if (modelArchetype.archetype !== 'humanoid' || modelArchetype.hasWings || modelArchetype.hasTail || modelArchetype.hasEars) {
             creatureRig = bindCreatureRig(activeRoot, glbRig.bones, modelArchetype);
           }
-          faceRig = buildFaceRig(activeRoot, null, glbRig.bones, modelArchetype);
+          if (auroraRig) {
+            state.mouthSource = 'core-pulse';
+            state.faceCapabilities = { displayBlink: true, speechCore: true, emissiveVisor: true };
+          } else {
+            faceRig = buildFaceRig(activeRoot, null, glbRig.bones, modelArchetype);
+          }
           secondarySprings = bindSecondarySprings(
             activeRoot,
             glbRig.bones,
@@ -2592,6 +2809,12 @@ async function loadExternalModel(url, kindHint = 'auto') {
       state.orbitTargetPitch = 0.0;
       state.orbitHoldUntil = 0.0;
       groundShadow = createGroundShadow();
+      if (auroraRig) {
+        groundShadow.visible = true;
+        groundShadow.material.opacity = 0.62;
+        groundShadow.position.y = -0.10;
+        groundShadow.scale.set(1.25, 1.02, 1);
+      }
       scene.add(groundShadow);
 
       fitCameraToObject(activeRoot);
@@ -2631,6 +2854,7 @@ async function loadExternalModel(url, kindHint = 'auto') {
 }
 
 function applyAccentColor() {
+  frameDirty = true;
   const hex = state.sleeping ? 0x6366f1 : (STATE_HEX[state.aiState] || STATE_HEX.idle);
   if (_targetRimColor && typeof _targetRimColor.setHex === 'function') {
     _targetRimColor.setHex(hex);
@@ -2762,7 +2986,7 @@ function stepDynamicLighting(dt, nowS) {
   rimLight.color.lerp(_targetRimColor, k);
 
   const isVrmModel = Boolean(currentVrm);
-  const keyScale = isVrmModel ? 0.62 : 0.86;
+  const keyScale = auroraRig ? 0.46 : (isVrmModel ? 0.62 : 0.86);
   const rimScale = isVrmModel ? 0.68 : 0.88;
   const pulse = (state.speaking ? state.mouth * 0.35 : 0.0)
     + state.beatLevel * 0.55
@@ -2782,11 +3006,11 @@ function stepDynamicLighting(dt, nowS) {
     keyLight.intensity += (targetKey - keyLight.intensity) * k;
   }
   if (hemiLight) {
-    const targetHemi = (isVrmModel ? 0.58 : 0.88) * (state.sleeping ? 0.78 : 1.0);
+    const targetHemi = (auroraRig ? 0.58 : (isVrmModel ? 0.58 : 0.88)) * (state.sleeping ? 0.78 : 1.0);
     hemiLight.intensity += (targetHemi - hemiLight.intensity) * k;
   }
   if (fillLight) {
-    const targetFill = isVrmModel ? 0.32 : 0.54;
+    const targetFill = auroraRig ? 0.36 : (isVrmModel ? 0.32 : 0.54);
     fillLight.intensity += (targetFill - fillLight.intensity) * k;
   }
 }
@@ -3523,6 +3747,7 @@ function stepCreatureBehavior(cRig, arch, nowS, pointerActive, breathCycle, sway
 }
 
 function stepFaceExpression(nowS) {
+  if (auroraRig) return;
   if (!faceRig && activeRoot) {
     const bonesMap = (vrmRig && vrmRig.bones) || (glbRig && glbRig.bones) || null;
     faceRig = buildFaceRig(activeRoot, currentVrm, bonesMap, modelArchetype);
@@ -3662,13 +3887,15 @@ function stepFaceExpression(nowS) {
   }
 }
 
-function stepLiveness(nowS, dt) {
+function stepLiveness(nowS, dt, elapsed = dt) {
   const snapPose = lastPoseNowS < 0.0 || Math.abs(nowS - lastPoseNowS) > 0.25;
   lastPoseNowS = nowS;
   const moodP = getMoodProfile(state.mood);
-  const bDur = moodP.blinkDur || 0.13;
+  const bDur = state.blinkDurationOverride || moodP.blinkDur || 0.13;
 
-  if (nowS >= state.nextBlinkAt) {
+  if (state.sleeping) {
+    state.blink = 1;
+  } else if (nowS >= state.nextBlinkAt) {
     const ph = nowS - state.nextBlinkAt;
     if (ph < bDur) {
       state.blink = Math.sin((ph / bDur) * Math.PI);
@@ -3676,6 +3903,7 @@ function stepLiveness(nowS, dt) {
       state.blink = Math.sin(((ph - (bDur + 0.09)) / 0.12) * Math.PI);
     } else if (!state.doubleBlinkPending || ph >= (bDur + 0.21)) {
       state.blink = 0.0;
+      state.blinkDurationOverride = 0;
       // Event-level variation avoids a clockwork blink loop without introducing
       // per-frame randomness or disturbing expression transitions.
       const tired = state.mood === 'tired';
@@ -3696,7 +3924,7 @@ function stepLiveness(nowS, dt) {
     state.emoWeights[key] += (target - state.emoWeights[key]) * emoBlend;
   }
 
-  if (state.aiState === 'idle' && !state.speaking && !state.sitting && nowS >= state.nextAutoActionAt && nowS >= state.actionUntil) {
+  if (state.aiState === 'idle' && !state.sleeping && !state.speaking && !state.sitting && nowS >= state.nextAutoActionAt && nowS >= state.actionUntil) {
     const roll = Math.random();
     if (state.hasProactiveHint) {
       state.nodImpulse = 0.78;
@@ -3759,7 +3987,6 @@ function stepLiveness(nowS, dt) {
   if (state.proactivePulse > 0.001) state.proactivePulse = Math.max(0.0, state.proactivePulse - dt * 0.55);
   state.beatLevel += (state.beatTarget - state.beatLevel) * dampingAlpha(dt, 16.0);
   state.beatTarget = Math.max(0.0, state.beatTarget - dt * 2.5);
-  if (state.sleeping) state.blink = Math.max(state.blink, 0.94);
 
   if (nowS >= state.orbitHoldUntil) {
     const decay = 1.0 - dampingAlpha(dt, 3.0);
@@ -3857,7 +4084,9 @@ function stepLiveness(nowS, dt) {
   } else if (activeRoot) {
     if (mixer && clipCtrl) {
       let desired = 'idle';
-      if (nowS < clipCtrl.oneshotUntil && clipCtrl.currentRole) {
+      if (state.sleeping) {
+        desired = clipCtrl.actions.sleep ? 'sleep' : (clipCtrl.actions.sit ? 'sit' : 'idle');
+      } else if (nowS < clipCtrl.oneshotUntil && clipCtrl.currentRole) {
         desired = clipCtrl.currentRole;
       } else if (state.moveSpeed > 0.08 && clipCtrl.actions.walk) {
         desired = 'walk';
@@ -3865,8 +4094,6 @@ function stepLiveness(nowS, dt) {
         desired = 'sit';
       } else if (state.beatLevel > 0.25 && clipCtrl.actions.dance) {
         desired = 'dance';
-      } else if (state.sleeping && (clipCtrl.actions.sleep || clipCtrl.actions.sit)) {
-        desired = clipCtrl.actions.sleep ? 'sleep' : 'sit';
       } else if (state.aiState === 'thinking' && clipCtrl.actions.think) {
         desired = 'think';
       } else if (state.speaking && clipCtrl.actions.bite && modelArchetype && modelArchetype.archetype !== 'humanoid') {
@@ -3880,12 +4107,13 @@ function stepLiveness(nowS, dt) {
         else if (actInfo.name === 'shake' && clipCtrl.actions.no) desired = 'no';
         else if (['bow', 'think', 'look_around', 'present', 'crouch'].includes(actInfo.name) && clipCtrl.actions[actInfo.name]) desired = actInfo.name;
       }
-      if (desired !== clipCtrl.currentRole && nowS >= clipCtrl.oneshotUntil) {
+      if (desired !== clipCtrl.currentRole && (nowS >= clipCtrl.oneshotUntil || state.sleeping)) {
         clipCtrl.play(desired, 0.24, 0.0);
       }
 
       if (glbRig && glbRig.bones) undoMixerAdditives(glbRig.bones);
-      mixer.update(dt);
+      const useElapsed = auroraRig || state.sleeping || nowS < state.sleepMotionUntil;
+      mixer.update(useElapsed ? Math.min(.12, elapsed) : dt);
       const seatMotion = (glbRig && glbRig.isHumanoidRig)
         ? stepMixerSeatedLegs(glbRig.bones, nowS, dt, !clipCtrl.actions.sit)
         : { sitBlend: 0.0, perchBlend: 0.0, seatSway: 0.0, proceduralSeat: false };
@@ -4012,20 +4240,65 @@ function stepLiveness(nowS, dt) {
       stepFaceExpression(nowS);
     }
   }
+  stepAuroraCompanion(nowS, dt);
   stepDynamicLighting(dt, nowS);
   stepAmbientAura(dt, nowS);
 }
 
 let prevTime = performance.now();
 let smoothDt = 0.016;
+let animationFrame = null;
+function canAnimate() {
+  return !state.paused && !state.blitMode && !document.hidden;
+}
+function scheduleAnimationFrame() {
+  if (animationFrame === null && canAnimate()) {
+    animationFrame = requestAnimationFrame(animate);
+  }
+}
+function syncAnimationFrame() {
+  if (!canAnimate()) {
+    state.fps = 0;
+    if (animationFrame !== null) cancelAnimationFrame(animationFrame);
+    animationFrame = null;
+    return;
+  }
+  prevTime = performance.now();
+  state.frameCount = 0;
+  state.lastFpsTs = prevTime;
+  scheduleAnimationFrame();
+}
 function _markActive() {
   lastActivityMs = performance.now();
 }
-function _targetIdleFrameMs(nowMs) {
-  if (state.sleeping && !state.hovered && !state.speaking && !state.moving) {
-    return 64;
+function setSleepingState(sleeping) {
+  const next = Boolean(sleeping);
+  if (state.sleeping === next) return;
+  const nowS = performance.now() / 1000;
+  state.sleeping = next;
+  // Keep entry and wake-up at the active cadence for every avatar type.
+  state.sleepMotionUntil = nowS + 1.6;
+  state.doubleBlinkPending = false;
+  state.blinkDurationOverride = 0;
+  if (next) {
+    if (clipCtrl) clipCtrl.oneshotUntil = 0;
+    state.actionUntil = 0;
+    state.actionName = '';
+  } else {
+    state.blink = 0;
+    state.nextBlinkAt = nowS + .9;
+    state.nextAutoActionAt = Math.max(state.nextAutoActionAt, nowS + 4);
   }
+  _markActive();
+}
+function _targetIdleFrameMs(nowMs) {
   const nowS = nowMs / 1000;
+  if (nowS < state.sleepMotionUntil) return 0;
+  if (state.sleeping) {
+    // Settled sleep still breathes. At 60 Hz this allows a frame on every
+    // other refresh, but inspection and direct input stay at full cadence.
+    return state.hovered || state.speaking || nowS < state.orbitHoldUntil ? 0 : 32;
+  }
   const activeMode = state.speaking
     || state.moving
     || state.moveSpeed > 0.01
@@ -4033,6 +4306,7 @@ function _targetIdleFrameMs(nowMs) {
     || (state.aiState && state.aiState !== 'idle')
     || (state.beatLevel > 0.02)
     || (nowS < state.actionUntil)
+    || (nowS >= state.nextBlinkAt && nowS < state.nextBlinkAt + (state.blinkDurationOverride || 0.4))
     || (nowS < state.orbitHoldUntil)
     || (state.nodImpulse > 0.01)
     || (state.shakeImpulse > 0.01)
@@ -4043,21 +4317,29 @@ function _targetIdleFrameMs(nowMs) {
     || (nowMs - lastActivityMs) < 1600;
   return activeMode ? 0 : ((nowS < state.pointerUntil) ? 31 : 45);
 }
+function drawScene() {
+  renderer.render(scene, camera);
+  frameDirty = false;
+  encodedFrame = '';
+}
+function stepAndDraw(nowMs) {
+  lastRenderStepMs = nowMs;
+  const elapsed = Math.max(.002, (nowMs - prevTime) / 1000);
+  prevTime = nowMs;
+  smoothDt = smoothDt * .76 + Math.min(.05, elapsed) * .24;
+  stepLiveness(nowMs / 1000, smoothDt, elapsed);
+  drawScene();
+}
 function animate(nowMs) {
-  if (state.paused || state.blitMode) return;
-  requestAnimationFrame(animate);
+  animationFrame = null;
+  if (!canAnimate()) return;
+  scheduleAnimationFrame();
   if (!state.webgl || !renderer) return;
   const minInterval = _targetIdleFrameMs(nowMs);
   if (minInterval > 0 && (nowMs - lastRenderStepMs) < minInterval) {
     return;
   }
-  lastRenderStepMs = nowMs;
-  const rawDt = Math.min(0.05, Math.max(0.002, (nowMs - prevTime) / 1000));
-  prevTime = nowMs;
-  smoothDt = smoothDt * 0.76 + rawDt * 0.24;
-
-  stepLiveness(nowMs / 1000, smoothDt);
-  renderer.render(scene, camera);
+  stepAndDraw(nowMs);
 
   state.frameCount += 1;
   if (nowMs - state.lastFpsTs >= 1000) {
@@ -4067,13 +4349,15 @@ function animate(nowMs) {
   }
 }
 
+document.addEventListener?.('visibilitychange', syncAnimationFrame);
+
 window.addEventListener('resize', () => {
   if (!renderer || !camera) return;
   const w = Math.max(1, window.innerWidth);
   const h = Math.max(1, window.innerHeight);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
-  renderer.setSize(w, h, false);
+  resizeDrawingBuffer(w, h);
   if (activeRoot && !fallbackRig) {
     fitCameraToObject(activeRoot);
   }
@@ -4088,27 +4372,24 @@ window.NoahAvatarAPI = {
     if (state.blitMode === next) return;
     state.blitMode = next;
     prevTime = performance.now();
-    if (!next && !state.paused) {
-      requestAnimationFrame(animate);
-    }
+    syncAnimationFrame();
   },
   captureFrame() {
     if (!renderer || !canvas) return '';
     try {
       const nowMs = performance.now();
-      if (!state.paused && (state.blitMode || (nowMs - lastRenderStepMs >= 14))) {
-        lastRenderStepMs = nowMs;
-        const rawDt = Math.min(0.05, Math.max(0.004, (nowMs - prevTime) / 1000));
-        prevTime = nowMs;
-        smoothDt = smoothDt * 0.74 + rawDt * 0.26;
-        stepLiveness(nowMs / 1000, smoothDt);
-        renderer.render(scene, camera);
-      } else if (!state.blitMode) {
-        renderer.render(scene, camera);
+      if (!state.paused && (state.blitMode || (!document.hidden && nowMs - lastRenderStepMs >= 14))) {
+        stepAndDraw(nowMs);
+      } else if (frameDirty) {
+        // preserveDrawingBuffer lets repeated screenshots reuse an intact
+        // frame; redraw only after a resize or scene/material invalidation.
+        drawScene();
       }
-      const url = canvas.toDataURL('image/webp', 0.86);
-      if (url && url.startsWith('data:image/webp')) return url;
-      return canvas.toDataURL('image/png');
+      if (!encodedFrame) {
+        const url = canvas.toDataURL('image/webp', 0.86);
+        encodedFrame = url?.startsWith('data:image/webp') ? url : canvas.toDataURL('image/png');
+      }
+      return encodedFrame;
     } catch (_e) {
       return '';
     }
@@ -4117,10 +4398,7 @@ window.NoahAvatarAPI = {
     const next = Boolean(paused);
     if (state.paused === next) return;
     state.paused = next;
-    if (!next && !state.blitMode) {
-      prevTime = performance.now();
-      requestAnimationFrame(animate);
-    }
+    syncAnimationFrame();
   },
   setState(nextState) {
     if (nextState && STATE_HEX[nextState]) {
@@ -4148,7 +4426,7 @@ window.NoahAvatarAPI = {
   triggerPet() {
     state.petImpulse = 1.0;
     state.emotion = 'happy';
-    state.sleeping = false;
+    setSleepingState(false);
     _markActive();
     if (clipCtrl && (clipCtrl.actions.thumbs || clipCtrl.actions.dance)) {
       clipCtrl.play(clipCtrl.actions.thumbs ? 'thumbs' : 'dance', 0.2, 2.0);
@@ -4158,7 +4436,7 @@ window.NoahAvatarAPI = {
   triggerTap() {
     state.tapImpulse = 1.0;
     state.nodImpulse = Math.max(state.nodImpulse, 0.85);
-    state.sleeping = false;
+    setSleepingState(false);
     _markActive();
     if (clipCtrl && (clipCtrl.actions.wave || clipCtrl.actions.thumbs || clipCtrl.actions.yes)) {
       const k = clipCtrl.actions.wave ? 'wave' : (clipCtrl.actions.thumbs ? 'thumbs' : 'yes');
@@ -4167,9 +4445,7 @@ window.NoahAvatarAPI = {
     applyAccentColor();
   },
   setSleeping(sleeping = false) {
-    state.sleeping = Boolean(sleeping);
-    if (!state.sleeping && state.blink > 0.8) state.blink = 0.0;
-    _markActive();
+    setSleepingState(sleeping);
   },
   setSitting(sitting = false) {
     setSittingState(sitting);
@@ -4200,6 +4476,14 @@ window.NoahAvatarAPI = {
     state.movePxPerSec = Math.max(0.0, Number(pxPerSec) || 0.0);
     _markActive();
   },
+  triggerBlink(duration = 0.18) {
+    if (!state.ready || state.sleeping || state.paused || state.blitMode) return false;
+    state.nextBlinkAt = performance.now() / 1000;
+    state.blinkDurationOverride = THREE.MathUtils.clamp(Number(duration) || 0.18, 0.12, 0.85);
+    state.doubleBlinkPending = false;
+    _markActive();
+    return true;
+  },
   triggerNod() {
     state.nodImpulse = 1.0;
     _markActive();
@@ -4226,7 +4510,7 @@ window.NoahAvatarAPI = {
   triggerProactiveCue(kind = 'wave', holdHint = true) {
     state.proactivePulse = 1.0;
     state.hasProactiveHint = Boolean(holdHint);
-    state.sleeping = false;
+    setSleepingState(false);
     _markActive();
     const act = String(kind || 'wave').trim().toLowerCase();
     if (act === 'nod' || act === 'wave' || act === 'celebrate') {
@@ -4239,12 +4523,15 @@ window.NoahAvatarAPI = {
     _markActive();
   },
   triggerAction(name, duration = 2.0) {
-    const act = String(name || 'wave').trim().toLowerCase();
+    let act = String(name || 'wave').trim().toLowerCase();
+    const authoredAurora = auroraRig && modelArchetype?.subtype === 'aurora_companion';
+    if (authoredAurora && act === 'nod') act = 'yes';
+    if (authoredAurora && act === 'shake') act = 'no';
     if (act === 'nod') {
       window.NoahAvatarAPI.triggerNod();
       return;
     }
-    if (act === 'shake' || act === 'no') {
+    if (act === 'shake' || (act === 'no' && !authoredAurora)) {
       window.NoahAvatarAPI.triggerShake();
       return;
     }
@@ -4270,7 +4557,7 @@ window.NoahAvatarAPI = {
       else if (act === 'sit' && clipCtrl.actions.sit) clipCtrl.play('sit', 0.24, dur);
       else if (act === 'stretch' && clipCtrl.actions.stretch) clipCtrl.play('stretch', 0.2, dur);
       else if (act === 'stretch' && clipCtrl.actions.thumbs) clipCtrl.play('thumbs', 0.2, dur);
-      else if (['bow', 'think', 'look_around', 'present', 'crouch'].includes(act) && clipCtrl.actions[act]) clipCtrl.play(act, 0.2, dur);
+      else if ((['bow', 'think', 'look_around', 'present', 'crouch'].includes(act) || (authoredAurora && ['yes', 'no'].includes(act))) && clipCtrl.actions[act]) clipCtrl.play(act, 0.2, dur);
     }
   },
   setOrbit(yawDelta = 0, pitchDelta = 0) {
@@ -4316,6 +4603,9 @@ window.NoahAvatarAPI = {
       : 0;
     return {
       ready: state.ready,
+      blink: state.blink,
+      renderWidth: canvas?.width || 0,
+      renderHeight: canvas?.height || 0,
       webgl: state.webgl,
       error: state.error,
       mode: state.mode,
@@ -4382,5 +4672,5 @@ if (initThree()) {
     buildFallbackBeacon();
     applyAccentColor();
   }
-  requestAnimationFrame(animate);
+  scheduleAnimationFrame();
 }

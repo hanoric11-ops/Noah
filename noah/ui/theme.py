@@ -233,6 +233,14 @@ QPushButton#auroraTool {
     background: rgba(70, 53, 94, 0.45); border: 1px solid transparent;
     border-radius: 17px; color: @TEXT0@; padding: 10px 14px; text-align: left;
 }
+QPushButton#auroraPinEditor { background: rgba(70, 53, 94, 0.65); color: @TEXT0@;
+    border: 1px solid @BORDER@; border-radius: 13px; padding: 7px 27px 7px 11px; }
+QPushButton#auroraPinEditor:hover { background: #49345b; }
+QPushButton#auroraPinEditor:focus, QPushButton#auroraTool:focus { border-color: @ACCENT_LIGHT@; }
+QPushButton#auroraPinEditor::menu-indicator {
+    subcontrol-origin: padding; subcontrol-position: center right;
+    width: 13px; height: 13px; right: 7px; @CHEVRON_ARROW@
+}
 QLabel#auroraHistoryHeading { color: @TEXT2@; font-size: 10px; font-weight: 700;
     padding: 0 0 0 3px; }
 QLabel#auroraHistoryCount { background: #40304f; color: @TEXT1@;

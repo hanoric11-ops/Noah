@@ -152,7 +152,7 @@ globalThis.__THREE__ = {
   ...THREE,
   WebGLRenderer: class {
     constructor(o) { this.domElement = o.canvas || fakeCanvas; this.shadowMap = {}; this.outputColorSpace = THREE.SRGBColorSpace; }
-    setPixelRatio() {} setSize() {} setClearColor() {} render() {} dispose() {} getContext() { return {}; }
+    setPixelRatio() {} setSize() {} setDrawingBufferSize() {} setClearColor() {} render() {} dispose() {} getContext() { return {}; }
   },
   PMREMGenerator: class { fromScene() { return { texture: new THREE.Texture() }; } dispose() {} },
 };
@@ -236,6 +236,8 @@ async function runStyle(style) {
     hasBones: st.hasBones,
     bonesCount: st.bonesCount,
     clips: st.clips,
+    subtype: st.subtype,
+    mouthSource: st.mouthSource,
     upHeadForwardY: Number(upHeadForwardY.toFixed(4)),
     downHeadForwardY: Number(downHeadForwardY.toFixed(4)),
     lookYUp: Number(lookYUp.toFixed(3)),
@@ -257,7 +259,8 @@ console.log(JSON.stringify({
     res = json.loads(r.stdout.strip().splitlines()[-1])
 
     noah, aria, seed = res["noah"], res["aria"], res["seed"]
-    assert noah["mode"] == "glb" and noah["hasBones"] is True and "idle" in noah["clips"]
+    assert noah["mode"] == "glb" and noah["subtype"] == "aurora_companion" and "idle" in noah["clips"]
+    assert noah["mouthSource"] == "core-pulse" and noah["speakMouth"] > 0.1
     for ch in (aria, seed):
         assert ch["mode"] == "vrm" and ch["hasBones"] is True and ch["bonesCount"] >= 19
         assert ch["upHeadForwardY"] > ch["downHeadForwardY"] + 0.15

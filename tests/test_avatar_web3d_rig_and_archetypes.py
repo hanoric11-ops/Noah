@@ -57,19 +57,26 @@ const fakeCanvas = {
   width: 320, height: 320, style: {}, clientWidth: 320, clientHeight: 320,
   addEventListener() {},
   getContext(k) { return k === '2d' ? fake2d : {}; },
-  toDataURL() { return ''; },
+  toDataURL() { encodeCount++; return 'data:image/webp;base64,VEVTVA=='; },
 };
 let mockMs = 0;
+let drawCount = 0;
+let encodeCount = 0;
+let nextFrameId = 0;
+const pendingFrames = new Set();
+const docEvents = {};
 globalThis.window = globalThis;
 globalThis.self = globalThis;
 globalThis.location = { search: '?style=android' };
 globalThis.document = {
+  hidden: false,
+  addEventListener: (name, callback) => { docEvents[name] = callback; },
   body: { classList: { add() {} }, appendChild() {}, style: {} },
   getElementById: () => fakeCanvas,
   createElement: (t) => t === 'canvas' ? { ...fakeCanvas, style: {} } : { style: {}, classList: { add() {} }, addEventListener() {}, appendChild() {} },
 };
-globalThis.requestAnimationFrame = () => 1;
-globalThis.cancelAnimationFrame = () => {};
+globalThis.requestAnimationFrame = () => { pendingFrames.add(++nextFrameId); return nextFrameId; };
+globalThis.cancelAnimationFrame = id => { pendingFrames.delete(id); };
 globalThis.innerWidth = 320; globalThis.innerHeight = 320; globalThis.devicePixelRatio = 1;
 globalThis.addEventListener = () => {}; globalThis.removeEventListener = () => {};
 globalThis.createImageBitmap = async () => ({ width: 16, height: 16, close() {} });
@@ -107,7 +114,9 @@ globalThis.__THREE__ = {
   ...THREE,
   WebGLRenderer: class {
     constructor(o) { this.domElement = o.canvas || fakeCanvas; this.shadowMap = {}; this.outputColorSpace = THREE.SRGBColorSpace; }
-    setPixelRatio() {} setSize() {} setClearColor() {} render() {} dispose() {} getContext() { return {}; }
+    setPixelRatio() {} setSize() {}
+    setDrawingBufferSize(w, h, ratio) { this.domElement.width = Math.floor(w * ratio); this.domElement.height = Math.floor(h * ratio); }
+    setClearColor() {} render() { drawCount++; } dispose() {} getContext() { return {}; }
   },
   PMREMGenerator: class { fromScene() { return { texture: new THREE.Texture() }; } dispose() {} },
 };
@@ -134,7 +143,7 @@ const rawSrc = fs.readFileSync(path.join(root, 'scene.js'), 'utf8')
   .replace(/import \* as THREE from .*?;/, 'const THREE = globalThis.__THREE__;')
   .replace(/import \{ GLTFLoader \} from .*?;/, 'const { GLTFLoader } = globalThis.__ADDONS__;')
   .replace(/import \{ VRMLoaderPlugin, VRMUtils \} from .*?;/, 'const { VRMLoaderPlugin, VRMUtils } = globalThis.__THREE_VRM__;')
-  + '\nglobalThis.__PROBE_R__ = () => ({ vrmRig, glbRig, currentVrm, activeRoot, state, poseCur, clipCtrl, faceRig, creatureRig, modelArchetype, smoothPoseVal, dampingAlpha, buildFaceRig, stepFaceExpression, stepLiveness, stepFingerArticulation, activeActionEnvelope, getModelMotionProfile, buildClipController, buildProceduralSitClip, applyMixerGestureFallback, getMixerImpulseFallbacks, createWorldAlignedAxes, setMixerAdditiveDelta, stepMixerSeatedLegs, undoMixerAdditives, setFaceRig: (next) => { faceRig = next; }, setMixerTestRig: ({ root, rig, testMixer, controller, archetype }) => { activeRoot = root; glbRig = rig; mixer = testMixer; clipCtrl = controller; modelArchetype = archetype; currentVrm = null; vrmRig = null; creatureRig = null; fallbackRig = null; roboArmRig = null; secondarySprings = []; faceRig = buildFaceRig(root, null, rig.bones, archetype); } });\n';
+  + '\nglobalThis.__PROBE_R__ = () => ({ vrmRig, glbRig, currentVrm, activeRoot, state, poseCur, clipCtrl, faceRig, creatureRig, modelArchetype, resizeDrawingBuffer, _targetIdleFrameMs, smoothPoseVal, dampingAlpha, buildFaceRig, stepFaceExpression, stepLiveness, stepFingerArticulation, activeActionEnvelope, getModelMotionProfile, buildClipController, buildProceduralSitClip, applyMixerGestureFallback, getMixerImpulseFallbacks, createWorldAlignedAxes, setMixerAdditiveDelta, stepMixerSeatedLegs, undoMixerAdditives, setFaceRig: (next) => { faceRig = next; }, setMixerTestRig: ({ root, rig, testMixer, controller, archetype }) => { activeRoot = root; glbRig = rig; mixer = testMixer; clipCtrl = controller; modelArchetype = archetype; currentVrm = null; vrmRig = null; creatureRig = null; fallbackRig = null; roboArmRig = null; secondarySprings = []; faceRig = buildFaceRig(root, null, rig.bones, archetype); } });\n';
 
 vm.runInThisContext(rawSrc, { filename: 'scene.js' });
 const api = globalThis.window.NoahAvatarAPI;
@@ -238,7 +247,8 @@ probe().poseCur.mixerPerchBlend = 0;
 // 1. Все 5 встроенных моделей + 2 OBJ
 const modelSummary = {};
 for (const [st, url] of [
-  ['android', undefined],
+  // This fixture covers the original humanoid rig, not the legless default.
+  ['android', '/builtin-models/robot-expressive.glb'],
   ['aria-3d', undefined],
   ['seed-san', undefined],
   ['cat-cc0', undefined],
@@ -299,7 +309,7 @@ const kneeSit = new THREE.Vector3();
 p.currentVrm.humanoid.getRawBoneNode('leftLowerLeg').getWorldPosition(kneeSit);
 
 // 3. Android (robot-expressive.glb): sit, bow, look_around, present
-await api.setStyle('android');
+await api.setStyle('android', '/builtin-models/robot-expressive.glb');
 step(0.02, 20);
 p = probe();
 const andrHipsStand = new THREE.Vector3();
@@ -398,8 +408,27 @@ probe().setFaceRig(savedFace);
 
 // Exercise speech, locomotion and glance turns on every built-in model in the offline WebGL harness.
 const motionSummary = {};
+const sharedSleep = {};
+function measureSleepCadence() {
+  api.setSleeping(true);
+  const entry = probe()._targetIdleFrameMs(mockMs);
+  const deadline = probe().state.sleepMotionUntil;
+  probe().state.nextAutoActionAt = t;
+  step(.02, 50);
+  api.setSleeping(true);
+  const unchangedDeadline = probe().state.sleepMotionUntil === deadline;
+  step(.02, 115);
+  const settled = probe()._targetIdleFrameMs(mockMs);
+  const role = probe().clipCtrl?.currentRole || null;
+  const quiet = probe().state.actionName === '' && api.getStats().blink === 1;
+  api.setSleeping(false);
+  const waking = probe()._targetIdleFrameMs(mockMs);
+  step(.02, 20);
+  const awake = !api.getStats().sleeping && api.getStats().blink === 0;
+  return { entry, settled, waking, unchangedDeadline, role, quiet, awake };
+}
 for (const st of ['android', 'aria-3d', 'seed-san', 'cat-cc0', 'dragon-cc0']) {
-  await api.setStyle(st);
+  await api.setStyle(st, st === 'android' ? '/builtin-models/robot-expressive.glb' : undefined);
   api.setState('idle');
   api.setSpeaking(false);
   api.setMoving(0, 0, 0);
@@ -510,7 +539,99 @@ for (const st of ['android', 'aria-3d', 'seed-san', 'cat-cc0', 'dragon-cc0']) {
     lookHeadDelta: Number(lookHeadDelta.toFixed(4)),
     seatedMotion,
   };
+  api.setPerched(false);
+  api.setSitting(false);
+  api.setMoving(0, 0, 0);
+  api.setSpeaking(false);
+  sharedSleep[st === 'android' ? 'legacy' : st] = measureSleepCadence();
 }
+
+// The default Aurora model is mechanical, not a humanoid with invisible legs.
+await api.setStyle('android');
+api.setSitting(false);
+api.setPerched(false);
+api.setMoving(0, 0, 0);
+api.setState('idle');
+api.setSpeaking(false);
+step(0.02, 60);
+const aurora = probe();
+const auroraStats = api.getStats();
+sharedSleep.aurora = measureSleepCadence();
+for (let i = 0; i < 4; i++) {
+  api.setPaused(true); api.setPaused(false);
+  api.setBlitMode(true); api.setBlitMode(false);
+}
+const runningQueue = pendingFrames.size;
+document.hidden = true;
+docEvents.visibilitychange();
+const hiddenQueue = pendingFrames.size;
+document.hidden = false;
+docEvents.visibilitychange();
+const visibleQueue = pendingFrames.size;
+api.setPaused(true);
+probe().resizeDrawingBuffer(2000, 1500);
+const drawsBefore = drawCount;
+api.captureFrame();
+api.captureFrame();
+const drawProbe = {
+  runningQueue, hiddenQueue, visibleQueue, pausedQueue: pendingFrames.size,
+  snapshotDraws: drawCount-drawsBefore, snapshotEncodes: encodeCount,
+  pixels: api.getStats().renderWidth * api.getStats().renderHeight,
+};
+probe().resizeDrawingBuffer(320, 320);
+api.setPaused(false);
+
+const gaze = aurora.activeRoot.getObjectByName('AuroraGaze');
+const eye = aurora.activeRoot.getObjectByName('AuroraEyeLeft');
+const core = aurora.activeRoot.getObjectByName('AuroraCoreLight');
+const arm = aurora.activeRoot.getObjectByName('AuroraArmRight');
+const restGlow = core.material.emissiveIntensity;
+const armRest = arm.quaternion.clone();
+api.setSpeaking(true, 1.0);
+api.setPointer(.8, -.6);
+step(0.02, 22);
+const speechGlow = core.material.emissiveIntensity;
+const gazeMotion = Math.abs(gaze.rotation.x) + Math.abs(gaze.rotation.y);
+api.setSpeaking(false);
+api.setSleeping(true);
+step(0.02, 16);
+const closedEye = eye.scale.y;
+const blockedBlink = api.triggerBlink(.8) === false;
+api.setSleeping(false);
+step(0.02, 52);
+api.triggerAction('wave', 1.5);
+step(0.02, 30);
+const wave = armRest.angleTo(arm.quaternion);
+api.setOrbit(.7, 0);
+step(0.02, 22);
+const orbit = aurora.activeRoot.rotation.y;
+const acceptedBlink = api.triggerBlink(.8);
+step(.02, 20);
+const forcedBlinkPeak = api.getStats().blink;
+step(.02, 23);
+const forcedBlinkEnd = api.getStats().blink;
+api.triggerAction('wave', 1.8);
+step(.02, 10);
+api.setSleeping(true);
+step(.02, 10);
+const interruptedForSleep = probe().clipCtrl.currentRole === 'sleep';
+step(.02, 70);
+const heldSleep = probe().clipCtrl.currentAction.paused;
+api.setSleeping(false);
+step(.02, 20);
+const wokeToIdle = probe().clipCtrl.currentRole === 'idle';
+api.triggerAction('wave', 2.4);
+const firstWave = probe().clipCtrl.currentAction;
+const slowWaveScale = firstWave.getEffectiveTimeScale();
+step(.02, 30);
+const slowWaveTime = firstWave.time;
+api.triggerAction('wave', 1.2);
+const fastWaveScale = firstWave.getEffectiveTimeScale();
+const restartedWaveTime = firstWave.time;
+step(.02, 66);
+const waveReturnedToIdle = probe().clipCtrl.currentRole === 'idle';
+const auroraProbe = { auroraStats, restGlow, speechGlow, gazeMotion, closedEye, wave, orbit,
+  blockedBlink, acceptedBlink, forcedBlinkPeak, forcedBlinkEnd, interruptedForSleep, heldSleep, wokeToIdle, slowWaveScale, slowWaveTime, fastWaveScale, restartedWaveTime, waveReturnedToIdle };
 
 const mixerFrameRoot = new THREE.Group();
 const mixerFrameBones = {};
@@ -632,6 +753,9 @@ const stoppingTurn = probe().state.moveYaw;
 const turnTransitionProbe = { movingTurn, stoppingTurn };
 
 console.log(JSON.stringify({
+  auroraProbe,
+  drawProbe,
+  sharedSleep,
   mixerFrameGestureProbe,
   fingerTransitionProbe,
   smoothingRateProbe,
@@ -682,6 +806,28 @@ console.log(JSON.stringify({
                        cwd=str(ROOT), capture_output=True, text=True, timeout=45)
     assert r.returncode == 0, f"Node probe failed:\n{r.stderr}\n{r.stdout}"
     data = json.loads(r.stdout.strip().splitlines()[-1])
+
+    assert set(data["sharedSleep"]) == {"aurora", "legacy", "aria-3d", "seed-san", "cat-cc0", "dragon-cc0"}
+    for style, sleep in data["sharedSleep"].items():
+        assert (sleep["entry"], sleep["settled"], sleep["waking"]) == (0, 32, 0), (style, sleep)
+        assert sleep["unchangedDeadline"] and sleep["quiet"] and sleep["awake"], (style, sleep)
+    draw = data["drawProbe"]
+    assert (draw["runningQueue"], draw["hiddenQueue"], draw["visibleQueue"], draw["pausedQueue"]) == (1, 0, 1, 0)
+    assert draw["snapshotDraws"] == draw["snapshotEncodes"] == 1 and 1_490_000 < draw["pixels"] <= 1_500_000
+    aurora = data["auroraProbe"]
+    stats = aurora["auroraStats"]
+    assert stats["mode"] == "glb" and stats["subtype"] == "aurora_companion"
+    assert all(stats["faceCapabilities"][key] for key in ("displayBlink", "speechCore", "emissiveVisor"))
+    assert stats["mouthSource"] == "core-pulse" and not stats["autoRigged"]
+    assert {"idle", "wave", "walk", "bow", "sit", "sleep"} <= set(stats["clips"])
+    assert .7 < aurora["slowWaveScale"] < .73 and .4 < aurora["slowWaveTime"] < .45
+    assert abs(aurora["fastWaveScale"] - 2 * aurora["slowWaveScale"]) < 1e-6
+    assert aurora["restartedWaveTime"] == 0 and aurora["waveReturnedToIdle"]
+    assert aurora["interruptedForSleep"] and aurora["heldSleep"] and aurora["wokeToIdle"]
+    assert aurora["blockedBlink"] and aurora["acceptedBlink"]
+    assert aurora["forcedBlinkPeak"] > .98 and aurora["forcedBlinkEnd"] == 0
+    assert aurora["closedEye"] < .15 and aurora["speechGlow"] > aurora["restGlow"] * 1.3
+    assert aurora["gazeMotion"] > .03 and aurora["wave"] > .35 and aurora["orbit"] > .45
 
     assert {"idle", "wave", "bow", "think", "stretch", "look_around", "present", "crouch", "sit", "sleep"}.issubset(set(data["mappedClipRoles"]))
     assert data["locomotionOnlyHasNoIdle"] is True
@@ -1009,7 +1155,7 @@ globalThis.__THREE__ = {
   ...THREE,
   WebGLRenderer: class {
     constructor(o) { this.domElement = o.canvas || fakeCanvas; this.shadowMap = {}; this.outputColorSpace = THREE.SRGBColorSpace; }
-    setPixelRatio() {} setSize() {} setClearColor() {} render() {} dispose() {} getContext() { return {}; }
+    setPixelRatio() {} setSize() {} setDrawingBufferSize() {} setClearColor() {} render() {} dispose() {} getContext() { return {}; }
   },
   PMREMGenerator: class { fromScene() { return { texture: new THREE.Texture() }; } dispose() {} },
 };
@@ -1098,7 +1244,7 @@ const rimAfter = probe().rimLight.intensity;
 const rimColorHex = probe().rimLight.color.getHexString();
 
 // 3. Android: shake atop mixer
-await api.setStyle('android');
+await api.setStyle('android', '/builtin-models/robot-expressive.glb');
 step(0.03, 15);
 const androidHead0 = probe().glbRig.bones.head.node.rotation.y;
 api.triggerShake();

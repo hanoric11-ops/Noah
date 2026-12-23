@@ -2393,3 +2393,317 @@ def test_aurora_global_search_extended_routes_and_scopes(panel, monkeypatch):
         header.search.clear()
         header.popup.hide()
         p._apply_ui_language(original_language)
+
+
+def test_aurora_contact_book_workflow(panel, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QMessageBox
+
+    p, app = panel
+    sent = []
+    monkeypatch.setattr(p.bus, "send", sent.append)
+    p._switch_page(p.PAGE_CONTACTS)
+    p.show()
+    p.activateWindow()
+    app.processEvents()
+    p._reset_contacts_for_profile()
+    items = [{"id": 3, "name": "Zoë", "phone": "+358 (40) 123-45", "note": "Helsinki"},
+             {"id": 2, "name": "Aino", "email": "aino@example.com"}]
+    try:
+        p._fill_contacts(items)
+        assert p.contacts_list.item(0).data(Qt.UserRole) == 2
+        p._contact_order.setCurrentIndex(1)
+        assert p.contacts_list.item(0).data(Qt.UserRole) == 3
+        p._contact_query.setText("3584012345")
+        assert p.contacts_list.count() == 1
+        assert "1 из 2" in p._contact_count.text()
+        p.contacts_list.setCurrentRow(0)
+        QTest.keyClick(p.contacts_list, Qt.Key_Return)
+        assert p._editing_contact_id == 3
+        p.ct_name.setText("Zoë edited")
+        monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.No)
+        p._contact_cancel_button.click()
+        assert p.ct_name.text() == "Zoë edited"
+        p._contact_save_button.click()
+        request = sent[-1]
+        assert request["type"] == "contacts.add" and request["id"] == 3 and request["strict"]
+        assert not p._contact_save_button.isEnabled()
+        p.ct_note.setText("Changed while saving")
+        p._handle_bus_personal_result({"kind": "contacts", "ok": True, "rid": "other"}, "personal.result")
+        assert p._contact_pending is not None
+        p._handle_bus_personal_result({"kind": "contacts", "ok": True, "rid": request["rid"], "id": 3},
+                                      "personal.result")
+        assert p.ct_note.text() == "Changed while saving" and p._editing_contact_id == 3
+        p._fill_contacts(items)
+        assert p.contacts_list.currentItem().data(Qt.UserRole) == 3
+        p._contact_delete_button.click()
+        assert sent[-1] is request
+        monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Yes)
+        p._contact_cancel_button.click()
+        assert p._editing_contact_id is None and not p.ct_name.text()
+        p._contact_delete_button.click()
+        assert sent[-1]["type"] == "contacts.delete" and sent[-1]["id"] == 3
+        p._reset_contacts_for_profile()
+        p._handle_bus_personal_list({"kind": "contacts", "profile": "foreign-test", "items": items}, "personal.list")
+        assert p.contacts_list.count() == 0
+        assert p._contact_pending is None and not p._contact_query.text()
+    finally:
+        p._contact_order.setCurrentIndex(0)
+        p._reset_contacts_for_profile()
+
+
+def test_aurora_project_repair_workflow(panel, monkeypatch, tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    p, app = panel
+    sent = []
+    monkeypatch.setattr(p.bus, "send", sent.append)
+    p._reset_projects_for_profile()
+    p._switch_page(p.PAGE_PROJECTS)
+    missing = tmp_path / "moved"
+    items = [{"id": 11, "name": "Service", "path": str(tmp_path), "note": "ready"},
+             {"id": 12, "name": "Bibliothèque", "path": str(missing), "note": "notes"}]
+    p._fill_projects(items)
+    try:
+        p._project_query.setText("bibliotheque notes")
+        assert p.projects_list.count() == 1
+        p._project_missing.setChecked(True)
+        p.projects_list.setCurrentRow(0)
+        assert not p._project_open_button.isEnabled()
+        p._project_copy_button.click()
+        assert QApplication.clipboard().text() == str(missing)
+        p._project_edit_button.click()
+        assert p._project_editing == 12
+        p.pr_path.setText(str(tmp_path / "still-missing"))
+        p._project_save.click()
+        assert not any(m["type"] == "projects.add" for m in sent)
+        p.pr_path.setText(str(tmp_path))
+        p._project_save.click()
+        request = sent[-1]
+        assert request["type"] == "projects.add" and request["id"] == 12
+        assert not p._project_save.isEnabled()
+        p.pr_note.setText("updated after send")
+        p._handle_bus_personal_result({"kind": "projects", "rid": request["rid"], "id": 12,
+                                      "profile": p._profile_v, "ok": True}, "personal.result")
+        assert p.pr_note.text() == "updated after send" and p._project_editing == 12
+        items[1]["path"] = str(tmp_path)
+        p._fill_projects(items)
+        assert p.projects_list.count() == 0
+        p._project_missing.setChecked(False)
+        p.projects_list.setCurrentRow(0)
+        assert p.projects_list.currentItem().data(Qt.UserRole) == 12
+        assert p._project_open_button.isEnabled()
+        p._project_open_button.click()
+        assert sent[-1]["type"] == "projects.open"
+        monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.No)
+        p._project_delete_button.click()
+        assert sent[-1]["type"] == "projects.open"
+        monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
+        p._project_delete_button.click()
+        assert sent[-1]["type"] == "projects.delete" and sent[-1]["id"] == 12
+        p._reset_projects_for_profile()
+        p._handle_bus_personal_list({"kind": "projects", "profile": "foreign-test", "items": items}, "personal.list")
+        assert not p.projects_list.count() and not p.pr_name.text()
+    finally:
+        QApplication.clipboard().clear()
+        p._reset_projects_for_profile()
+
+
+def test_aurora_memory_workbench(panel, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication, QMessageBox, QInputDialog
+    from noah.i18n import tr
+
+    p, app = panel
+    sent = []
+    monkeypatch.setattr(p.bus, "send", sent.append)
+    locale = p._ui_lang
+    p._switch_page(p.PAGE_MEMORY)
+    p._reset_memory_for_profile()
+    text = "Réunion à Helsinki\n<b>plain text</b> " + ("long note " * 70)
+    facts = [{"id": 71, "topic": "work", "content": text},
+             {"id": 72, "topic": "", "content": "a separate note"}]
+    try:
+        p._mem_fill_facts(facts)
+        p._mem_fact_query.setText("reunion work")
+        assert p.mem_facts_list.count() == 1
+        p.mem_facts_list.setCurrentRow(0)
+        assert p.mem_facts_list.currentItem().data(Qt.UserRole) == 71
+        assert p._mem_fact_preview.toPlainText() == text
+        p._mem_fact_copy.click()
+        assert QApplication.clipboard().text() == text
+        p._mem_fill_facts(facts)
+        assert p.mem_facts_list.currentItem().data(Qt.UserRole) == 71
+        p._mem_fact_topic.setCurrentIndex(p._mem_fact_topic.findData(""))
+        assert p.mem_facts_list.count() == 0 and not p.btn_mem_fact_edit.isEnabled()
+        p._apply_ui_language("es")
+        assert p._mem_fact_topic.itemText(0) == tr("memory.workbench_topics", "es")
+        assert p._mem_digest_period.itemText(1) == tr("memory.workbench_three", "es")
+        assert p._mem_fact_count.text() == tr("memory.workbench_no_match", "es")
+        p._mem_fact_topic.setCurrentIndex(0)
+        p.mem_facts_list.setCurrentRow(0)
+        monkeypatch.setattr(QInputDialog, "getMultiLineText", lambda *a: ("A first line\nA second line", True))
+        p.btn_mem_fact_edit.click()
+        assert sent[-1]["content"] == "A first line\nA second line"
+        assert sent[-1]["expected_profile"] == p._profile_v
+        monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.No)
+        p.btn_mem_fact_del.click()
+        assert sent[-1]["action"] == "edit"
+        monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
+        p.btn_mem_fact_del.click()
+        assert sent[-1]["action"] == "forget" and sent[-1]["id"] == 71
+        p._mem_digest_period.setCurrentIndex(1)
+        p.btn_mem_digest.click()
+        request = sent[-1]
+        assert request["hours"] == 72 and not p.btn_mem_digest.isEnabled()
+        reply = {"action": "daily_digest", "ok": True,
+                 "result": {"markdown": "<b>digest</b>\nFull text"}, "profile": p._profile_v}
+        p._handle_bus_mind_result({**reply, "rid": "stale"}, "mind.result")
+        assert not p.mem_digest_lab.toPlainText() and not p.btn_mem_digest.isEnabled()
+        p._handle_bus_mind_result({**reply, "rid": request["rid"]}, "mind.result")
+        assert p.btn_mem_digest.isEnabled()
+        p._mem_digest_copy.click()
+        assert QApplication.clipboard().text() == "<b>digest</b>\nFull text"
+        p._reset_memory_for_profile()
+        p._handle_bus_mind_list({"kind": "notes", "items": facts, "profile": "other", "ok": True}, "mind.list")
+        assert p.mem_facts_list.count() == 0 and not p._mem_fact_query.text()
+        assert not p._mem_digest_copy.isEnabled()
+    finally:
+        QApplication.clipboard().clear()
+        p._reset_memory_for_profile()
+        p._mem_digest_period.setCurrentIndex(0)
+        p._apply_ui_language(locale)
+
+
+def test_aurora_pinned_sections_are_shared_by_start_and_tools_but_not_profiles(panel, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QPushButton
+    from noah.ui import panel_shell_controls_mixin as shell
+
+    p, app = panel
+    monkeypatch.setattr(shell, "app_data_dir", lambda: tmp_path)
+    p._restore_aurora_pins()
+    assert not p._aurora_pinned_pages
+    p.show()
+    p._focus_aurora_start()
+    p.input.setText("Черновик не отправлять")
+    catalog_entry = next(button for button in p._aurora_welcome_page.findChildren(QPushButton)
+                         if button.text() == p._aurora_text("aurora.tools"))
+    before = len(p.bus.sent)
+    catalog_entry.click()
+    assert p.stack.currentIndex() == p.PAGE_AURORA_TOOLS
+    assert p.input.text() == "Черновик не отправлять"
+    assert not p.bus.sent[before:]
+
+    menu = p._aurora_pin_editor.menu()
+    p._populate_aurora_pin_menu(menu)
+    item = next(action for entry in menu.actions() if entry.menu()
+                for action in entry.menu().actions()
+                if action.text() == p._aurora_tool_buttons[p.PAGE_FILES].text())
+    item.trigger()
+    assert p._aurora_pinned_pages == [p.PAGE_FILES]
+    for page in (p.PAGE_PROJECTS, p.PAGE_MEMORY, p.PAGE_REMIND):
+        assert p._set_aurora_tool_pinned(page, True)
+    assert not p._set_aurora_tool_pinned(p.PAGE_STUDIO, True)
+    assert p._set_aurora_tool_pinned(p.PAGE_FILES, True)
+    assert p._aurora_pinned_pages == [p.PAGE_FILES, p.PAGE_PROJECTS, p.PAGE_MEMORY, p.PAGE_REMIND]
+    settings, key = p._aurora_pin_storage()
+    assert settings.value(key)[0] == "nav.files"
+
+    search = p._aurora_tools_search
+    all_results = p._aurora_tools_count.text()
+    search.setText(p._aurora_tool_buttons[p.PAGE_FILES].text())
+    assert p._aurora_pinned_tools[0].isHidden()
+    assert p._matching_aurora_tools() == [p._aurora_tool_buttons[p.PAGE_FILES]]
+    search.clear()
+    assert not p._aurora_pinned_tools[0].isHidden()
+    assert p._aurora_tools_count.text() == all_results
+
+    p._focus_aurora_start()
+    app.processEvents()
+    group, buttons = p._aurora_pinned_welcome
+    assert group.isVisible() and all(button.isVisible() for button in buttons)
+    buttons[0].click()
+    assert p.stack.currentIndex() == p.PAGE_FILES and p.input.text() == "Черновик не отправлять"
+    p._set_profile("Work/A")
+    assert not p._aurora_pinned_pages and not p._aurora_recent_pages and group.isHidden()
+    assert p._set_aurora_tool_pinned(p.PAGE_STUDIO, True)
+    p._set_profile("work/a")
+    assert not p._aurora_pinned_pages
+    p._set_profile("Work/A")
+    assert p._aurora_pinned_pages == [p.PAGE_STUDIO]
+    p._apply_ui_language("en")
+    assert buttons[0].text() == p._aurora_tool_buttons[p.PAGE_STUDIO].text()
+    p._populate_aurora_pin_menu(menu)
+    remove = next(entry.menu() for entry in menu.actions()
+                  if entry.text() == p._aurora_text("aurora.unpin_tool"))
+    remove.actions()[0].trigger()
+    assert not p._aurora_pinned_pages
+    p._restore_aurora_pins()
+    assert not p._aurora_pinned_pages
+
+
+def test_aurora_tools_keyboard_moves_between_results_without_accidental_open(panel):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    p, app = panel
+    p.show()
+    p._focus_aurora_tools()
+    app.processEvents()
+    search = p._aurora_tools_search
+    search.clear()
+    first, second = p._matching_aurora_tools()[:2]
+    QTest.keyClick(search, Qt.Key_Return)
+    assert p.stack.currentIndex() == p.PAGE_AURORA_TOOLS and first.hasFocus()
+    QTest.keyClick(first, Qt.Key_Down)
+    assert second.hasFocus()
+    QTest.keyClick(second, Qt.Key_Up)
+    assert first.hasFocus()
+    QTest.keyClick(first, Qt.Key_Up)
+    assert search.hasFocus()
+    QTest.keyClick(search, Qt.Key_Down)
+    assert first.hasFocus()
+    QTest.keyClick(first, Qt.Key_Escape)
+    assert search.hasFocus()
+
+
+def test_aurora_pinned_welcome_wraps_at_normal_and_large_ui_scales(panel, monkeypatch, tmp_path):
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QLabel
+    from noah.ui import panel_shell_controls_mixin as shell
+    from noah.ui.theme import make_qss
+
+    p, app = panel
+    monkeypatch.setattr(shell, "app_data_dir", lambda: tmp_path)
+    p._restore_aurora_pins()
+    for page in (p.PAGE_FILES, p.PAGE_PROJECTS, p.PAGE_REMIND, p.PAGE_MEMORY):
+        assert p._set_aurora_tool_pinned(page, True)
+    p.show()
+    p._focus_aurora_start()
+    scroll = p._aurora_welcome_page
+    for scale in (100, 125):
+        p._ui_scale = scale
+        p.setStyleSheet(make_qss(scale))
+        size = (round(860 * scale / 100), round(560 * scale / 100))
+        p.setMinimumSize(*size)
+        p.resize(*size)
+        for language in ("ru", "de"):
+            p._apply_ui_language(language)
+            QTest.qWait(30)  # allow the font and minimum-height layout passes
+            for label in (p._aurora_greeting, p._aurora_welcome_hint):
+                assert label.height() >= label.heightForWidth(label.width()), (
+                    scale, language, label.objectName(), label.width(), label.height(), label.heightForWidth(label.width()))
+            row, buttons = p._aurora_pinned_welcome
+            scroll.ensureWidgetVisible(buttons[-1])
+            app.processEvents()
+            assert all(button.geometry().right() < row.width() for button in buttons)
+            assert scroll.viewport().rect().contains(buttons[-1].mapTo(scroll.viewport(), buttons[-1].rect().center()))
+        p.resize(round(1280 * scale / 100), round(820 * scale / 100))
+        QTest.qWait(30)
+        greeting = p._aurora_greeting
+        natural = QLabel(greeting.text())
+        natural.setFont(greeting.font())
+        natural.setWordWrap(True)
+        assert greeting.minimumHeight() <= natural.heightForWidth(greeting.width()) + 2

@@ -729,7 +729,7 @@ class MemoryConsolidator:
 
         lines: list[str] = [
             f"Дайджест за последние {int(hours)} ч:",
-            f"• Заметок в памяти: {len(notes)} (обновлено за сутки: {len(recent_notes)})",
+            f"• Заметок в памяти: {len(notes)} (обновлено за выбранный период: {len(recent_notes)})",
         ]
         if recent_notes:
             lines.append("\nНовые и обновлённые факты:")

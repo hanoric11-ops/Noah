@@ -1,15 +1,50 @@
 """ Panelshellcontrolsmixin feature mixin."""
 from __future__ import annotations
 
+from noah.paths import app_data_dir
 from noah.ui.settings_search import catalog_search_text
 from noah.ui.theme import ACCENT, ACCENT_LIGHT
 from noah import APP_NAME, RESOURCE_DIR, __version__
 from noah.ui.panel_helpers import sphere_pixmap, FlowLayout, _qicon
 from noah.ui.icons import qicon
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QFrame, QScrollArea, QLineEdit, QMenu, QToolButton, QButtonGroup
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QFrame, QScrollArea, QLineEdit, QMenu, QToolButton, QButtonGroup, QSizePolicy
 from PySide6.QtGui import QAction, QIcon, QColor, QCursor, QPixmap, QShortcut
-from PySide6.QtCore import Qt, QTimer, QSize, QPoint
+from PySide6.QtCore import Qt, QTimer, QSize, QPoint, QSettings, QEvent
 from noah import i18n as i18nmod
+
+
+class _AuroraWelcomeLabel(QLabel):
+    """Keep all wrapped lines when native font metrics change with DPI."""
+
+    def __init__(self, text=""):
+        super().__init__(text)
+        self.setWordWrap(True)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
+
+    def _fit_lines(self, *, force: bool = False) -> None:
+        width = self.width()
+        if not force and width == getattr(self, "_measured_width", None):
+            return
+        self._measured_width = width
+        # QLabel's size measurement respects its current minimum. Clear the
+        # previous result so widening the window can shrink the label again.
+        self.setMinimumHeight(0)
+        height = self.heightForWidth(width)
+        if height >= 0:
+            self.setMinimumHeight(height)
+
+    def setText(self, text: str) -> None:
+        super().setText(text)
+        self._fit_lines(force=True)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._fit_lines()
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() in (QEvent.FontChange, QEvent.StyleChange, QEvent.ApplicationFontChange):
+            self._fit_lines(force=True)
 
 
 class _PanelShellControlsMixin:
@@ -17,6 +52,7 @@ class _PanelShellControlsMixin:
 
     PAGE_AURORA = 22
     PAGE_AURORA_TOOLS = 23
+    _AURORA_PIN_LIMIT = 4
 
     # Complete catalog; group identity and translation key travel together.
     _ALL_GROUPS_SPEC = (
@@ -198,16 +234,16 @@ class _PanelShellControlsMixin:
         row.addStretch(1)
         content = QVBoxLayout()
         content.setSpacing(20)
-        greeting = self._reg_i18n(QLabel(self._aurora_text("aurora.greeting")), "aurora.greeting")
+        greeting = self._reg_i18n(_AuroraWelcomeLabel(self._aurora_text("aurora.greeting")), "aurora.greeting")
         greeting.setObjectName("auroraGreeting")
-        greeting.setWordWrap(True)
+        self._aurora_greeting = greeting
         intro = QVBoxLayout()
         intro.setSpacing(4)
         intro.addWidget(greeting)
-        subtitle = self._reg_i18n(QLabel(), "aurora.welcome_hint")
+        subtitle = self._reg_i18n(_AuroraWelcomeLabel(), "aurora.welcome_hint")
         subtitle.setText(self._aurora_text("aurora.welcome_hint"))
         subtitle.setObjectName("auroraWelcomeHint")
-        subtitle.setWordWrap(True)
+        self._aurora_welcome_hint = subtitle
         intro.addWidget(subtitle)
         content.addLayout(intro)
         self._aurora_composer_slot = QVBoxLayout()
@@ -219,6 +255,7 @@ class _PanelShellControlsMixin:
             ("aurora.open_file", "folder", self._aurora_attach),
             ("aurora.create_task", "clock", self._aurora_task),
             ("aurora.model", "brain", self._aurora_pick_model),
+            ("aurora.tools", "puzzle", self._focus_aurora_tools),
         ):
             button = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
             button.setObjectName("auroraQuick")
@@ -228,6 +265,7 @@ class _PanelShellControlsMixin:
             button.clicked.connect(callback)
             shortcut_layout.addWidget(button)
         content.addWidget(shortcuts)
+        content.addWidget(self._build_aurora_pinned_row("welcome"))
         row.addLayout(content, 8)
         if scene.is_file():
             row.addStretch(6)
@@ -240,7 +278,14 @@ class _PanelShellControlsMixin:
             row.addWidget(emblem, 4)
         layout.addLayout(row)
         layout.addStretch()
-        return page
+        scroll = QScrollArea()
+        scroll.setObjectName("auroraWelcomeScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.viewport().setAutoFillBackground(False)
+        scroll.setWidget(page)
+        return scroll
 
     def _set_aurora_dialogue(self, welcome: bool) -> None:
         """The greeting and transcript share one page and one real composer."""
@@ -345,6 +390,145 @@ class _PanelShellControlsMixin:
         box.addLayout(cards)
         return panel
 
+    def _build_aurora_pinned_row(self, place: str) -> QWidget:
+        row = QFrame()
+        if place == "tools":
+            row.setObjectName("auroraToolGroup")
+        layout = QVBoxLayout(row)
+        if place == "welcome":
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.setSpacing(6)
+        key = "aurora.pinned_tools"
+        label = self._reg_i18n(QLabel(self._aurora_text(key)), key)
+        label.setObjectName("groupTitle")
+        layout.addWidget(label)
+        flow = FlowLayout(margin=0, spacing=8, center_rows=place == "welcome")
+        buttons = []
+        for index in range(self._AURORA_PIN_LIMIT):
+            button = QPushButton()
+            button.setObjectName("auroraQuick" if place == "welcome" else "auroraTool")
+            button.setCursor(Qt.PointingHandCursor)
+            button.clicked.connect(lambda _=False, slot=index: self._open_pinned_aurora_tool(slot))
+            button.setContextMenuPolicy(Qt.CustomContextMenu)
+            button.customContextMenuRequested.connect(
+                lambda pos, source=button, slot=index: self._pinned_aurora_context(source, pos, slot))
+            flow.addWidget(button)
+            buttons.append(button)
+        layout.addLayout(flow)
+        setattr(self, f"_aurora_pinned_{place}", (row, buttons))
+        row.hide()
+        return row
+
+    def _aurora_pin_storage(self) -> tuple[QSettings, str]:
+        settings = QSettings(str(app_data_dir() / "aurora-tools.ini"), QSettings.IniFormat)
+        profile = str(self._profile_v or "default").encode("utf-8").hex()
+        return settings, f"profiles/{profile}/pinned"
+
+    def _restore_aurora_pins(self) -> None:
+        settings, key = self._aurora_pin_storage()
+        stored = settings.value(key, [])
+        if isinstance(stored, str):
+            stored = [stored]
+        by_key = {self._PAGE_I18N_KEYS.get(page): page for page in self._aurora_tool_buttons}
+        self._aurora_pinned_pages = list(dict.fromkeys(
+            by_key[value] for value in (stored if isinstance(stored, list) else [])
+            if isinstance(value, str) and value in by_key
+        ))[:self._AURORA_PIN_LIMIT]
+        self._refresh_aurora_pins()
+
+    def _set_aurora_tool_pinned(self, page: int, pinned: bool) -> bool:
+        pages = list(self._aurora_pinned_pages)
+        if page not in self._aurora_tool_buttons or page not in self._PAGE_I18N_KEYS:
+            return False
+        if pinned == (page in pages):
+            return True
+        if pinned:
+            if len(pages) >= self._AURORA_PIN_LIMIT:
+                return False
+            pages.append(page)
+        else:
+            pages.remove(page)
+        settings, key = self._aurora_pin_storage()
+        if pages:
+            settings.setValue(key, [self._PAGE_I18N_KEYS[p] for p in pages])
+        else:
+            settings.remove(key)
+        settings.sync()
+        if settings.status() != QSettings.NoError:
+            self._toast(self._aurora_text("aurora.pinned_tools"), self._aurora_text("aurora.pins_save_error"))
+            return False
+        self._aurora_pinned_pages = pages
+        self._refresh_aurora_pins()
+        return True
+
+    def _open_pinned_aurora_tool(self, slot: int) -> None:
+        if 0 <= slot < len(self._aurora_pinned_pages):
+            self._switch_page(self._aurora_pinned_pages[slot])
+
+    def _pinned_aurora_context(self, source: QPushButton, pos: QPoint, slot: int) -> None:
+        if not 0 <= slot < len(self._aurora_pinned_pages):
+            return
+        target = self._aurora_pinned_pages[slot]
+        profile = self._profile_v
+        menu = QMenu(source)
+        menu.addAction(self._aurora_text("aurora.unpin_tool"), lambda:
+                       profile == self._profile_v and self._set_aurora_tool_pinned(target, False))
+        menu.exec(source.mapToGlobal(pos))
+        menu.deleteLater()
+
+    def _populate_aurora_pin_menu(self, menu: QMenu) -> None:
+        old_submenus = getattr(menu, "_aurora_submenus", ())
+        menu.clear()
+        for child in old_submenus:
+            child.deleteLater()
+        menu._aurora_submenus = []
+
+        def submenu(title: str) -> QMenu:
+            child = QMenu(title, menu)
+            menu.addMenu(child)
+            menu._aurora_submenus.append(child)
+            return child
+
+        pages = self._aurora_pinned_pages
+        hint = self._aurora_text("aurora.pins_tip").format(count=self._AURORA_PIN_LIMIT)
+        menu.addAction(hint).setEnabled(False)
+        if pages:
+            remove = submenu(self._aurora_text("aurora.unpin_tool"))
+            for page in pages:
+                source = self._aurora_tool_buttons[page]
+                remove.addAction(source.icon(), source.text(),
+                                 lambda _checked=False, target=page: self._set_aurora_tool_pinned(target, False))
+        menu.addSeparator()
+        for _, heading, buttons in self._aurora_tool_groups:
+            category = submenu(heading.text())
+            for page, button in buttons:
+                if page in pages or page not in self._PAGE_I18N_KEYS:
+                    continue
+                action = category.addAction(button.icon(), button.text(),
+                                            lambda _checked=False, target=page: self._set_aurora_tool_pinned(target, True))
+                action.setEnabled(len(pages) < self._AURORA_PIN_LIMIT)
+            category.menuAction().setEnabled(bool(category.actions()) and len(pages) < self._AURORA_PIN_LIMIT)
+
+    def _refresh_aurora_pins(self) -> None:
+        pages = self._aurora_pinned_pages
+        for place in ("welcome", "tools"):
+            row, buttons = getattr(self, f"_aurora_pinned_{place}")
+            for slot, button in enumerate(buttons):
+                if slot >= len(pages):
+                    button.hide()
+                    continue
+                source = self._aurora_tool_buttons[pages[slot]]
+                if button.text() != source.text():
+                    button.setText(source.text())
+                    button.setAccessibleName(source.text())
+                if button.icon().cacheKey() != source.icon().cacheKey():
+                    button.setIcon(source.icon())
+                button.show()
+            row.setVisible(bool(pages) and (place == "welcome" or self._aurora_tools_overview()))
+
+    def _aurora_tools_overview(self) -> bool:
+        return self._aurora_tools_categories.checkedId() == 0 and not self._aurora_tools_search.text().strip()
+
     def _build_aurora_tools_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -372,7 +556,21 @@ class _PanelShellControlsMixin:
         search.setAccessibleName(search.placeholderText())
         search.setClearButtonEnabled(True)
         self._aurora_tools_search = search
-        layout.addWidget(search)
+        search_row = QHBoxLayout()
+        search_row.addWidget(search, 1)
+        key = "aurora.manage_pins"
+        editor = self._reg_i18n(QPushButton(self._aurora_text(key)), key)
+        editor.setObjectName("auroraPinEditor")
+        editor.setCursor(Qt.PointingHandCursor)
+        image = _qicon("sparkle")
+        if image is not None:
+            editor.setIcon(image)
+        menu = QMenu(editor)
+        menu.aboutToShow.connect(lambda: self._populate_aurora_pin_menu(menu))
+        editor.setMenu(menu)
+        self._aurora_pin_editor = editor
+        search_row.addWidget(editor)
+        layout.addLayout(search_row)
         categories = FlowLayout(margin=0, spacing=6, center_rows=True)
         self._aurora_tools_categories = QButtonGroup(page)
         for index, key in enumerate(("aurora.tools_all", *(key for key, _ in self._ALL_GROUPS_SPEC))):
@@ -391,6 +589,7 @@ class _PanelShellControlsMixin:
         listing.setContentsMargins(0, 0, 10, 0)
         listing.setSpacing(12)
         self._aurora_tool_starters = self._build_aurora_tool_starters()
+        listing.addWidget(self._build_aurora_pinned_row("tools"))
         listing.addWidget(self._aurora_tool_starters)
         recent = QFrame()
         recent.setObjectName("auroraToolGroup")
@@ -435,6 +634,11 @@ class _PanelShellControlsMixin:
                 if image is not None:
                     button.setIcon(image)
                 button.clicked.connect(lambda _=False, idx=page_id: self._switch_page(idx))
+                for key_code, direction in ((Qt.Key_Up, -1), (Qt.Key_Down, 1), (Qt.Key_Escape, 0)):
+                    shortcut = QShortcut(key_code, button)
+                    shortcut.setContext(Qt.WidgetShortcut)
+                    shortcut.activated.connect(
+                        lambda current=button, step=direction: self._step_aurora_tool_focus(current, step))
                 flow.addWidget(button)
                 buttons.append((page_id, button))
                 self._aurora_tool_buttons[page_id] = button
@@ -493,6 +697,7 @@ class _PanelShellControlsMixin:
         first.setContext(Qt.WidgetShortcut)
         first.activated.connect(self._focus_first_aurora_tool)
         self._aurora_tools_scroll = scroll
+        self._restore_aurora_pins()
         self._filter_aurora_tools("")
         return page
 
@@ -517,10 +722,22 @@ class _PanelShellControlsMixin:
         else:
             self._aurora_tools_reset.setFocus(Qt.ShortcutFocusReason)
 
+    def _step_aurora_tool_focus(self, current: QPushButton, step: int) -> None:
+        matches = self._matching_aurora_tools()
+        if not step or current not in matches or matches.index(current) + step < 0:
+            self._aurora_tools_search.setFocus(Qt.ShortcutFocusReason)
+            return
+        index = min(len(matches) - 1, matches.index(current) + step)
+        button = matches[index]
+        button.setFocus(Qt.ShortcutFocusReason)
+        self._aurora_tools_scroll.ensureWidgetVisible(button)
+
     def _open_single_aurora_tool(self) -> None:
         matches = self._matching_aurora_tools()
         if len(matches) == 1:
             matches[0].click()
+        elif matches:
+            self._focus_first_aurora_tool()
 
     def _filter_aurora_tools(self, query: str) -> None:
         words = catalog_search_text(query).split()
@@ -550,6 +767,7 @@ class _PanelShellControlsMixin:
         self._aurora_tools_empty.setVisible(count == 0)
         self._aurora_tools_empty_card.setVisible(count == 0)
         self._refresh_recent_aurora_tools()
+        self._refresh_aurora_pins()
 
     def _open_recent_aurora_tool(self, index: int) -> None:
         if index < len(self._aurora_recent_pages):
@@ -575,8 +793,7 @@ class _PanelShellControlsMixin:
             else:
                 button.hide()
         self._aurora_recent_group.setVisible(
-            bool(pages) and self._aurora_tools_categories.checkedId() == 0
-            and not self._aurora_tools_search.text().strip())
+            bool(pages) and self._aurora_tools_overview())
 
     def _build_aurora_navigation(self) -> QWidget:
         dock = QFrame()

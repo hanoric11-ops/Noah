@@ -1,6 +1,10 @@
 """Panel mixin for accounts screens and workflows."""
 from __future__ import annotations
 
+from html import escape
+from uuid import uuid4
+
+from noah.ui.contact_search import filter_contacts
 from noah.ui.panel_helpers import (
     _EDGE_M, _edge_flags, _ht_code, greet_word, make_tray_icon, sphere_pixmap,
     FlowLayout, _qicon, _WheelGuard, _fit_combo_popup, _no_wheel,
@@ -192,17 +196,46 @@ class _PanelAccountsMixin:
         cv.setContentsMargins(16, 14, 16, 14)
         cv.setSpacing(8)
         cv.addWidget(self._card_title("Телефонная книга"))
+        self._contacts_cache = []
+        self._editing_contact_id = None
+        self._contact_pending = None
+        self._contact_deadline = QTimer(w)
+        self._contact_deadline.setSingleShot(True)
+        self._contact_deadline.timeout.connect(self._contact_timeout)
+        controls = FlowLayout(spacing=8)
+        self._contact_query = QLineEdit()
+        self._contact_query.setPlaceholderText("Имя, телефон, почта или заметка")
+        self._contact_query.setAccessibleName(self._contact_query.placeholderText())
+        self._contact_query.setClearButtonEnabled(True)
+        controls.addWidget(self._contact_query)
+        self._contact_order = QComboBox()
+        self._contact_order.setAccessibleName("Сортировка контактов")
+        self._contact_order.addItems(["По имени", "Сначала новые"])
+        controls.addWidget(self._contact_order)
+        cv.addLayout(controls)
+        self._contact_count = QLabel("Контактов пока нет")
+        self._contact_count.setObjectName("pageSub")
+        self._contact_count.setWordWrap(True)
+        cv.addWidget(self._contact_count)
         self.contacts_list = QListWidget()
         self.contacts_list.setWordWrap(True)
         self.contacts_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.contacts_list.setTextElideMode(Qt.ElideNone)
-        self.contacts_list.itemDoubleClicked.connect(lambda _it: self._contact_edit())
+        self.contacts_list.itemActivated.connect(lambda _it: self._contact_edit())
+        self.contacts_list.setMinimumHeight(115)
+        self.contacts_list.setMaximumHeight(190)
         cv.addWidget(self.contacts_list, 1)
         v.addWidget(card, 1)
 
         form = self._card()
         fv = QFormLayout(form)
         fv.setContentsMargins(16, 12, 16, 12)
+        self._contact_form = form
+        self._contact_mode = QLabel("Новый контакт")
+        self._contact_mode.setObjectName("groupTitle")
+        self._contact_mode.setWordWrap(True)
+        self._contact_mode.setTextFormat(Qt.PlainText)
+        fv.addRow(self._contact_mode)
         self.ct_name = QLineEdit()
         self.ct_name.setPlaceholderText("Имя (например, Ирина)")
         self.ct_phone = QLineEdit()
@@ -216,8 +249,10 @@ class _PanelAccountsMixin:
         fv.addRow("Почта:", self.ct_email)
         fv.addRow("Заметка:", self.ct_note)
         row = FlowLayout(margin=0, spacing=8)
-        b_add = QPushButton("Добавить / сохранить")
-        b_add.setToolTip("Добавить контакт; при правке или совпадении имени — контакт обновится")
+        for field, limit in zip(self._contact_fields(), (80, 40, 80, 200)):
+            field.setMaxLength(limit)
+        b_add = QPushButton("Добавить контакт")
+        self._contact_save_button = b_add
         b_add.setCursor(Qt.PointingHandCursor)
         b_add.clicked.connect(self._contact_add_clicked)
         b_edit = QPushButton("Изменить")
@@ -229,16 +264,29 @@ class _PanelAccountsMixin:
         b_del.setObjectName("danger")
         b_del.setCursor(Qt.PointingHandCursor)
         b_del.clicked.connect(self._contact_delete)
-        row.addWidget(b_add)
-        row.addWidget(b_edit)
-        row.addWidget(b_del)
+        self._contact_edit_button = b_edit
+        self._contact_delete_button = b_del
+        self._contact_cancel_button = QPushButton("Отменить редактирование")
+        self._contact_cancel_button.setObjectName("ghost")
+        self._contact_cancel_button.clicked.connect(self._contact_cancel)
+        for button in (b_add, self._contact_cancel_button):
+            row.addWidget(button)
+        selection_actions = FlowLayout(spacing=8)
+        selection_actions.addWidget(b_edit)
+        selection_actions.addWidget(b_del)
+        cv.addLayout(selection_actions)
         fv.addRow(row)
         v.addWidget(form)
 
         self.contacts_result = QLabel("Подсказка: «добавь контакт Ирина 8-913-…» работает и в чате.")
         self.contacts_result.setObjectName("pageSub")
         self.contacts_result.setWordWrap(True)
+        self.contacts_result.setTextFormat(Qt.PlainText)
         v.addWidget(self.contacts_result)
+        self._contact_query.textChanged.connect(self._render_contacts)
+        self._contact_order.currentIndexChanged.connect(self._render_contacts)
+        self.contacts_list.currentItemChanged.connect(self._sync_contact_controls)
+        self._sync_contact_controls()
         # v0.9.3: кнопки выгрузки — в переносящемся ряду (FlowLayout),
         # чтобы на узком окне уходили на новую строку, а не обрезались
         brow = FlowLayout(spacing=8)
@@ -261,85 +309,165 @@ class _PanelAccountsMixin:
             brow.addWidget(b)
         v.addLayout(brow)
         # v0.9.3: страница в прокрутке — на невысоком окне ничего не сжимается
-        return self._scroll_page(w)
+        self._contact_scroll = self._scroll_page(w)
+        return self._contact_scroll
 
     def _fill_contacts(self, items: list[dict]) -> None:
         self._contacts_cache = items
+        self._render_contacts()
+
+    def _render_contacts(self, *_args) -> None:
+        selected_item = self.contacts_list.currentItem()
+        selected_id = selected_item.data(Qt.UserRole) if selected_item is not None else None
+        query = self._contact_query.text().strip()
+        visible = filter_contacts(self._contacts_cache, query, newest=self._contact_order.currentIndex() == 1)
         self.contacts_list.clear()
-        _cic = _qicon("contact")
-        for c in items:
-            line = c.get("name", "")
-            if c.get("phone"):
-                line += f"  ·  {c['phone']}"
-            if c.get("email"):
-                line += f"  ·  {c['email']}"
-            if c.get("note"):
-                line += f"  ({c['note']})"
-            it = QListWidgetItem(line if _cic is not None else f"• {line}")
-            if _cic is not None:
-                it.setIcon(_cic)
-            it.setToolTip(line)
-            it.setData(Qt.UserRole, c.get("id"))
-            self.contacts_list.addItem(it)
-        if not items:
-            self.contacts_result.setText(
-                "Контактов пока нет — добавьте ниже, фразой в чате или импортом .vcf с телефона.")
-        else:
-            self.contacts_result.setText(f"Контактов в книге: {len(items)} "
-                                         "(это личная книга активного профиля).")
+        icon = _qicon("contact")
+        for contact in visible:
+            line = "  ·  ".join(str(contact[key]) for key in ("name", "phone", "email", "note") if contact.get(key))
+            item = QListWidgetItem(icon, line) if icon is not None else QListWidgetItem(line)
+            item.setToolTip(f"<span>{escape(line)}</span>")
+            item.setData(Qt.UserRole, contact.get("id"))
+            self.contacts_list.addItem(item)
+            if contact.get("id") == selected_id:
+                self.contacts_list.setCurrentItem(item)
+        total = len(self._contacts_cache)
+        self._contact_count.setText(
+            "Контактов пока нет" if not total else "Совпадений нет" if not visible else
+            f"Показано: {len(visible)} из {total}" if query else f"Контактов: {total}")
+        self._sync_contact_controls()
+
+    def _contact_fields(self):
+        return self.ct_name, self.ct_phone, self.ct_email, self.ct_note
+
+    def _contact_values(self) -> tuple[str, ...]:
+        return tuple(field.text() for field in self._contact_fields())
+
+    def _sync_contact_controls(self, *_args) -> None:
+        busy = self._contact_pending is not None
+        selected = self.contacts_list.currentItem() is not None
+        editing = self._editing_contact_id is not None
+        self._contact_edit_button.setEnabled(selected and not busy)
+        self._contact_delete_button.setEnabled(selected and not busy)
+        self._contact_save_button.setEnabled(not busy)
+        self._contact_save_button.setText("Сохранить изменения" if editing else "Добавить контакт")
+        self._contact_cancel_button.setVisible(editing)
+        self._contact_cancel_button.setEnabled(not busy)
+
+    def _contact_reset_form(self) -> None:
+        self._editing_contact_id = None
+        self._contact_original = ("", "", "", "")
+        self._contact_mode.setText("Новый контакт")
+        for field in self._contact_fields():
+            field.clear()
+        self._sync_contact_controls()
+
+    def _reset_contacts_for_profile(self) -> None:
+        self._contact_deadline.stop()
+        self._contact_pending = None
+        self._contacts_cache = []
+        self._contact_query.clear()
+        self.contacts_result.clear()
+        self._contact_reset_form()
+        self._render_contacts()
+
+    def _contact_can_discard(self) -> bool:
+        original = getattr(self, "_contact_original", ("", "", "", ""))
+        return self._contact_values() == original or QMessageBox.question(
+            self, "Контакты", "Отменить несохранённые изменения?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        ) == QMessageBox.Yes
+
+    def _contact_cancel(self) -> None:
+        if self._contact_pending is None and self._contact_can_discard():
+            self._contact_reset_form()
+            self.contacts_result.clear()
+            self.ct_name.setFocus()
 
     def _contact_add_clicked(self) -> None:
-        name = self.ct_name.text().strip()
-        if not name:
-            self.contacts_result.setText("Введите хотя бы имя контакта.")
+        if self._contact_pending is not None:
             return
-        payload: dict = {
-            "type": "contacts.add",
-            "name": name,
-            "phone": self.ct_phone.text().strip(),
-            "email": self.ct_email.text().strip(),
-            "note": self.ct_note.text().strip(),
-        }
-        edit_id = getattr(self, "_editing_contact_id", None)
-        if edit_id:
-            payload["id"] = int(edit_id)
-        self.bus.send(payload)
-        self._editing_contact_id = None
-        for e in (self.ct_name, self.ct_phone, self.ct_email, self.ct_note):
-            e.clear()
+        draft = self._contact_values()
+        name, phone, email, note = (value.strip() for value in draft)
+        if not name:
+            self.contacts_result.setText("Введите имя контакта.")
+            self.ct_name.setFocus()
+            return
+        payload = {"type": "contacts.add", "name": name, "phone": phone, "email": email, "note": note,
+                   "strict": True}
+        if self._editing_contact_id is not None:
+            payload["id"] = self._editing_contact_id
+        self._send_contact_change(payload, draft)
+
+    def _send_contact_change(self, payload: dict, draft: tuple[str, ...] | None = None) -> None:
+        rid = uuid4().hex
+        self._contact_pending = (rid, payload["type"], payload.get("id"), draft)
+        self._sync_contact_controls()
+        self.contacts_result.setText("Сохраняем изменения…")
+        self._contact_deadline.start(15_000)
+        self.bus.send({**payload, "rid": rid, "profile": self._profile_v})
+
+    def _contact_timeout(self) -> None:
+        self._contact_pending = None
+        self._sync_contact_controls()
+        self.contacts_result.setText("Нет ответа. Проверьте список перед повтором — изменение могло сохраниться.")
+        self.bus.send({"type": "personal.list", "kind": "contacts"})
+
+    def _complete_contact_change(self, msg: dict) -> None:
+        pending = self._contact_pending
+        if not pending or msg.get("rid") != pending[0]:
+            return
+        _, action, cid, draft = pending
+        self._contact_deadline.stop()
+        self._contact_pending = None
+        if msg.get("ok"):
+            if action == "contacts.add":
+                if self._contact_values() == draft:
+                    self._contact_reset_form()
+                else:
+                    # The user typed while saving: keep those edits attached to the saved record.
+                    self._editing_contact_id = msg.get("id") or cid
+                    self._contact_original = draft
+                    self._contact_mode.setText(f"Редактирование: {draft[0].strip()}")
+            elif cid == self._editing_contact_id:
+                self._contact_reset_form()
+        self._sync_contact_controls()
 
     def _contact_current(self) -> dict | None:
-        it = self.contacts_list.currentItem()
-        if it is None:
+        item = self.contacts_list.currentItem()
+        if item is None:
             return None
-        cid = int(it.data(Qt.UserRole) or 0)
-        return next((c for c in self._contacts_cache if int(c.get("id", 0)) == cid), None)
+        cid = item.data(Qt.UserRole)
+        return next((c for c in self._contacts_cache if c.get("id") == cid), None)
 
     def _contact_edit(self) -> None:
-        c = self._contact_current()
-        if not c:
-            self.contacts_result.setText("Выберите контакт в списке.")
+        contact = self._contact_current()
+        if not contact or self._contact_pending is not None or contact.get("id") == self._editing_contact_id:
             return
-        self._editing_contact_id = int(c.get("id") or 0) or None
-        self.ct_name.setText(c.get("name", ""))
-        self.ct_phone.setText(c.get("phone", ""))
-        self.ct_email.setText(c.get("email", ""))
-        self.ct_note.setText(c.get("note", ""))
-        self.contacts_result.setText(
-            "Данные контакта — в форме ниже. Нажмите «Добавить / сохранить», "
-            "чтобы сохранить изменения (в том числе при смене имени).")
+        profile = self._profile_v
+        if not self._contact_can_discard() or profile != self._profile_v:
+            return
+        self._editing_contact_id = contact["id"]
+        for field, key in zip(self._contact_fields(), ("name", "phone", "email", "note")):
+            field.setText(str(contact.get(key) or ""))
+        self._contact_original = self._contact_values()
+        self._contact_mode.setText(f"Редактирование: {self.ct_name.text()}")
+        self.contacts_result.clear()
+        self._sync_contact_controls()
+        self.ct_name.setFocus()
+        self._contact_scroll.ensureWidgetVisible(self._contact_form, 0, 8)
 
     def _contact_delete(self) -> None:
-        c = self._contact_current()
-        if not c:
-            self.contacts_result.setText("Выберите контакт в списке для удаления.")
+        contact = self._contact_current()
+        if not contact or self._contact_pending is not None:
             return
-        cid = c.get("id")
-        if getattr(self, "_editing_contact_id", None) == cid:
-            self._editing_contact_id = None
-            for e in (self.ct_name, self.ct_phone, self.ct_email, self.ct_note):
-                e.clear()
-        self.bus.send({"type": "contacts.delete", "id": cid})
+        profile = self._profile_v
+        answer = QMessageBox.question(
+            self, "Контакты", f"<span>Удалить контакт «{escape(str(contact['name']))}»?</span>",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        )
+        if answer == QMessageBox.Yes and self._profile_v == profile and self._contact_pending is None:
+            self._send_contact_change({"type": "contacts.delete", "id": contact["id"]})
 
     def _contact_import(self) -> None:
         path, _f = QFileDialog.getOpenFileName(
