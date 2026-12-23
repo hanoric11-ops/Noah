@@ -452,6 +452,21 @@ function disposeObject(obj) {
   });
 }
 
+// Generate the same ellipse segments once, instead of evaluating sine and
+// cosine inside every visor fragment. Keep squared distances through the glow.
+const auroraEyeSegments = Array.from({ length: 24 }, (_, i) => {
+  const angle = 1.5707963 + (0.14 - 1.5707963) * (i + 1) / 24;
+  return `{
+    vec2 next = vec2(${(0.091 * Math.cos(angle)).toFixed(10)}, rise * ${Math.sin(angle).toFixed(10)});
+    vec2 segment = next - previous;
+    vec2 delta = p - previous;
+    float closest = clamp(dot(delta, segment) / dot(segment, segment), 0.0, 1.0);
+    vec2 residual = delta - closest * segment;
+    distanceSq = min(distanceSq, dot(residual, residual));
+    previous = next;
+  }`;
+}).join('\n');
+
 function attachAuroraBlink(material) {
   const closure = { value: 0 };
   if (material.emissiveMap) {
@@ -465,21 +480,14 @@ function attachAuroraBlink(material) {
   material.onBeforeCompile = shader => {
     const display = `
       uniform float auroraBlink;
-      float auroraEyeDistance(vec2 p, float rise) {
-        // Half of a single rounded arch, mirrored about the eye centre.
-        // Taking the minimum distance does not add light at nearby segments.
-        float distanceToEye = 1.0;
+      float auroraEyeDistanceSq(vec2 p, float rise) {
+        // No visible glow beyond this distance from the ellipse bounds.
+        vec2 gap = max(max(vec2(0.0, -p.y), p - vec2(0.091, rise)), vec2(0.0));
+        if (dot(gap, gap) > 0.0625) return 0.0625;
+        float distanceSq = 1.0;
         vec2 previous = vec2(0.0, rise);
-        for (int i = 1; i <= 24; ++i) {
-          float t = mix(1.5707963, 0.14, float(i) / 24.0);
-          vec2 next = vec2(0.091 * cos(t), rise * sin(t));
-          vec2 segment = next - previous;
-          vec2 delta = p - previous;
-          float closest = clamp(dot(delta, segment) / dot(segment, segment), 0.0, 1.0);
-          distanceToEye = min(distanceToEye, length(delta - closest * segment));
-          previous = next;
-        }
-        return distanceToEye;
+        ${auroraEyeSegments}
+        return distanceSq;
       }
     `;
     shader.uniforms.auroraBlink = closure;
@@ -490,10 +498,11 @@ function attachAuroraBlink(material) {
         vec2 p = vec2(abs(abs(glass.x) - 0.202), glass.y + 0.092);
         float blink = smoothstep(0.0, 1.0, auroraBlink);
         float aa = clamp(max(fwidth(glass.x), fwidth(glass.y)) * 0.44, 0.001, 0.009);
-        float d = auroraEyeDistance(p, mix(0.074, 0.003, blink));
-        float core = exp(-0.5 * pow(d / (0.0065 + aa), 2.0));
-        float glow = exp(-0.5 * pow(d / 0.021, 2.0));
-        float haze = exp(-0.5 * pow(d / 0.041, 2.0));
+        float dSq = auroraEyeDistanceSq(p, mix(0.074, 0.003, blink));
+        float width = 0.0065 + aa;
+        float core = exp(-0.5 * dSq / (width * width));
+        float glow = exp(-0.5 * dSq / (0.021 * 0.021));
+        float haze = exp(-0.5 * dSq / (0.041 * 0.041));
         vec3 phosphor = vec3(0.62, 0.37, 0.95) * core
                      + vec3(0.081, 0.033, 0.175) * glow
                      + vec3(0.015, 0.006, 0.036) * haze;
@@ -501,7 +510,7 @@ function attachAuroraBlink(material) {
       #endif`
     );
   };
-  material.customProgramCacheKey = () => 'aurora-one-arc-v1';
+  material.customProgramCacheKey = () => 'aurora-one-arc-v2';
   material.needsUpdate = true;
   return closure;
 }
