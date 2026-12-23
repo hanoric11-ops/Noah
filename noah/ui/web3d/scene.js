@@ -507,6 +507,7 @@ function attachAuroraBlink(material) {
 }
 
 function bindAuroraCompanion(root) {
+  const hover = root.getObjectByName('AuroraHover');
   const gaze = root.getObjectByName('AuroraGaze');
   const eyes = ['AuroraEyeLeft', 'AuroraEyeRight'].map(name => root.getObjectByName(name));
   const visor = root.getObjectByName('AuroraVisor');
@@ -567,7 +568,7 @@ function bindAuroraCompanion(root) {
     }
   }
   scene.add(lighting);
-  return { gaze, eyes, core, visor, blink, lighting, overhead, chestLight, glows,
+  return { hover, gaze, eyes, core, visor, blink, lighting, overhead, chestLight, glows,
            coreWorld: new THREE.Vector3(), corePulse: 0, baseGlow: core.material.emissiveIntensity };
 }
 
@@ -592,6 +593,18 @@ function stepAuroraCompanion(nowS, dt) {
   coreWorld.set(0, 0, .17);
   chestLight.position.copy(core.localToWorld(coreWorld));
   chestLight.intensity = .17 * resting + pulse * .18;
+  if (groundShadow && auroraRig.hover) {
+    // The wider, fainter footprint is a cue that the chassis is higher.
+    // Keep it on the floor and use the authored hover height, not camera tilt.
+    const height = THREE.MathUtils.clamp(auroraRig.hover.position.y, -.11, .07);
+    const spread = 1 + height * 2.2;
+    const blend = 1 - Math.exp(-12 * dt);
+    groundShadow.scale.x += (1.25 * spread - groundShadow.scale.x) * blend;
+    groundShadow.scale.y += (1.02 * spread - groundShadow.scale.y) * blend;
+    groundShadow.material.opacity += (.62 - 2.1 * height - groundShadow.material.opacity) * blend;
+    groundShadow.position.x = activeRoot.position.x - .055 - height * .35;
+    groundShadow.position.z = activeRoot.position.z - .035;
+  }
   if (glows.length) {
     glows[0].material.opacity = .48 + .04 * Math.sin(nowS * 1.25);
     glows[1].material.opacity = .32 + .06 * state.mouth;
