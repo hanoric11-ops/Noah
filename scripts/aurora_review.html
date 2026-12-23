@@ -3,7 +3,7 @@
 </style><h1>Ной — Aurora 3D</h1><p>Новая локальная модель аватара. Поверните её, чтобы сравнить силуэт и детали с исходной картинкой.</p><section><article><h2>Интерактивная 3D-модель</h2><iframe title="Интерактивная модель робота" src="/viewer/index.html?style=android&amp;cam=full&amp;model=%2Fbuiltin-models%2Faurora-companion.glb" id="avatar"></iframe><nav aria-label="Управление аватаром">
 <button data-view="front">Спереди</button><button data-view="angle">Три четверти</button><button data-view="rear">Сзади</button>
 <button data-action="wave">Приветствие</button><button data-action="bow">Поклон</button><button data-action="dance">Танец</button>
-<button data-check="flight">Полёт</button><button data-check="eyes">Глаза</button><button data-check="speech">Речь</button><button data-check="rest">Отдых</button>
+<button data-check="flight">Полёт</button><button data-check="eyes">Моргание</button><button data-check="speech">Речь</button><button data-check="rest">Отдых</button><button data-check="sleep">Сон</button>
 <a href="/builtin-models/aurora-companion.glb" download>Скачать GLB</a></nav>
 <p id="status" role="status" style="padding:0 16px">Загрузка WebGL…</p></article><article><h2>Исходная иллюстрация</h2><img src="reference.png" alt="Исходная иллюстрация робота Aurora"></article></section><script>
 const avatar = document.querySelector('#avatar');
@@ -43,22 +43,20 @@ buttons.forEach(b => {
       viewer.setOrbit({front: 0, angle: .73, rear: Math.PI}[b.dataset.view], 0);
       return;
     }
-    const resume = !viewer.getStats().sitting;
+    const {sitting, sleeping} = viewer.getStats();
     resetChecks();
     if (b.dataset.action) viewer.triggerAction(b.dataset.action, 1.9);
     if (b.dataset.check === 'flight') {
       viewer.setMoving(1, 0, 85);
       timer = setTimeout(() => viewer.setMoving(0, 0, 0), 2800);
     }
-    if (b.dataset.check === 'eyes') {
-      viewer.setSleeping(true);
-      timer = setTimeout(() => viewer.setSleeping(false), 850);
-    }
+    if (b.dataset.check === 'eyes') viewer.triggerBlink(.8);
     if (b.dataset.check === 'speech') {
       viewer.setSpeaking(true, .75);
       timer = setTimeout(() => viewer.setSpeaking(false), 1800);
     }
-    if (b.dataset.check === 'rest') viewer.setSitting(resume);
+    if (b.dataset.check === 'rest') viewer.setSitting(!sitting);
+    if (b.dataset.check === 'sleep') viewer.setSleeping(!sleeping);
   };
 });
 </script></html>

@@ -12,6 +12,8 @@ The 3D avatar is an original model based on the front-view design in `assets/aur
 Run `python scripts/preview_aurora_avatar.py` from the checkout and open
 `http://127.0.0.1:4183/`. The review compares the original illustration with the
 live model, offers front, three-quarter and rear views, and exercises gesture,
-visor and chest-light behavior. No audio or microphone is required for the
+visor and chest-light behavior. The blink control plays a slow, single blink
+without switching the idle pose to sleep; use Sleep for the separate resting
+pose. No audio or microphone is required for the
 speech-light check. Files are served without browser caching. Use
 `--host 0.0.0.0` only when the review needs to be reachable from a preview proxy.

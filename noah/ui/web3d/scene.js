@@ -57,6 +57,7 @@ const state = {
   mouthWidth: 0.5,
   blink: 0.0,
   nextBlinkAt: 2.2,
+  blinkDurationOverride: 0,
   doubleBlinkPending: false,
   lookX: 0.0,
   lookY: 0.0,
@@ -3868,7 +3869,7 @@ function stepLiveness(nowS, dt) {
   const snapPose = lastPoseNowS < 0.0 || Math.abs(nowS - lastPoseNowS) > 0.25;
   lastPoseNowS = nowS;
   const moodP = getMoodProfile(state.mood);
-  const bDur = moodP.blinkDur || 0.13;
+  const bDur = state.blinkDurationOverride || moodP.blinkDur || 0.13;
 
   if (nowS >= state.nextBlinkAt) {
     const ph = nowS - state.nextBlinkAt;
@@ -3878,6 +3879,7 @@ function stepLiveness(nowS, dt) {
       state.blink = Math.sin(((ph - (bDur + 0.09)) / 0.12) * Math.PI);
     } else if (!state.doubleBlinkPending || ph >= (bDur + 0.21)) {
       state.blink = 0.0;
+      state.blinkDurationOverride = 0;
       // Event-level variation avoids a clockwork blink loop without introducing
       // per-frame randomness or disturbing expression transitions.
       const tired = state.mood === 'tired';
@@ -4236,6 +4238,7 @@ function _targetIdleFrameMs(nowMs) {
     || (state.aiState && state.aiState !== 'idle')
     || (state.beatLevel > 0.02)
     || (nowS < state.actionUntil)
+    || (nowS >= state.nextBlinkAt && nowS < state.nextBlinkAt + (state.blinkDurationOverride || 0.4))
     || (nowS < state.orbitHoldUntil)
     || (state.nodImpulse > 0.01)
     || (state.shakeImpulse > 0.01)
@@ -4403,6 +4406,14 @@ window.NoahAvatarAPI = {
     state.movePxPerSec = Math.max(0.0, Number(pxPerSec) || 0.0);
     _markActive();
   },
+  triggerBlink(duration = 0.18) {
+    if (!state.ready || state.sleeping || state.paused || state.blitMode) return false;
+    state.nextBlinkAt = performance.now() / 1000;
+    state.blinkDurationOverride = THREE.MathUtils.clamp(Number(duration) || 0.18, 0.12, 0.85);
+    state.doubleBlinkPending = false;
+    _markActive();
+    return true;
+  },
   triggerNod() {
     state.nodImpulse = 1.0;
     _markActive();
@@ -4522,6 +4533,7 @@ window.NoahAvatarAPI = {
       : 0;
     return {
       ready: state.ready,
+      blink: state.blink,
       webgl: state.webgl,
       error: state.error,
       mode: state.mode,
