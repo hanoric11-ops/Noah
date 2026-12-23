@@ -183,13 +183,24 @@ jobs:
           os.environ["NOAH_DATA_DIR"] = str(tmp)
           from noah.paths import set_data_dir_override
           set_data_dir_override(str(tmp))
+          import noah.remote as remote
           from noah.remote import RemoteServer, _Handler
+          remote.lan_ip_candidates = lambda: ["10.0.2.2"]  # Android emulator host alias
           from urllib.parse import urlsplit
           send_response = _Handler.send_response
           def _log_apk_probe(self, code, message=None):
               if (code == 200 and urlsplit(self.path).path == "/api/status"
                       and self.headers.get("X-Noah-Device-Id") == "emu-pixel"):
                   print("APK_LAN_STATUS_OK", flush=True)
+              if code == 200:
+                  path = urlsplit(self.path).path
+                  if path == "/api/mobile-pairing/exchange":
+                      print("APK_QR_EXCHANGE_OK", flush=True)
+                  if getattr(self, "_paired_mobile_token", ""):
+                      if path == "/api/status":
+                          print("APK_QR_STATUS_OK", flush=True)
+                      if path == "/":
+                          print("APK_QR_PAGE_OK", flush=True)
               return send_response(self, code, message)
           _Handler.send_response = _log_apk_probe
           srv = RemoteServer(port=8800, bus_url="ws://127.0.0.1:18765", token="emu-tok-038")
@@ -267,6 +278,10 @@ jobs:
             done
             "$ADB" exec-out screencap -p > emu_artifacts/emu_screen.png || true
 
+            python scripts/check_android_qr_pairing.py --adb "$ADB" \
+              --server-log emu_artifacts/remote_server.log --desktop-token emu-tok-038 \
+              --artifact emu_artifacts/ui_pairing.xml
+
             "$ADB" logcat -d -v time > emu_artifacts/logcat.txt
             if grep -E "FATAL EXCEPTION.*ru\.noah\.mobile|AndroidRuntime: FATAL EXCEPTION" emu_artifacts/logcat.txt; then
               echo "::error::Обнаружен крэш Android-приложения в logcat!"
@@ -284,7 +299,7 @@ jobs:
               cat emu_artifacts/remote_server.log;
               exit 1;
             }
-            echo "✅ NoahMobile.apk успешно прошёл проверку на живом Android 34 и подключился к RemoteServer по LAN." | tee emu_artifacts/status.txt
+            echo "✅ NoahMobile.apk успешно прошёл проверку на живом Android 34 и подключился к RemoteServer по LAN через ручной конфиг и одноразовую QR-ссылку." | tee emu_artifacts/status.txt
           } 2>&1 | tee emu_artifacts/step.log
           rc=${PIPESTATUS[0]}
           exit "$rc"
