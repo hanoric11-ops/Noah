@@ -537,7 +537,7 @@ function bindAuroraCompanion(root) {
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFShadowMap;
     overhead.castShadow = true;
-    const shadowSize = window.innerWidth <= 300 ? 512 : 1024;
+    const shadowSize = window.innerWidth <= 480 ? 512 : 1024;
     overhead.shadow.mapSize.set(shadowSize, shadowSize);
     Object.assign(overhead.shadow.camera, { left: -1.2, right: 1.2, top: 1.3, bottom: -1.25, near: 0.45, far: 6.4 });
     overhead.shadow.camera.updateProjectionMatrix();
@@ -546,8 +546,9 @@ function bindAuroraCompanion(root) {
     overhead.shadow.intensity = 0.70;
     root.traverse(obj => {
       if (!obj.isMesh || obj.material?.transparent) return;
-      const fineDetail = /seam|panel_line|grille_slot|fillet_line|AuroraVisor/i.test(obj.name);
-      obj.castShadow = !fineDetail;
+      // Tiny trim, pins and emissive facets do not contribute a useful
+      // silhouette to a 512px map. Keep them in the main color pass.
+      obj.castShadow = /ceramic.helmet|floating.capsule|tapered.fin|ceramic.audio.cover|neck.spindle|shoulder.socket/i.test(obj.name);
       obj.receiveShadow = obj !== visor;
     });
   }
@@ -2404,7 +2405,7 @@ function clipHasRealMotion(clip) {
   return false;
 }
 
-function buildClipController(animations, animMixer) {
+function buildClipController(animations, animMixer, authoredAurora = false) {
   if (!animations || !animations.length || !animMixer) return null;
   const byRole = {};
   const token = '(?:^|[|:/_.\\s-])';
@@ -2435,7 +2436,8 @@ function buildClipController(animations, animMixer) {
         const act = animMixer.clipAction(clip);
         // Short "sit" clips are commonly transition moves, not idles: play them once and hold the landed pose.
         const oneShot = ['wave', 'thumbs', 'yes', 'no', 'bow', 'think', 'stretch', 'look_around', 'present', 'crouch'].includes(role)
-          || (role === 'sit' && (clip.duration || 0) <= 1.2);
+          || (role === 'sit' && (clip.duration || 0) <= 1.2)
+          || (authoredAurora && role === 'sleep');
         if (oneShot) {
           act.setLoop(THREE.LoopOnce, 1);
           act.clampWhenFinished = true;
@@ -2483,7 +2485,7 @@ function buildClipController(animations, animMixer) {
       next.setEffectiveWeight(1.0);
       next.play();
       if (prev && prev !== next) {
-        prev.crossFadeTo(next, fadeS, true);
+        prev.crossFadeTo(next, fadeS, !authoredAurora);
       }
       ctrl.currentAction = next;
       ctrl.currentRole = role;
@@ -2718,7 +2720,7 @@ async function loadExternalModel(url, kindHint = 'auto') {
           let usedMixer = false;
           if (rawAnims.length > 0) {
             mixer = new THREE.AnimationMixer(activeRoot);
-            clipCtrl = buildClipController(rawAnims, mixer);
+            clipCtrl = buildClipController(rawAnims, mixer, Boolean(auroraRig));
             if (clipCtrl) {
               mixer.update(0.016);
               usedMixer = true;
@@ -3865,7 +3867,7 @@ function stepFaceExpression(nowS) {
   }
 }
 
-function stepLiveness(nowS, dt) {
+function stepLiveness(nowS, dt, elapsed = dt) {
   const snapPose = lastPoseNowS < 0.0 || Math.abs(nowS - lastPoseNowS) > 0.25;
   lastPoseNowS = nowS;
   const moodP = getMoodProfile(state.mood);
@@ -4061,7 +4063,9 @@ function stepLiveness(nowS, dt) {
   } else if (activeRoot) {
     if (mixer && clipCtrl) {
       let desired = 'idle';
-      if (nowS < clipCtrl.oneshotUntil && clipCtrl.currentRole) {
+      if (auroraRig && state.sleeping && clipCtrl.actions.sleep) {
+        desired = 'sleep';
+      } else if (nowS < clipCtrl.oneshotUntil && clipCtrl.currentRole) {
         desired = clipCtrl.currentRole;
       } else if (state.moveSpeed > 0.08 && clipCtrl.actions.walk) {
         desired = 'walk';
@@ -4084,12 +4088,12 @@ function stepLiveness(nowS, dt) {
         else if (actInfo.name === 'shake' && clipCtrl.actions.no) desired = 'no';
         else if (['bow', 'think', 'look_around', 'present', 'crouch'].includes(actInfo.name) && clipCtrl.actions[actInfo.name]) desired = actInfo.name;
       }
-      if (desired !== clipCtrl.currentRole && nowS >= clipCtrl.oneshotUntil) {
+      if (desired !== clipCtrl.currentRole && (nowS >= clipCtrl.oneshotUntil || (auroraRig && desired === 'sleep'))) {
         clipCtrl.play(desired, 0.24, 0.0);
       }
 
       if (glbRig && glbRig.bones) undoMixerAdditives(glbRig.bones);
-      mixer.update(dt);
+      mixer.update(auroraRig ? Math.min(.12, elapsed) : dt);
       const seatMotion = (glbRig && glbRig.isHumanoidRig)
         ? stepMixerSeatedLegs(glbRig.bones, nowS, dt, !clipCtrl.actions.sit)
         : { sitBlend: 0.0, perchBlend: 0.0, seatSway: 0.0, proceduralSeat: false };
@@ -4223,6 +4227,23 @@ function stepLiveness(nowS, dt) {
 
 let prevTime = performance.now();
 let smoothDt = 0.016;
+let animationFrame = null;
+function scheduleAnimationFrame() {
+  if (animationFrame === null && !state.paused && !state.blitMode) {
+    animationFrame = requestAnimationFrame(animate);
+  }
+}
+function syncAnimationFrame() {
+  if (state.paused || state.blitMode) {
+    if (animationFrame !== null) cancelAnimationFrame(animationFrame);
+    animationFrame = null;
+    return;
+  }
+  prevTime = performance.now();
+  state.frameCount = 0;
+  state.lastFpsTs = prevTime;
+  scheduleAnimationFrame();
+}
 function _markActive() {
   lastActivityMs = performance.now();
 }
@@ -4250,19 +4271,21 @@ function _targetIdleFrameMs(nowMs) {
   return activeMode ? 0 : ((nowS < state.pointerUntil) ? 31 : 45);
 }
 function animate(nowMs) {
+  animationFrame = null;
   if (state.paused || state.blitMode) return;
-  requestAnimationFrame(animate);
+  scheduleAnimationFrame();
   if (!state.webgl || !renderer) return;
   const minInterval = _targetIdleFrameMs(nowMs);
   if (minInterval > 0 && (nowMs - lastRenderStepMs) < minInterval) {
     return;
   }
   lastRenderStepMs = nowMs;
-  const rawDt = Math.min(0.05, Math.max(0.002, (nowMs - prevTime) / 1000));
+  const elapsed = Math.max(.002, (nowMs - prevTime) / 1000);
+  const rawDt = Math.min(.05, elapsed);
   prevTime = nowMs;
   smoothDt = smoothDt * 0.76 + rawDt * 0.24;
 
-  stepLiveness(nowMs / 1000, smoothDt);
+  stepLiveness(nowMs / 1000, smoothDt, elapsed);
   renderer.render(scene, camera);
 
   state.frameCount += 1;
@@ -4294,9 +4317,7 @@ window.NoahAvatarAPI = {
     if (state.blitMode === next) return;
     state.blitMode = next;
     prevTime = performance.now();
-    if (!next && !state.paused) {
-      requestAnimationFrame(animate);
-    }
+    syncAnimationFrame();
   },
   captureFrame() {
     if (!renderer || !canvas) return '';
@@ -4304,10 +4325,11 @@ window.NoahAvatarAPI = {
       const nowMs = performance.now();
       if (!state.paused && (state.blitMode || (nowMs - lastRenderStepMs >= 14))) {
         lastRenderStepMs = nowMs;
-        const rawDt = Math.min(0.05, Math.max(0.004, (nowMs - prevTime) / 1000));
+        const elapsed = Math.max(.004, (nowMs - prevTime) / 1000);
+        const rawDt = Math.min(.05, elapsed);
         prevTime = nowMs;
         smoothDt = smoothDt * 0.74 + rawDt * 0.26;
-        stepLiveness(nowMs / 1000, smoothDt);
+        stepLiveness(nowMs / 1000, smoothDt, elapsed);
         renderer.render(scene, camera);
       } else if (!state.blitMode) {
         renderer.render(scene, camera);
@@ -4323,10 +4345,7 @@ window.NoahAvatarAPI = {
     const next = Boolean(paused);
     if (state.paused === next) return;
     state.paused = next;
-    if (!next && !state.blitMode) {
-      prevTime = performance.now();
-      requestAnimationFrame(animate);
-    }
+    syncAnimationFrame();
   },
   setState(nextState) {
     if (nextState && STATE_HEX[nextState]) {
@@ -4373,7 +4392,13 @@ window.NoahAvatarAPI = {
     applyAccentColor();
   },
   setSleeping(sleeping = false) {
+    const entering = Boolean(sleeping) && !state.sleeping;
     state.sleeping = Boolean(sleeping);
+    if (entering && auroraRig && clipCtrl) {
+      clipCtrl.oneshotUntil = 0;
+      state.actionUntil = 0;
+      state.actionName = '';
+    }
     if (!state.sleeping && state.blink > 0.8) state.blink = 0.0;
     _markActive();
   },
@@ -4600,5 +4625,5 @@ if (initThree()) {
     buildFallbackBeacon();
     applyAccentColor();
   }
-  requestAnimationFrame(animate);
+  scheduleAnimationFrame();
 }

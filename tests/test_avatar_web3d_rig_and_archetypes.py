@@ -552,8 +552,18 @@ step(.02, 20);
 const forcedBlinkPeak = api.getStats().blink;
 step(.02, 23);
 const forcedBlinkEnd = api.getStats().blink;
+api.triggerAction('wave', 1.8);
+step(.02, 10);
+api.setSleeping(true);
+step(.02, 10);
+const interruptedForSleep = probe().clipCtrl.currentRole === 'sleep';
+step(.02, 70);
+const heldSleep = probe().clipCtrl.currentAction.paused;
+api.setSleeping(false);
+step(.02, 20);
+const wokeToIdle = probe().clipCtrl.currentRole === 'idle';
 const auroraProbe = { auroraStats, restGlow, speechGlow, gazeMotion, closedEye, wave, orbit,
-  blockedBlink, acceptedBlink, forcedBlinkPeak, forcedBlinkEnd };
+  blockedBlink, acceptedBlink, forcedBlinkPeak, forcedBlinkEnd, interruptedForSleep, heldSleep, wokeToIdle };
 
 const mixerFrameRoot = new THREE.Group();
 const mixerFrameBones = {};
@@ -733,6 +743,7 @@ console.log(JSON.stringify({
     assert all(stats["faceCapabilities"][key] for key in ("displayBlink", "speechCore", "emissiveVisor"))
     assert stats["mouthSource"] == "core-pulse" and not stats["autoRigged"]
     assert {"idle", "wave", "walk", "bow", "sit", "sleep"} <= set(stats["clips"])
+    assert aurora["interruptedForSleep"] and aurora["heldSleep"] and aurora["wokeToIdle"]
     assert aurora["blockedBlink"] and aurora["acceptedBlink"]
     assert aurora["forcedBlinkPeak"] > .98 and aurora["forcedBlinkEnd"] == 0
     assert aurora["closedEye"] < .15 and aurora["speechGlow"] > aurora["restGlow"] * 1.3

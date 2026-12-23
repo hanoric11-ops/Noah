@@ -20,3 +20,9 @@ speech-light check. Files are served without browser caching. Use
 Use the mouse, a horizontal touch drag, or arrow keys on the focused canvas
 to inspect other angles. Pause freezes the displayed pose; Download Frame
 saves a transparent WebP or PNG.
+
+Aurora's short sleep clip holds its last pose instead of looping. The viewer
+uses one animation-frame callback chain even when pause and capture mode are
+toggled together. Aurora's mixer advances with bounded elapsed time, while
+procedural input smoothing retains its shorter step. Only the major opaque
+forms cast into the Aurora shadow map; the fine trim remains rendered in color.
