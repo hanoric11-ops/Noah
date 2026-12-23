@@ -49,6 +49,9 @@ def test_default_avatar_is_local_multi_part_animated_geometry(tmp_path):
     for mesh in doc['meshes']:
         for part in mesh['primitives']:
             assert {'POSITION', 'NORMAL'} <= part['attributes'].keys()
+            material = doc['materials'][part['material']]
+            if 'metallicRoughnessTexture' in material.get('pbrMetallicRoughness', {}):
+                assert 'TEXCOORD_0' in part['attributes'], mesh['name']
             assert doc['accessors'][part['indices']]['count'] % 3 == 0
     output = tmp_path / 'generated.glb'
     build(output)

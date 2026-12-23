@@ -223,7 +223,7 @@ class GLB:
                                              3, target=34962)
         return nid
 
-    def capsule(self, name, parent, mat, center, radii, *, power=1, sides=56, rings=24):
+    def capsule(self, name, parent, mat, center, radii, *, power=1, sides=56, rings=24, uv=None):
         cx, cy, cz = center
         rx, ry, rz = radii
 
@@ -232,7 +232,7 @@ class GLB:
             r = signed_power(m.cos(angle), power)
             return (cx+rx*r*signed_power(m.cos(t), power), cy+ry*signed_power(m.sin(angle), power),
                     cz-rz*r*signed_power(m.sin(t), power))
-        return self.surface(name, parent, mat, fn, rings, sides)
+        return self.surface(name, parent, mat, fn, rings, sides, uv=uv)
 
     def tube(self, name, parent, mat, path, radius, *, steps=32, sides=12, taper=False):
         def fn(v, t):
@@ -365,13 +365,25 @@ def build(destination):
     for sign, side in ((-1, 'Left'), (1, 'Right')):
         g.node(f'AuroraEye{side}', display, offset=(sign*.205, -.085, .420))
         g.capsule(f'{side} audio housing gasket', head, seam, (sign*.566, -.015, -.027), (.084, .232, .171), power=.73)
-        g.capsule(f'{side} ceramic audio cover', head, ceramic, (sign*.591, -.015, -.023), (.066, .218, .151), power=.73)
-        g.capsule(f'{side} machined violet inset', head, satin, (sign*.634, -.013, -.020), (.028, .172, .114), power=.78, sides=42)
-        # Four fine acoustic slots on the cap. They are not visible through the visor.
+        g.capsule(f'{side} ceramic audio cover', head, ceramic, (sign*.591, -.015, -.023),
+                  (.066, .218, .151), power=.73, sides=48, rings=22,
+                  uv=lambda p: (.5+(p[2]+.023)/.31, .5+(p[1]+.015)/.45))
+        # Layer the side cartridge into the cover. Cutout silhouettes follow
+        # the capsule instead of floating in a single plane in side views.
+        def cartridge(label, material, x, width, height, depth):
+            g.capsule(f'{side} {label}', head, material, (sign*x, -.013, -.020),
+                      (width, height, depth), power=.73, sides=32, rings=15)
+        cartridge('audio cartridge shadow seal', seam, .628, .031, .180, .121)
+        cartridge('machined violet inset', satin, .645, .017, .162, .102)
         for line in range(4):
-            yy = -.060+line*.033
-            g.capsule(f'{side} grille slot {line+1}', head, seam, (sign*.659, yy, -.021),
-                      (.004, .005, .050), sides=24, rings=12)
+            dy = (line-1.5)*.031
+            half_length = .041 + .007*(1-abs(dy)/.050)
+            face_x = .645+.017*(1-(abs(dy)/.162)**2)**.5
+            g.capsule(f'{side} grille slot {line+1}', head, seam, (sign*(face_x-.001), -.013+dy, -.020),
+                      (.003, .0042, half_length), power=.78, sides=24, rings=12)
+        for vertical in (-1, 1):
+            g.capsule(f'{side} cartridge retaining pin {vertical}', head, edge,
+                      (sign*.657, -.013+vertical*.116, -.020), (.003, .009, .009), sides=20, rings=10)
         # Two fine front-to-back panel cuts on the top shell and a side return.
         def service_cut(v, sign=sign):
             x, y, z = helmet(.26+.694*v, m.pi/2-sign*.56)
