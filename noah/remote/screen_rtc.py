@@ -3,7 +3,16 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import sys
 import threading
+
+
+def screen_rtc_unavailable_reason() -> str:
+    """Describe the intentional limitation of the Windows distribution."""
+    if sys.platform == "win32" and getattr(sys, "frozen", False):
+        return ("Прямой эфир и управление недоступны в установочной версии Windows. "
+                "Для них запустите Ноя из исходников с зависимостями WebRTC.")
+    return ""
 
 
 def lan_offer(sdp: str, peer: str, *, control: bool = False) -> str:

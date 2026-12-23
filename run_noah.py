@@ -700,7 +700,18 @@ def _run_smoke_check(report: _Path | None = None) -> int:
                 catalog_errors.append(f"Invalid skill: {name}")
     except Exception as exc:
         catalog_errors.append(f"Catalog check failed: {exc}")
-    failed = bool(missing_mods or missing_res or catalog_errors)
+    qr_error = ""
+    try:
+        from io import BytesIO
+        import qrcode
+
+        image = BytesIO()
+        qrcode.make("noah-smoke-check").save(image, format="PNG")
+        if not image.getvalue().startswith(b"\x89PNG\r\n\x1a\n"):
+            qr_error = "QR renderer did not produce a PNG"
+    except Exception as exc:
+        qr_error = f"QR rendering failed: {type(exc).__name__}"
+    failed = bool(missing_mods or missing_res or catalog_errors or qr_error)
     lines = ["SMOKE FAIL" if failed else f"SMOKE OK: Noah v{_NOAH_VERSION}"]
     if missing_mods:
         lines.append("Missing modules: " + "; ".join(missing_mods))
@@ -708,6 +719,8 @@ def _run_smoke_check(report: _Path | None = None) -> int:
         lines.append("Missing resources: " + "; ".join(missing_res))
     if catalog_errors:
         lines.append("Catalog errors: " + "; ".join(catalog_errors))
+    if qr_error:
+        lines.append(qr_error)
     text = "\n".join(lines) + "\n"
     if report is not None:
         # PyInstaller's windowed bootloader can leave sys.stdout unset even

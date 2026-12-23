@@ -1,6 +1,8 @@
 import concurrent.futures
 import http.client
 import json
+
+import pytest
 from urllib.parse import parse_qs, urlsplit
 
 from noah.remote import RemoteServer, _RemoteState
@@ -23,7 +25,8 @@ def test_pairing_rotates_expires_and_is_consumed_once():
     assert not pairing.accepts(tokens[0])
 
 
-def test_mobile_qr_loopback_has_no_owner_token_and_only_mobile_routes(monkeypatch, tmp_path):
+@pytest.mark.parametrize("windows_package", [False, True])
+def test_mobile_qr_loopback_has_no_owner_token_and_only_mobile_routes(monkeypatch, tmp_path, windows_package):
     monkeypatch.setattr("noah.remote_share.app_data_dir", lambda: tmp_path)
     monkeypatch.setattr(_RemoteState, "start", lambda self: None)
     monkeypatch.setattr(_RemoteState, "stop", lambda self: None)
@@ -48,6 +51,12 @@ def test_mobile_qr_loopback_has_no_owner_token_and_only_mobile_routes(monkeypatc
     try:
         server.start()
         assert request("/api/mobile-pairing/issue", body={})[0] == 401
+        if windows_package:
+            reason = "Screen unavailable in this Windows package"
+            monkeypatch.setattr("noah.remote.screen_rtc.screen_rtc_unavailable_reason", lambda: reason)
+            for grant in ({"screen": True}, {"control": True}):
+                status, raw = request("/api/mobile-pairing/issue", token="fixture-owner-token", body=grant)
+                assert status == 409 and json.loads(raw) == {"ok": False, "error": reason}
         status, raw = request("/api/mobile-pairing/issue", token="fixture-owner-token", body={})
         assert status == 200 and "fixture-owner-token" not in raw
         uri = urlsplit(json.loads(raw)["uri"])

@@ -122,7 +122,7 @@ jobs:
         run: |
           echo "NOAH_DATA_DIR=$RUNNER_TEMP/noah-data" >> "$GITHUB_ENV"
           python -m pip install --upgrade pip
-          pip install -r requirements.txt || pip install requests websockets send2trash psutil mss Pillow PySide6 sounddevice numpy onnxruntime ruaccent
+          pip install -r requirements.txt || pip install requests websockets send2trash psutil mss Pillow 'qrcode>=8.2,<9' PySide6 sounddevice numpy onnxruntime ruaccent
           pip install pytest pyflakes python-docx openpyxl python-pptx pypdf
 
       - name: Windows Aurora navigation and settings persistence

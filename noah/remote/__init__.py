@@ -3282,6 +3282,10 @@ class _Handler(BaseHTTPRequestHandler):
             if control and not pairing.screen_allowed(token, control=True):
                 self._json(403, {"ok": False, "message": "Требуется отдельный QR для управления ПК."})
                 return
+            from noah.remote.screen_rtc import screen_rtc_unavailable_reason
+            if reason := screen_rtc_unavailable_reason():
+                self._json(409, {"ok": False, "message": reason})
+                return
             try:
                 answer = self.state.screen_rtc.answer(body["sdp"], self.client_address[0],
                                                       lambda: pairing.screen_allowed(token),
@@ -3308,6 +3312,13 @@ class _Handler(BaseHTTPRequestHandler):
                 self.state.mobile_pairing.revoke_all()
                 self._json(200, {"ok": True})
                 return
+            control = body.get("control") is True
+            screen = body.get("screen") is True or control
+            if screen:
+                from noah.remote.screen_rtc import screen_rtc_unavailable_reason
+                if reason := screen_rtc_unavailable_reason():
+                    self._json(409, {"ok": False, "error": reason})
+                    return
             from ipaddress import IPv4Address, IPv4Network
             networks = tuple(IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
             hosts = [host for host in lan_ip_candidates() if ":" not in host
@@ -3315,9 +3326,6 @@ class _Handler(BaseHTTPRequestHandler):
             if not hosts:
                 self._json(409, {"ok": False, "error": "Не найден LAN-адрес ПК. Подключитесь к Wi-Fi или Ethernet."})
                 return
-            screen = isinstance(body, dict) and body.get("screen") is True
-            control = isinstance(body, dict) and body.get("control") is True
-            screen = screen or control
             code, seconds = self.state.mobile_pairing.issue(screen=screen, control=control)
             fields = {"pair": code, "lan": f"{hosts[0]}:{self.server.server_port}"}
             from noah.remote.relay_client import external_api_relay_base

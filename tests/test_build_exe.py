@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "build_exe.py"
 
@@ -290,6 +292,15 @@ def test_runtime_smoke_rejects_incomplete_packaged_catalog(tmp_path, monkeypatch
     (folder / 'SKILL.md').write_text('---\nname: example\ndescription: test\n---\nBody', encoding='utf-8')
     assert run_noah._run_smoke_check(report) == 0
     assert report.read_text(encoding="utf-8").startswith("SMOKE OK:")
+    import qrcode
+
+    def unavailable(_value):
+        raise ImportError("fixture-private-detail")
+
+    monkeypatch.setattr(qrcode, "make", unavailable)
+    assert run_noah._run_smoke_check(report) == 1
+    text = report.read_text(encoding="utf-8")
+    assert "QR rendering failed: ImportError" in text and "fixture-private-detail" not in text
 
 
 def test_windows_and_source_release_ignore_build_machine_config(tmp_path, monkeypatch):

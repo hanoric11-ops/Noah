@@ -2895,3 +2895,20 @@ def test_mobile_qr_dialog_renders_a_real_qr_pixmap(panel, monkeypatch, caption, 
     assert observed and observed[0][0] == observed[0][1] >= 180
     click("Остановить экран и управление")
     assert requests[-1] == ("revoke-screen", {})
+
+
+def test_mobile_qr_windows_without_webrtc_keeps_basic_pairing_available(monkeypatch):
+    from PySide6.QtWidgets import QLabel, QPushButton
+
+    reason = "Прямой эфир и управление недоступны в установочной версии Windows."
+    monkeypatch.setattr("noah.remote.screen_rtc.screen_rtc_unavailable_reason", lambda: reason)
+    with _open_panel() as (p, _app):
+        p._aurora_buttons["settings"].click()
+        p._settings_tabs.setCurrentIndex(1)
+        tab = p._settings_tabs.currentWidget()
+        buttons = {b.text(): b for b in tab.findChildren(QPushButton)}
+        for caption in ("QR с прямым эфиром (10 мин)", "QR с управлением ПК (10 мин)"):
+            assert not buttons[caption].isEnabled() and buttons[caption].toolTip() == reason
+        for caption in ("Подключить телефон по QR", "Остановить экран и управление", "Отключить QR-телефоны"):
+            assert buttons[caption].isEnabled()
+        assert any(label.text() == reason and label.isVisibleTo(p) for label in tab.findChildren(QLabel))

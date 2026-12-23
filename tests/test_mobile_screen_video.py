@@ -9,7 +9,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from noah.remote.screen_rtc import ScreenRTC, lan_offer
+from noah.remote.screen_rtc import ScreenRTC, lan_offer, screen_rtc_unavailable_reason
+
+
+@pytest.mark.parametrize("platform,frozen,blocked", [("win32", True, True), ("win32", False, False),
+                                                    ("linux", False, False)])
+def test_screen_rtc_distribution_limit(monkeypatch, platform, frozen, blocked):
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "platform", platform)
+        patch.setattr(sys, "frozen", frozen, raising=False)
+        reason = screen_rtc_unavailable_reason()
+    assert bool(reason) is blocked
 
 
 def test_ice_offer_is_pinned_to_lan_peer():

@@ -274,6 +274,14 @@ class _PanelSettingsMixin:
         mobile_row.addWidget(btn_stop_screen_mobile)
         mobile_row.addWidget(btn_revoke_mobile)
         frl.addRow("Подключение телефона:", mobile_row)
+        from noah.remote.screen_rtc import screen_rtc_unavailable_reason
+        if screen_reason := screen_rtc_unavailable_reason():
+            for button in (btn_screen_mobile, btn_control_mobile):
+                button.setEnabled(False)
+                button.setToolTip(screen_reason)
+            screen_note = QLabel(screen_reason)
+            screen_note.setWordWrap(True)
+            frl.addRow(screen_note)
         self.lbl_relay_status = QLabel("Статус релея: выключен (резерв — Telegram Bot API).")
         self.lbl_relay_status.setObjectName("pageSub")
         self.lbl_relay_status.setWordWrap(True)
