@@ -59,7 +59,7 @@ turn.listen({host:'127.0.0.1', port:Number(process.argv[3])});
         process.wait(timeout=5)
 
 
-@pytest.mark.parametrize("control,live_turn", [(False, False), (True, False), (True, True)], indirect=["live_turn"])
+@pytest.mark.parametrize("control,live_turn", [(False, False), (True, False), (False, True), (True, True)], indirect=["live_turn"])
 def test_receives_rtc_video_frames_and_revocation_stops_track(monkeypatch, control, live_turn):
     aiortc = pytest.importorskip("aiortc")
     pytest.importorskip("PIL.Image")
@@ -86,7 +86,13 @@ def test_receives_rtc_video_frames_and_revocation_stops_track(monkeypatch, contr
     mouse = FakeMouse()
     keyboard = SimpleNamespace(type=lambda text: events.append(("text", text)))
     controller = ScreenInput(mouse, keyboard, SimpleNamespace(left="left"), None)
-    monkeypatch.setattr(ScreenInput, "create", classmethod(lambda cls: controller))
+    input_backends = []
+
+    def create_input(_cls):
+        input_backends.append(controller)
+        return controller
+
+    monkeypatch.setattr(ScreenInput, "create", classmethod(create_input))
 
     async def run():
         turn, ice = live_turn or (None, None)
@@ -111,6 +117,8 @@ def test_receives_rtc_video_frames_and_revocation_stops_track(monkeypatch, contr
                                              (lambda: consent[0]) if control else None, turn=turn)
             if turn:
                 assert "typ relay" in answer["sdp"] and "typ host" not in answer["sdp"]
+            assert ("m=application " in answer["sdp"]) is control
+            assert input_backends == ([controller] if control else [])
             await pc.setRemoteDescription(aiortc.RTCSessionDescription(**answer))
             track = await asyncio.wait_for(track_ready, 3)
             frames = [await asyncio.wait_for(track.recv(), 3) for _ in range(5)]
