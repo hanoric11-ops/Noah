@@ -145,6 +145,11 @@ def test_windowed_worker_recovers_inherited_stdio_handles(tmp_path):
 
 
 def test_evolution_engine_cycle_runs_in_profile_bound_child(tmp_path, monkeypatch):
+    # Simulate a non-UTF-8 pipe even on Linux; Windows normally uses its locale.
+    import noah.selfdev_evolution_core as core_module
+    monkeypatch.setattr(core_module, "_ALLOWED_ENV", (*core_module._ALLOWED_ENV, "PYTHONIOENCODING"))
+    monkeypatch.setenv("PYTHONIOENCODING", "ascii")
+
     from noah.mind import Mind
     from noah.mind.memory import KnowledgeStore
     from noah.selfdev_evolution_core import SelfDevEvolutionCoreClient
