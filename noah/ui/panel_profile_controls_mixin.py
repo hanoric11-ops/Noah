@@ -109,8 +109,14 @@ class _PanelProfileControlsMixin:
 
     def _set_profile(self, name, known=None, user_name="") -> None:
         """Обновляет кнопки/чипы после смены профиля (или при старте)."""
+        old_profile = self._profile_v
         if name:
             self._profile_v = str(name)
+        if old_profile != self._profile_v and hasattr(self, "_aurora_pinned_pages"):
+            self._aurora_pin_editor.menu().close()
+            self._aurora_recent_pages.clear()
+            self._refresh_recent_aurora_tools()
+            self._restore_aurora_pins()
         if known:
             self._profiles_known = [str(k) for k in known]
         # панель хранит свой cfg — синхронизируем активный профиль для сохранений

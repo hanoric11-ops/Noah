@@ -2575,3 +2575,125 @@ def test_aurora_memory_workbench(panel, monkeypatch):
         p._reset_memory_for_profile()
         p._mem_digest_period.setCurrentIndex(0)
         p._apply_ui_language(locale)
+
+
+def test_aurora_pinned_sections_are_shared_by_start_and_tools_but_not_profiles(panel, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QPushButton
+    from noah.ui import panel_shell_controls_mixin as shell
+
+    p, app = panel
+    monkeypatch.setattr(shell, "app_data_dir", lambda: tmp_path)
+    p._restore_aurora_pins()
+    assert not p._aurora_pinned_pages
+    p.show()
+    p._focus_aurora_start()
+    p.input.setText("Черновик не отправлять")
+    catalog_entry = next(button for button in p._aurora_welcome_page.findChildren(QPushButton)
+                         if button.text() == p._aurora_text("aurora.tools"))
+    before = len(p.bus.sent)
+    catalog_entry.click()
+    assert p.stack.currentIndex() == p.PAGE_AURORA_TOOLS
+    assert p.input.text() == "Черновик не отправлять"
+    assert not p.bus.sent[before:]
+
+    menu = p._aurora_pin_editor.menu()
+    p._populate_aurora_pin_menu(menu)
+    item = next(action for entry in menu.actions() if entry.menu()
+                for action in entry.menu().actions()
+                if action.text() == p._aurora_tool_buttons[p.PAGE_FILES].text())
+    item.trigger()
+    assert p._aurora_pinned_pages == [p.PAGE_FILES]
+    for page in (p.PAGE_PROJECTS, p.PAGE_MEMORY, p.PAGE_REMIND):
+        assert p._set_aurora_tool_pinned(page, True)
+    assert not p._set_aurora_tool_pinned(p.PAGE_STUDIO, True)
+    assert p._set_aurora_tool_pinned(p.PAGE_FILES, True)
+    assert p._aurora_pinned_pages == [p.PAGE_FILES, p.PAGE_PROJECTS, p.PAGE_MEMORY, p.PAGE_REMIND]
+    settings, key = p._aurora_pin_storage()
+    assert settings.value(key)[0] == "nav.files"
+
+    search = p._aurora_tools_search
+    all_results = p._aurora_tools_count.text()
+    search.setText(p._aurora_tool_buttons[p.PAGE_FILES].text())
+    assert p._aurora_pinned_tools[0].isHidden()
+    assert p._matching_aurora_tools() == [p._aurora_tool_buttons[p.PAGE_FILES]]
+    search.clear()
+    assert not p._aurora_pinned_tools[0].isHidden()
+    assert p._aurora_tools_count.text() == all_results
+
+    p._focus_aurora_start()
+    app.processEvents()
+    group, buttons = p._aurora_pinned_welcome
+    assert group.isVisible() and all(button.isVisible() for button in buttons)
+    buttons[0].click()
+    assert p.stack.currentIndex() == p.PAGE_FILES and p.input.text() == "Черновик не отправлять"
+    p._set_profile("Work/A")
+    assert not p._aurora_pinned_pages and not p._aurora_recent_pages and group.isHidden()
+    assert p._set_aurora_tool_pinned(p.PAGE_STUDIO, True)
+    p._set_profile("work/a")
+    assert not p._aurora_pinned_pages
+    p._set_profile("Work/A")
+    assert p._aurora_pinned_pages == [p.PAGE_STUDIO]
+    p._apply_ui_language("en")
+    assert buttons[0].text() == p._aurora_tool_buttons[p.PAGE_STUDIO].text()
+    p._populate_aurora_pin_menu(menu)
+    remove = next(entry.menu() for entry in menu.actions()
+                  if entry.text() == p._aurora_text("aurora.unpin_tool"))
+    remove.actions()[0].trigger()
+    assert not p._aurora_pinned_pages
+    p._restore_aurora_pins()
+    assert not p._aurora_pinned_pages
+
+
+def test_aurora_tools_keyboard_moves_between_results_without_accidental_open(panel):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    p, app = panel
+    p.show()
+    p._focus_aurora_tools()
+    app.processEvents()
+    search = p._aurora_tools_search
+    search.clear()
+    first, second = p._matching_aurora_tools()[:2]
+    QTest.keyClick(search, Qt.Key_Return)
+    assert p.stack.currentIndex() == p.PAGE_AURORA_TOOLS and first.hasFocus()
+    QTest.keyClick(first, Qt.Key_Down)
+    assert second.hasFocus()
+    QTest.keyClick(second, Qt.Key_Up)
+    assert first.hasFocus()
+    QTest.keyClick(first, Qt.Key_Up)
+    assert search.hasFocus()
+    QTest.keyClick(search, Qt.Key_Down)
+    assert first.hasFocus()
+    QTest.keyClick(first, Qt.Key_Escape)
+    assert search.hasFocus()
+
+
+def test_aurora_pinned_welcome_wraps_at_normal_and_large_ui_scales(panel, monkeypatch, tmp_path):
+    from noah.ui import panel_shell_controls_mixin as shell
+    from noah.ui.theme import make_qss
+
+    p, app = panel
+    monkeypatch.setattr(shell, "app_data_dir", lambda: tmp_path)
+    p._restore_aurora_pins()
+    for page in (p.PAGE_FILES, p.PAGE_PROJECTS, p.PAGE_REMIND, p.PAGE_MEMORY):
+        assert p._set_aurora_tool_pinned(page, True)
+    p.show()
+    p._focus_aurora_start()
+    scroll = p._aurora_welcome_page
+    for scale in (100, 125):
+        p._ui_scale = scale
+        p.setStyleSheet(make_qss(scale))
+        size = (round(860 * scale / 100), round(560 * scale / 100))
+        p.setMinimumSize(*size)
+        p.resize(*size)
+        for language in ("ru", "de"):
+            p._apply_ui_language(language)
+            app.processEvents()
+            for label in (p._aurora_greeting, p._aurora_welcome_hint):
+                assert label.height() >= label.heightForWidth(label.width()), (scale, language)
+            row, buttons = p._aurora_pinned_welcome
+            scroll.ensureWidgetVisible(buttons[-1])
+            app.processEvents()
+            assert all(button.geometry().right() < row.width() for button in buttons)
+            assert scroll.viewport().rect().contains(buttons[-1].mapTo(scroll.viewport(), buttons[-1].rect().center()))
