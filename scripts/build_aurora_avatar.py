@@ -112,26 +112,27 @@ class GLB:
         return self.add('textures', {'source': image})
 
     def eye_emission(self):
-        """Two luminous arcs with rounded endpoints and a soft phosphor bloom."""
-        w, h = 384, 256
+        """A mip-safe atlas of drawn open, half-open and closed phosphor eyes."""
+        w, h = 384, 192
         pixels = bytearray()
-        for j in range(h):
-            pixels.append(0)
-            y = .38 - .76*(j+.5)/h
-            for i in range(w):
-                x = 1.10*(i+.5)/w-.55
-                dx = abs(abs(x)-.205)
-                py = y+.085
-                angle = min(m.pi-.09, max(.09, m.atan2(py/.083, dx/.094)))
-                distance = m.hypot(dx-.094*m.cos(angle), py-.083*m.sin(angle))
-                core = m.exp(-0.5*(distance/.0072)**2)
-                bloom = m.exp(-0.5*(distance/.022)**2)
-                spread = m.exp(-0.5*(distance/.045)**2)
-                linear = (.62*core+.082*bloom+.014*spread, .36*core+.035*bloom+.006*spread,
-                          .95*core+.184*bloom+.035*spread)
-                rgb = [round(255*min(1., 12.92*c if c < .0031308 else 1.055*c**(1/2.4)-.055)) for c in linear]
-                pixels.extend((*rgb, 255))
-        return self.png(w, h, pixels)
+        for rise, brightness in ((.082, 1.), (.039, .83), (.006, .59), (0., 0.)):
+            for j in range(h):
+                pixels.append(0)
+                y = .38 - .76*(j+.5)/h
+                for i in range(w):
+                    x = 1.10*(i+.5)/w-.55
+                    dx = abs(abs(x)-.202)
+                    py = y+.092
+                    angle = min(m.pi-.07, max(.07, m.atan2(py/max(.01, rise), dx/.091)))
+                    distance = m.hypot(dx-.091*m.cos(angle), py-rise*m.sin(angle))
+                    core = brightness*m.exp(-0.5*(distance/.0075)**2)
+                    bloom = brightness*m.exp(-0.5*(distance/.021)**2)
+                    spread = brightness*m.exp(-0.5*(distance/.041)**2)
+                    linear = (.62*core+.081*bloom+.015*spread, .37*core+.033*bloom+.006*spread,
+                              .95*core+.175*bloom+.036*spread)
+                    rgb = [round(255*min(1., 12.92*c if c < .0031308 else 1.055*c**(1/2.4)-.055)) for c in linear]
+                    pixels.extend((*rgb, 255))
+        return self.png(w, h*4, pixels)
 
     def display_tint(self):
         """Soft optical tint with a desaturated reflection near the top of the glass."""
@@ -177,7 +178,7 @@ class GLB:
         ]})
         return self.node(name, parent, mesh=mesh)
 
-    def surface(self, name, parent, mat, fn, rings=28, sides=72, shade=None, uv=None):
+    def surface(self, name, parent, mat, fn, rings=28, sides=72, shade=None, uv=None, uv_emission=None):
         points, normals, faces = [], [], []
         delta = .0002
         for i in range(rings+1):
@@ -196,6 +197,8 @@ class GLB:
         attrs = self.doc['meshes'][self.doc['nodes'][nid]['mesh']]['primitives'][0]['attributes']
         if uv:
             attrs['TEXCOORD_0'] = self.accessor([uv(point) for point in points], 2, target=34962)
+        if uv_emission:
+            attrs['TEXCOORD_1'] = self.accessor([uv_emission(point) for point in points], 2, target=34962)
         if shade:
             attrs['COLOR_0'] = self.accessor([shade(point, normal) for point, normal in zip(points, normals)],
                                              3, target=34962)
@@ -251,8 +254,8 @@ def quat(axis, angle):
 
 def build(destination):
     g = GLB()
-    ceramic = g.material('Lavender pearlescent ceramic', 'b5a4db', .28, .36, coat=.46)
-    body_mat = g.material('Periwinkle pearlescent chassis', 'ad98d7', .33, .39, coat=.42)
+    ceramic = g.material('Lavender pearlescent ceramic', 'b69cdf', .29, .37, coat=.43)
+    body_mat = g.material('Periwinkle pearlescent chassis', '9f8bc9', .30, .43, coat=.38)
     arm_mat = g.material('Muted lilac fin ceramic', 'b098cd', .28, .35, coat=.5)
     seam = g.material('Dark violet panel gaskets', '654b88', .47, .46)
     satin = g.material('Anodized titanium', '453653', .67, .32, coat=.27)
@@ -260,8 +263,8 @@ def build(destination):
     glass = g.material('Smoked indigo glass with embedded emissive display', 'ffffff', .12, .38,
                        coat=.28, glow=('ffffff', 2.25))
     g.doc['materials'][glass]['pbrMetallicRoughness']['baseColorTexture'] = {'index': g.display_tint()}
-    g.doc['materials'][glass]['emissiveTexture'] = {'index': g.eye_emission()}
-    g.doc['materials'][glass]['extras'] = {'eyePivotV': (.38+.085)/.76, 'displayEyes': 'emissive-map'}
+    g.doc['materials'][glass]['emissiveTexture'] = {'index': g.eye_emission(), 'texCoord': 1}
+    g.doc['materials'][glass]['extras'] = {'eyeAtlasStride': .25, 'eyeAtlasPoses': 3}
     inset = g.material('Chest medallion amethyst', '65446e', .52, .39, coat=.49)
     edge = g.material('Polished rose titanium trim', 'bd89b1', .55, .24, coat=.5)
     core_halo = g.glow_material((255, 171, 111))
@@ -302,14 +305,14 @@ def build(destination):
         power = .82-.18*v
         x = rx*signed_power(m.cos(angle), power)
         upper = max(0., m.sin(angle))
-        crown = .10 * (1-v)**.5 * (abs(x)/rx)**1.65 * upper
+        crown = .135 * (1-v)**.55 * (abs(x)/rx)**1.55 * upper
         return (x, cy+ry*signed_power(m.sin(angle), power)-crown, z)
 
     def shell_shade(point, normal):
         x, y, z = point
         lower = max(0., -y/.5)
         side = abs(x)/.6
-        return (.94-.22*lower, .90-.27*lower-.12*side, 1.0-.07*lower)
+        return (.96-.15*lower, .89-.21*lower-.10*side, 1.0-.04*lower)
 
     g.surface('Continuous ceramic helmet and display lip', head, ceramic, helmet, 54, 96, shade=shell_shade)
 
@@ -324,7 +327,8 @@ def build(destination):
     g.surface('Inset charcoal display gasket', display, bezel,
               lambda v, a: visor(v, a, border=True), 26, 96)
     g.surface('AuroraVisor', display, glass, visor, 36, 120,
-              uv=lambda pt: (.5+pt[0]/1.10, .5-pt[1]/.76))
+              uv=lambda pt: (.5+pt[0]/1.10, .5-pt[1]/.76),
+              uv_emission=lambda pt: (.5+pt[0]/1.10, (.5-pt[1]/.76)*.25))
 
     # Named pivots are reference marks only; the eyes are pixels on the curved glass.
     for sign, side in ((-1, 'Left'), (1, 'Right')):
@@ -376,7 +380,12 @@ def build(destination):
         arm = g.node(f'AuroraArm{side}', chassis, offset=(sign*.334, .755, -.014), rotation=quat(2, sign*.32))
         arms.append(arm)
         g.capsule(f'{side} shoulder pivot', arm, satin, (0, -.029, -.018), (.075, .080, .085), sides=40)
-        g.capsule(f'{side} tapered fin', arm, arm_mat, (sign*.022, -.195, .027), (.107, .235, .113), power=.93)
+        def fin(v, angle, sign=sign):
+            a = (v-.5)*m.pi
+            y = -.198+.235*m.sin(a)
+            r = m.cos(a)**.92 * (1+.13*m.sin(a))
+            return sign*(.023+.030*(.5-v))+.103*r*m.cos(angle), y, .024-.105*r*m.sin(angle)
+        g.surface(f'{side} tapered fin', arm, arm_mat, fin, 28, 60)
         g.capsule(f'{side} articulated liner', arm, seam, (-sign*.048, -.173, -.020), (.051, .154, .083), sides=40)
 
         def fin_seam(v, sign=sign):

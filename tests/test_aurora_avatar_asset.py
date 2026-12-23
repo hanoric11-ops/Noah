@@ -38,7 +38,8 @@ def test_default_avatar_is_local_multi_part_animated_geometry(tmp_path):
     visor = doc['meshes'][by_name['AuroraVisor']['mesh']]['primitives'][0]
     glass = doc['materials'][visor['material']]
     assert 'TEXCOORD_0' in visor['attributes'] and 'emissiveTexture' in glass
-    assert .58 < glass['extras']['eyePivotV'] < .65
+    assert glass['emissiveTexture']['texCoord'] == 1 and 'TEXCOORD_1' in visor['attributes']
+    assert glass['extras'] == {'eyeAtlasStride': .25, 'eyeAtlasPoses': 3}
     bounds = doc['accessors'][visor['attributes']['POSITION']]
     assert 0 < bounds['max'][2] - bounds['min'][2] < .035
     assert any('crown panel seam' in name for name in nodes)

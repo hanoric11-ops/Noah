@@ -452,6 +452,32 @@ function disposeObject(obj) {
   });
 }
 
+function attachAuroraBlink(material) {
+  const closure = { value: 0 };
+  const stride = material.userData.eyeAtlasStride;
+  if (stride !== 0.25 || !material.emissiveMap) return closure;
+  material.onBeforeCompile = shader => {
+    shader.uniforms.auroraBlink = closure;
+    shader.fragmentShader = 'uniform float auroraBlink;\n' + shader.fragmentShader.replace(
+      '#include <emissivemap_fragment>',
+      `#ifdef USE_EMISSIVEMAP
+        // Sample two artist-defined poses at fixed scale. A blink never squeezes
+        // texels or changes derivatives, keeping mip levels stable.
+        float pose = clamp(auroraBlink, 0.0, 1.0) * 2.0;
+        float lower = min(floor(pose), 1.0);
+        vec2 uvA = vEmissiveMapUv + vec2(0.0, lower * 0.25);
+        vec2 uvB = uvA + vec2(0.0, 0.25);
+        float blend = smoothstep(0.0, 1.0, pose - lower);
+        totalEmissiveRadiance *= mix(texture2D(emissiveMap, uvA).rgb,
+                                     texture2D(emissiveMap, uvB).rgb, blend);
+      #endif`
+    );
+  };
+  material.customProgramCacheKey = () => 'aurora-visor-atlas-v1';
+  material.needsUpdate = true;
+  return closure;
+}
+
 function bindAuroraCompanion(root) {
   const gaze = root.getObjectByName('AuroraGaze');
   const eyes = ['AuroraEyeLeft', 'AuroraEyeRight'].map(name => root.getObjectByName(name));
@@ -472,7 +498,8 @@ function bindAuroraCompanion(root) {
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFShadowMap;
     overhead.castShadow = true;
-    overhead.shadow.mapSize.set(1024, 1024);
+    const shadowSize = window.innerWidth <= 300 ? 512 : 1024;
+    overhead.shadow.mapSize.set(shadowSize, shadowSize);
     Object.assign(overhead.shadow.camera, { left: -1.2, right: 1.2, top: 1.3, bottom: -1.25, near: 0.45, far: 6.4 });
     overhead.shadow.camera.updateProjectionMatrix();
     overhead.shadow.normalBias = 0.010;
@@ -489,7 +516,8 @@ function bindAuroraCompanion(root) {
   const lowerRim = new THREE.PointLight(0xff9b78, 0.38, 1.85, 2);
   lowerRim.position.set(.92, .30, -.10);
   lighting.add(lavender, sunset, overhead, overhead.target, chestLight, lowerRim);
-  visor.material.envMapIntensity = 0.55;
+  visor.material.envMapIntensity = 0.45;
+  const blink = attachAuroraBlink(visor.material);
 
   const glowTexture = makeAuraParticleTexture();
   if (glowTexture) proceduralTextures.push(glowTexture);
@@ -509,25 +537,16 @@ function bindAuroraCompanion(root) {
     }
   }
   scene.add(lighting);
-  return { gaze, eyes, core, visor, lighting, overhead, chestLight, glows,
+  return { gaze, eyes, core, visor, blink, lighting, overhead, chestLight, glows,
            coreWorld: new THREE.Vector3(), baseGlow: core.material.emissiveIntensity };
 }
 
 function stepAuroraCompanion(nowS, dt) {
   if (!auroraRig) return;
-  const { gaze, eyes, core, visor, chestLight, coreWorld, baseGlow, glows } = auroraRig;
-  const open = state.sleeping ? 0.085 : 1 - 0.92 * state.blink;
-  const smile = state.emotion === 'happy' ? 1.12 : 1;
-  const eyeHeight = Math.max(0.07, open * smile);
-  for (const eye of eyes) eye.scale.y = eyeHeight;
-  const screen = visor.material.emissiveMap;
-  if (screen) {
-    // Warp only the light mapped on the glass; no floating meshes or eye cards.
-    const pivot = visor.material.userData.eyePivotV ?? 0.612;
-    screen.repeat.y = 1 / eyeHeight;
-    screen.offset.y = pivot * (1 - screen.repeat.y);
-    visor.material.emissiveIntensity = (state.sleeping ? 1.05 : 2.25) * (1 + 0.20 * state.proactivePulse);
-  }
+  const { gaze, eyes, core, visor, blink, chestLight, coreWorld, baseGlow, glows } = auroraRig;
+  blink.value = THREE.MathUtils.clamp(state.sleeping ? 1 : state.blink, 0, 1);
+  for (const eye of eyes) eye.scale.y = 1 - 0.92 * blink.value;
+  visor.material.emissiveIntensity = (state.sleeping ? 1.42 : 2.25) * (1 + 0.20 * state.proactivePulse);
   const ease = 1 - Math.exp(-10 * dt);
   const speech = state.speaking ? Math.sin(nowS * 8) * state.speakLevel * 0.065 : 0;
   gaze.rotation.x += (speech - state.lookY * 0.14 - gaze.rotation.x) * ease;
