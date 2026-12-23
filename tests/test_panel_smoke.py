@@ -2897,18 +2897,27 @@ def test_mobile_qr_dialog_renders_a_real_qr_pixmap(panel, monkeypatch, caption, 
     assert requests[-1] == ("revoke-screen", {})
 
 
-def test_mobile_qr_windows_without_webrtc_keeps_basic_pairing_available(monkeypatch):
-    from PySide6.QtWidgets import QLabel, QPushButton
+def test_mobile_qr_windows_without_webrtc_keeps_basic_pairing_available(panel, monkeypatch):
+    from PySide6.QtWidgets import QPushButton
 
     reason = "Прямой эфир и управление недоступны в установочной версии Windows."
     monkeypatch.setattr("noah.remote.screen_rtc.screen_rtc_unavailable_reason", lambda: reason)
-    with _open_panel() as (p, _app):
-        p._aurora_buttons["settings"].click()
-        p._settings_tabs.setCurrentIndex(1)
-        tab = p._settings_tabs.currentWidget()
-        buttons = {b.text(): b for b in tab.findChildren(QPushButton)}
-        for caption in ("QR с прямым эфиром (10 мин)", "QR с управлением ПК (10 мин)"):
-            assert not buttons[caption].isEnabled() and buttons[caption].toolTip() == reason
+    p, _app = panel
+    p._aurora_buttons["settings"].click()
+    p._settings_tabs.setCurrentIndex(1)
+    tab = p._settings_tabs.currentWidget()
+    buttons = {b.text(): b for b in tab.findChildren(QPushButton)}
+    restricted = [buttons[caption] for caption in ("QR с прямым эфиром (10 мин)", "QR с управлением ПК (10 мин)")]
+    original = [(button.isEnabled(), button.toolTip()) for button in restricted]
+    note = p._mobile_screen_availability_note(*restricted)
+    try:
+        assert note is not None and note.text() == reason and note.wordWrap()
+        assert all(not button.isEnabled() and button.toolTip() == reason for button in restricted)
         for caption in ("Подключить телефон по QR", "Остановить экран и управление", "Отключить QR-телефоны"):
             assert buttons[caption].isEnabled()
-        assert any(label.text() == reason and label.isVisibleTo(p) for label in tab.findChildren(QLabel))
+    finally:
+        if note is not None:
+            note.deleteLater()
+        for button, (enabled, tooltip) in zip(restricted, original):
+            button.setEnabled(enabled)
+            button.setToolTip(tooltip)

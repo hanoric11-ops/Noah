@@ -274,13 +274,8 @@ class _PanelSettingsMixin:
         mobile_row.addWidget(btn_stop_screen_mobile)
         mobile_row.addWidget(btn_revoke_mobile)
         frl.addRow("Подключение телефона:", mobile_row)
-        from noah.remote.screen_rtc import screen_rtc_unavailable_reason
-        if screen_reason := screen_rtc_unavailable_reason():
-            for button in (btn_screen_mobile, btn_control_mobile):
-                button.setEnabled(False)
-                button.setToolTip(screen_reason)
-            screen_note = QLabel(screen_reason)
-            screen_note.setWordWrap(True)
+        screen_note = self._mobile_screen_availability_note(btn_screen_mobile, btn_control_mobile)
+        if screen_note is not None:
             frl.addRow(screen_note)
         self.lbl_relay_status = QLabel("Статус релея: выключен (резерв — Telegram Bot API).")
         self.lbl_relay_status.setObjectName("pageSub")
@@ -470,6 +465,20 @@ class _PanelSettingsMixin:
             self._refresh_models()
         self.cb_settings_simple.toggled.connect(self._schedule_settings_save)
         return w
+
+    @staticmethod
+    def _mobile_screen_availability_note(*buttons: QPushButton) -> QLabel | None:
+        from noah.remote.screen_rtc import screen_rtc_unavailable_reason
+
+        reason = screen_rtc_unavailable_reason()
+        if not reason:
+            return None
+        for button in buttons:
+            button.setEnabled(False)
+            button.setToolTip(reason)
+        note = QLabel(reason)
+        note.setWordWrap(True)
+        return note
 
     def _build_settings_starters(self, actions) -> QWidget:
         panel = QWidget()
