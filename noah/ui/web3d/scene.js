@@ -454,26 +454,47 @@ function disposeObject(obj) {
 
 function attachAuroraBlink(material) {
   const closure = { value: 0 };
-  const stride = material.userData.eyeAtlasStride;
-  if (stride !== 0.25 || !material.emissiveMap) return closure;
+  if (material.userData.eyeDisplay !== 'aurora-single-curve-v1' || !material.emissiveMap) return closure;
   material.onBeforeCompile = shader => {
+    const display = `
+      uniform float auroraBlink;
+      float auroraEyeDistance(vec2 p, float rise) {
+        // Half of a single rounded arch, mirrored about the eye centre.
+        // Taking the minimum distance does not add light at nearby segments.
+        float distanceToEye = 1.0;
+        vec2 previous = vec2(0.0, rise);
+        for (int i = 1; i <= 12; ++i) {
+          float t = float(i) / 12.0;
+          vec2 next = vec2(0.091 * t, rise * (1.0 - t * t));
+          vec2 segment = next - previous;
+          vec2 delta = p - previous;
+          float closest = clamp(dot(delta, segment) / dot(segment, segment), 0.0, 1.0);
+          distanceToEye = min(distanceToEye, length(delta - closest * segment));
+          previous = next;
+        }
+        return distanceToEye;
+      }
+    `;
     shader.uniforms.auroraBlink = closure;
-    shader.fragmentShader = 'uniform float auroraBlink;\n' + shader.fragmentShader.replace(
+    shader.fragmentShader = display + shader.fragmentShader.replace(
       '#include <emissivemap_fragment>',
       `#ifdef USE_EMISSIVEMAP
-        // Sample two artist-defined poses at fixed scale. A blink never squeezes
-        // texels or changes derivatives, keeping mip levels stable.
-        float pose = clamp(auroraBlink, 0.0, 1.0) * 2.0;
-        float lower = min(floor(pose), 1.0);
-        vec2 uvA = vEmissiveMapUv + vec2(0.0, lower * 0.25);
-        vec2 uvB = uvA + vec2(0.0, 0.25);
-        float blend = smoothstep(0.0, 1.0, pose - lower);
-        totalEmissiveRadiance *= mix(texture2D(emissiveMap, uvA).rgb,
-                                     texture2D(emissiveMap, uvB).rgb, blend);
+        vec2 glass = vec2((vEmissiveMapUv.x - 0.5) * 1.10, (0.5 - vEmissiveMapUv.y) * 0.76);
+        vec2 p = vec2(abs(abs(glass.x) - 0.202), glass.y + 0.092);
+        float blink = smoothstep(0.0, 1.0, auroraBlink);
+        float aa = clamp(max(fwidth(glass.x), fwidth(glass.y)) * 0.44, 0.001, 0.009);
+        float d = auroraEyeDistance(p, mix(0.082, 0.003, blink));
+        float core = exp(-0.5 * pow(d / (0.0065 + aa), 2.0));
+        float glow = exp(-0.5 * pow(d / 0.021, 2.0));
+        float haze = exp(-0.5 * pow(d / 0.041, 2.0));
+        vec3 phosphor = vec3(0.62, 0.37, 0.95) * core
+                     + vec3(0.081, 0.033, 0.175) * glow
+                     + vec3(0.015, 0.006, 0.036) * haze;
+        totalEmissiveRadiance *= phosphor * mix(1.0, 0.61, blink);
       #endif`
     );
   };
-  material.customProgramCacheKey = () => 'aurora-visor-atlas-v1';
+  material.customProgramCacheKey = () => 'aurora-one-arc-v1';
   material.needsUpdate = true;
   return closure;
 }
@@ -513,7 +534,7 @@ function bindAuroraCompanion(root) {
     });
   }
   const chestLight = new THREE.PointLight(0xffad78, 0.20, 0.60, 2);
-  const lowerRim = new THREE.PointLight(0xff9b78, 0.38, 1.85, 2);
+  const lowerRim = new THREE.PointLight(0xffa684, 0.42, 1.85, 2);
   lowerRim.position.set(.92, .30, -.10);
   lighting.add(lavender, sunset, overhead, overhead.target, chestLight, lowerRim);
   visor.material.envMapIntensity = 0.45;

@@ -112,27 +112,33 @@ class GLB:
         return self.add('textures', {'source': image})
 
     def eye_emission(self):
-        """A mip-safe atlas of drawn open, half-open and closed phosphor eyes."""
+        """Static open-eye phosphor for GLB viewers without Noah's shader."""
         w, h = 384, 192
         pixels = bytearray()
-        for rise, brightness in ((.082, 1.), (.039, .83), (.006, .59), (0., 0.)):
-            for j in range(h):
-                pixels.append(0)
-                y = .38 - .76*(j+.5)/h
-                for i in range(w):
-                    x = 1.10*(i+.5)/w-.55
-                    dx = abs(abs(x)-.202)
-                    py = y+.092
-                    angle = min(m.pi-.07, max(.07, m.atan2(py/max(.01, rise), dx/.091)))
-                    distance = m.hypot(dx-.091*m.cos(angle), py-rise*m.sin(angle))
-                    core = brightness*m.exp(-0.5*(distance/.0075)**2)
-                    bloom = brightness*m.exp(-0.5*(distance/.021)**2)
-                    spread = brightness*m.exp(-0.5*(distance/.041)**2)
-                    linear = (.62*core+.081*bloom+.015*spread, .37*core+.033*bloom+.006*spread,
-                              .95*core+.175*bloom+.036*spread)
-                    rgb = [round(255*min(1., 12.92*c if c < .0031308 else 1.055*c**(1/2.4)-.055)) for c in linear]
-                    pixels.extend((*rgb, 255))
-        return self.png(w, h*4, pixels)
+        for j in range(h):
+            pixels.append(0)
+            y = .38-.76*(j+.5)/h
+            for i in range(w):
+                x = 1.10*(i+.5)/w-.55
+                dx = abs(abs(x)-.202)
+                py = y+.092
+                u = min(1., dx/.091)
+                # Nearest point on the same single arch Noah draws on the visor.
+                for _ in range(3):
+                    height = .082*(1-u*u)
+                    tangent = -.164*u
+                    slope = .091*(.091*u-dx)+(height-py)*tangent
+                    curvature = .091**2+tangent*tangent-.164*(height-py)
+                    u = min(1., max(0., u-slope/max(.003, curvature)))
+                distance = m.hypot(dx-.091*u, py-.082*(1-u*u))
+                core = m.exp(-.5*(distance/.0075)**2)
+                bloom = m.exp(-.5*(distance/.021)**2)
+                spread = m.exp(-.5*(distance/.041)**2)
+                linear = (.62*core+.081*bloom+.015*spread, .37*core+.033*bloom+.006*spread,
+                          .95*core+.175*bloom+.036*spread)
+                rgb = [round(255*min(1., 12.92*c if c < .0031308 else 1.055*c**(1/2.4)-.055)) for c in linear]
+                pixels.extend((*rgb, 255))
+        return self.png(w, h, pixels)
 
     def display_tint(self):
         """Soft optical tint with a desaturated reflection near the top of the glass."""
@@ -144,10 +150,10 @@ class GLB:
             for i in range(width):
                 x = 1.10*(i+.5)/width-.55
                 edge = min(1., (abs(x)/.51)**2.5+(abs(y+.022)/.36)**2.8)
-                stripe = m.exp(-.5*((y-.135+.19*abs(x))/.052)**2)
+                stripe = m.exp(-.5*((y-.151+.17*abs(x))/.037)**2)
                 glint = m.exp(-.5*((abs(x)-.163)/.071)**2)*stripe
-                pixels.extend((round(22+13*edge+5*stripe), round(17+9*edge+10*glint),
-                               round(41+18*edge+26*glint), 255))
+                pixels.extend((round(21+10*edge+4*stripe), round(16+8*edge+12*glint),
+                               round(39+14*edge+30*glint), 255))
         return self.png(width, height, pixels)
 
     def glow_plane(self, name, parent, mat, x, y, z, size):
@@ -264,7 +270,7 @@ def build(destination):
                        coat=.28, glow=('ffffff', 2.25))
     g.doc['materials'][glass]['pbrMetallicRoughness']['baseColorTexture'] = {'index': g.display_tint()}
     g.doc['materials'][glass]['emissiveTexture'] = {'index': g.eye_emission(), 'texCoord': 1}
-    g.doc['materials'][glass]['extras'] = {'eyeAtlasStride': .25, 'eyeAtlasPoses': 3}
+    g.doc['materials'][glass]['extras'] = {'eyeDisplay': 'aurora-single-curve-v1'}
     inset = g.material('Chest medallion amethyst', '65446e', .52, .39, coat=.49)
     edge = g.material('Polished rose titanium trim', 'bd89b1', .55, .24, coat=.5)
     core_halo = g.glow_material((255, 171, 111))
@@ -328,7 +334,7 @@ def build(destination):
               lambda v, a: visor(v, a, border=True), 26, 96)
     g.surface('AuroraVisor', display, glass, visor, 36, 120,
               uv=lambda pt: (.5+pt[0]/1.10, .5-pt[1]/.76),
-              uv_emission=lambda pt: (.5+pt[0]/1.10, (.5-pt[1]/.76)*.25))
+              uv_emission=lambda pt: (.5+pt[0]/1.10, .5-pt[1]/.76))
 
     # Named pivots are reference marks only; the eyes are pixels on the curved glass.
     for sign, side in ((-1, 'Left'), (1, 'Right')):
@@ -384,7 +390,7 @@ def build(destination):
             a = (v-.5)*m.pi
             y = -.198+.235*m.sin(a)
             r = m.cos(a)**.92 * (1+.13*m.sin(a))
-            return sign*(.023+.030*(.5-v))+.103*r*m.cos(angle), y, .024-.105*r*m.sin(angle)
+            return sign*(.025+.041*(.5-v))+.098*r*m.cos(angle), y, .024-.109*r*m.sin(angle)
         g.surface(f'{side} tapered fin', arm, arm_mat, fin, 28, 60)
         g.capsule(f'{side} articulated liner', arm, seam, (-sign*.048, -.173, -.020), (.051, .154, .083), sides=40)
 
