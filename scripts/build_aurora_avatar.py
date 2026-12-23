@@ -467,9 +467,14 @@ def build(destination):
         (left, 'rotation', shoulder(-1, (.32, .36, .34, .29, .32))),
         (right, 'rotation', shoulder(1, (.32, .29, .34, .36, .32))),
     ])
-    g.clip('Walk', [0., .36, .72, 1.08, 1.44], [
-        (hover, 'translation', [(0, y, 0) for y in (0, .044, .016, .044, 0)]),
-        (chassis, 'rotation', seq(0, (.075, .14, .075, .14, .075))),
+    # Travel is a hover cycle, not a humanoid walk: the paddles trim the
+    # pitch while the head steadies itself against the chassis movement.
+    g.clip('Walk', [0., .24, .48, .72, .96, 1.20, 1.44], [
+        (hover, 'translation', [(0, y, 0) for y in (.018, .039, .051, .035, .014, .008, .018)]),
+        (chassis, 'rotation', seq(0, (.080, .101, .111, .091, .069, .065, .080))),
+        (head, 'rotation', seq(0, (-.036, -.052, -.060, -.046, -.028, -.026, -.036))),
+        (left, 'rotation', shoulder(-1, (.34, .37, .39, .36, .32, .31, .34))),
+        (right, 'rotation', shoulder(1, (.34, .36, .38, .37, .33, .31, .34))),
     ])
     g.clip('Wave', [0., .16, .39, .58, .77, .96, 1.15, 1.42, 1.72], [
         (right, 'rotation', shoulder(1, (.32, .29, 1.34, 1.14, 1.39, 1.15, 1.32, .48, .32))),
@@ -492,9 +497,15 @@ def build(destination):
         ('Dance', chassis, 2, (0, .18, -.18, 0)),
     ):
         g.clip(name, [0., .45, 1.0, 1.5], [(joint, 'rotation', seq(axis, angles))])
-    for name, dy, tilt in (('Sit', -.09, .07), ('Sleep', -.10, .15)):
-        g.clip(name, [0., .42, .9], [(hover, 'translation', [(0, 0, 0), (0, dy, 0), (0, dy, 0)]),
-                                     (head, 'rotation', seq(0, (0, tilt, tilt)))])
+    for name, dy, tilt, spread in (('Sit', -.09, .07, .35), ('Sleep', -.10, .15, .28)):
+        times = [0., .18, .46, .71, 1.04]
+        g.clip(name, times, [
+            (hover, 'translation', [(0, y, 0) for y in (0, .012, dy*.52, dy, dy)]),
+            (chassis, 'rotation', seq(0, (0, -.018, .021, .035, .035))),
+            (head, 'rotation', seq(0, (0, 0, tilt*.40, tilt, tilt))),
+            (left, 'rotation', shoulder(-1, (.32, .33, .36, spread, spread))),
+            (right, 'rotation', shoulder(1, (.32, .33, .36, spread, spread))),
+        ])
     g.write(destination)
 
 
