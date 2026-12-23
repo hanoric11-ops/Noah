@@ -26,6 +26,35 @@ CODEC_MARKERS = ('libx264', 'libx265', 'postproc', 'avcodec', 'av.libs', 'av-lib
 LIMIT = 2 * 1024 * 1024
 
 
+class _RejectedMember(ValueError):
+    def __init__(self, reason: str, member: str):
+        super().__init__(reason)
+        self.member = member
+
+
+# Fixed strings only: GitHub's public annotation must not expose filenames or
+# private input. The opted-in failure artifact can retain member details.
+_PUBLIC_REJECTIONS = frozenset({
+    'archive has an unexpected root folder',
+    'archive contains a name not supported by Windows',
+    'archive contains an excluded media library',
+    'archive contains a possible personal configuration or runtime file',
+    'archive is missing Noah.exe',
+    'archive must contain exactly one expected factory config',
+    'metadata or license file exceeds size limit',
+    'Noah.exe is not a Windows PE executable',
+    'invalid Windows PE header offset',
+    'invalid Windows PE signature',
+    'Noah.exe must be a Windows x64 executable, not a DLL',
+    'archive VERSION.txt does not match checkout',
+    'archive factory config differs from distribution defaults',
+    'certificate bundle is not public certificate data',
+    'unsafe, linked, encrypted or duplicate archive member',
+    'archive member conflicts with another file or directory',
+    'linked file or directory in bundle',
+})
+
+
 def _linked(path: Path) -> bool:
     return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
 
@@ -60,15 +89,15 @@ def _entry_rules(entries: list[dict]) -> dict[str, dict]:
         if any(re.search(r'[<>"|?*]', part) or part.endswith(('.', ' ')) or
                re.fullmatch(r'(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\..*)?', part)
                for part in parts):
-            raise ValueError('archive contains a name not supported by Windows')
+            raise _RejectedMember('archive contains a name not supported by Windows', name)
         if (any(marker in canonical for marker in CODEC_MARKERS)
                 or any(part == "av" or (part.startswith("av-") and part.endswith(".dist-info")) for part in parts)):
-            raise ValueError('archive contains an excluded media library')
+            raise _RejectedMember('archive contains an excluded media library', name)
         if (canonical.endswith('/config.json') or canonical == 'config.json'
                 or parts[0] in {'data', 'logs', 'profiles', 'runtime'}
                 or parts[-1] == 'installer_prefs.json'
                 or (entry.get('review') == 'possible_private_or_runtime_file' and relative not in CERT_BUNDLES)):
-            raise ValueError('archive contains a possible personal configuration or runtime file')
+            raise _RejectedMember('archive contains a possible personal configuration or runtime file', name)
         files[relative] = entry
     if not files.get('Noah.exe', {}).get('size'):
         raise ValueError('archive is missing Noah.exe')
@@ -160,13 +189,22 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('archive', type=Path)
     parser.add_argument('--bundle', type=Path, help='pack this directory before verification')
+    parser.add_argument('--diagnostics', type=Path, help='write detailed failure information to this local file')
     args = parser.parse_args()
     try:
         result = pack(args.bundle, args.archive) if args.bundle else verify(args.archive)
     except (OSError, zipfile.BadZipFile, UnicodeError, json.JSONDecodeError, RuntimeError):
         parser.exit(1, 'Windows archive could not be read or decoded.\n')
     except ValueError as exc:
-        parser.exit(1, f'Windows archive rejected: {exc}\n')
+        if args.diagnostics is not None:
+            detail = {'reason': str(exc)}
+            if isinstance(exc, _RejectedMember):
+                detail['member'] = exc.member
+            args.diagnostics.write_text(json.dumps(detail, ensure_ascii=True) + '\n', encoding='utf-8')
+        reason = str(exc)
+        if reason not in _PUBLIC_REJECTIONS:
+            reason = 'bundle metadata or file validation failed'
+        parser.exit(1, f'Windows archive rejected: {reason}\n')
     print(json.dumps(result))
     return 0
 

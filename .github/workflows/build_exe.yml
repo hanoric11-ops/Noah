@@ -214,8 +214,10 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          if ! python scripts/pack_windows_release.py dist/Noah-win64.zip --bundle dist/Noah 2>&1 | tee build/noah_windows_pack.txt; then
-            echo '::error::Windows portable ZIP validation failed (see noah_windows_pack.txt in opted-in failure artifacts).'
+          if ! python scripts/pack_windows_release.py dist/Noah-win64.zip --bundle dist/Noah \
+            --diagnostics build/noah_windows_pack_detail.json 2>&1 | tee build/noah_windows_pack.txt; then
+            reason=$(grep -m1 '^Windows archive ' build/noah_windows_pack.txt || true)
+            echo "::error::${reason:-Windows portable ZIP validation failed.}"
             exit 1
           fi
 
@@ -264,6 +266,7 @@ jobs:
             build/Noah_Setup.iss
             build/noah_exe_smoke.txt
             build/noah_windows_pack.txt
+            build/noah_windows_pack_detail.json
             build/noah_setup_smoke.log.*
             build/noah_setup_smoke_error.txt
           if-no-files-found: ignore
