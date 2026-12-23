@@ -21,14 +21,21 @@ class _AuroraWelcomeLabel(QLabel):
         self.setWordWrap(True)
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
 
-    def _fit_lines(self) -> None:
-        height = self.heightForWidth(self.width())
-        if height >= 0 and height != self.minimumHeight():
+    def _fit_lines(self, *, force: bool = False) -> None:
+        width = self.width()
+        if not force and width == getattr(self, "_measured_width", None):
+            return
+        self._measured_width = width
+        # QLabel's size measurement respects its current minimum. Clear the
+        # previous result so widening the window can shrink the label again.
+        self.setMinimumHeight(0)
+        height = self.heightForWidth(width)
+        if height >= 0:
             self.setMinimumHeight(height)
 
     def setText(self, text: str) -> None:
         super().setText(text)
-        self._fit_lines()
+        self._fit_lines(force=True)
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
@@ -37,7 +44,7 @@ class _AuroraWelcomeLabel(QLabel):
     def changeEvent(self, event) -> None:  # noqa: N802
         super().changeEvent(event)
         if event.type() in (QEvent.FontChange, QEvent.StyleChange, QEvent.ApplicationFontChange):
-            self._fit_lines()
+            self._fit_lines(force=True)
 
 
 class _PanelShellControlsMixin:

@@ -2671,6 +2671,7 @@ def test_aurora_tools_keyboard_moves_between_results_without_accidental_open(pan
 
 def test_aurora_pinned_welcome_wraps_at_normal_and_large_ui_scales(panel, monkeypatch, tmp_path):
     from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QLabel
     from noah.ui import panel_shell_controls_mixin as shell
     from noah.ui.theme import make_qss
 
@@ -2699,3 +2700,10 @@ def test_aurora_pinned_welcome_wraps_at_normal_and_large_ui_scales(panel, monkey
             app.processEvents()
             assert all(button.geometry().right() < row.width() for button in buttons)
             assert scroll.viewport().rect().contains(buttons[-1].mapTo(scroll.viewport(), buttons[-1].rect().center()))
+        p.resize(round(1280 * scale / 100), round(820 * scale / 100))
+        QTest.qWait(30)
+        greeting = p._aurora_greeting
+        natural = QLabel(greeting.text())
+        natural.setFont(greeting.font())
+        natural.setWordWrap(True)
+        assert greeting.minimumHeight() <= natural.heightForWidth(greeting.width()) + 2
