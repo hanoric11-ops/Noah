@@ -6,3 +6,12 @@ The 3D avatar is an original model based on the front-view design in `assets/aur
 - Rebuild the model from any directory with `python scripts/build_aurora_avatar.py` (standard library only). Use `--output` to generate a copy elsewhere. The GLB contains indexed surfaces and 12 rigid-body animation clips. The visor tint, soft emissive eyes and star halo are generated mathematically; the reference image is not embedded. The display is a shallow curved surface inset into the ceramic rim. Its eyes have no geometry extending past the glass.
 - The `android` style key stays the same so existing profiles using the default robot pick up the model without migration. VRM and imported GLB models are not changed. `robot-expressive.glb` remains bundled for legacy use under its original CC0 terms.
 - Web3D drives gaze and animates a single continuous arc per eye directly on the visor, without texture warping or exposing two poses in one frame, lights the chest star with speech amplitude and adds soft case shadows and a violet/peach light rig; no human facial or leg bones are simulated. The static PNG is a render of this model and is used where only a portrait is available.
+
+## Visual review
+
+Run `python scripts/preview_aurora_avatar.py` from the checkout and open
+`http://127.0.0.1:4183/`. The review compares the original illustration with the
+live model, offers front, three-quarter and rear views, and exercises gesture,
+visor and chest-light behavior. No audio or microphone is required for the
+speech-light check. Files are served without browser caching. Use
+`--host 0.0.0.0` only when the review needs to be reachable from a preview proxy.

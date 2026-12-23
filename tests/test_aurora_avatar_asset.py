@@ -102,3 +102,15 @@ def test_aurora_motion_keeps_shoulders_outward_and_coordinates_body():
         assert {'AuroraChassis', 'AuroraHead'} <= tracks
         if name in ('Wave', 'Walk', 'Sit', 'Sleep', 'Bow', 'Dance'):
             assert {'AuroraHover', 'AuroraArmLeft', 'AuroraArmRight'} <= tracks
+
+
+def test_aurora_review_routes_only_expose_review_assets():
+    from scripts.preview_aurora_avatar import asset_path
+
+    assert asset_path('/').name == 'aurora_review.html'
+    assert asset_path('/reference.png').name == 'companion.png'
+    assert asset_path('/viewer/index.html').name == 'index.html'
+    assert asset_path('/builtin-models/aurora-companion.glb?v=review') == builtin_model_path('android')
+    for path in ('/viewer/', '/viewer/%2e%2e/avatar.py', '/.git/config',
+                 '/builtin-models/../scene.js', '/viewer/%2Fetc/passwd'):
+        assert asset_path(path) is None
