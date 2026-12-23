@@ -470,9 +470,9 @@ function attachAuroraBlink(material) {
         // Taking the minimum distance does not add light at nearby segments.
         float distanceToEye = 1.0;
         vec2 previous = vec2(0.0, rise);
-        for (int i = 1; i <= 12; ++i) {
-          float t = float(i) / 12.0;
-          vec2 next = vec2(0.091 * t, rise * (1.0 - t * t));
+        for (int i = 1; i <= 24; ++i) {
+          float t = mix(1.5707963, 0.14, float(i) / 24.0);
+          vec2 next = vec2(0.091 * cos(t), rise * sin(t));
           vec2 segment = next - previous;
           vec2 delta = p - previous;
           float closest = clamp(dot(delta, segment) / dot(segment, segment), 0.0, 1.0);
@@ -490,7 +490,7 @@ function attachAuroraBlink(material) {
         vec2 p = vec2(abs(abs(glass.x) - 0.202), glass.y + 0.092);
         float blink = smoothstep(0.0, 1.0, auroraBlink);
         float aa = clamp(max(fwidth(glass.x), fwidth(glass.y)) * 0.44, 0.001, 0.009);
-        float d = auroraEyeDistance(p, mix(0.082, 0.003, blink));
+        float d = auroraEyeDistance(p, mix(0.074, 0.003, blink));
         float core = exp(-0.5 * pow(d / (0.0065 + aa), 2.0));
         float glow = exp(-0.5 * pow(d / 0.021, 2.0));
         float haze = exp(-0.5 * pow(d / 0.041, 2.0));

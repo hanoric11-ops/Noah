@@ -122,15 +122,8 @@ class GLB:
                 x = 1.10*(i+.5)/w-.55
                 dx = abs(abs(x)-.202)
                 py = y+.092
-                u = min(1., dx/.091)
-                # Nearest point on the same single arch Noah draws on the visor.
-                for _ in range(3):
-                    height = .082*(1-u*u)
-                    tangent = -.164*u
-                    slope = .091*(.091*u-dx)+(height-py)*tangent
-                    curvature = .091**2+tangent*tangent-.164*(height-py)
-                    u = min(1., max(0., u-slope/max(.003, curvature)))
-                distance = m.hypot(dx-.091*u, py-.082*(1-u*u))
+                angle = min(m.pi/2, max(.14, m.atan2(py/.074, dx/.091)))
+                distance = m.hypot(dx-.091*m.cos(angle), py-.074*m.sin(angle))
                 core = m.exp(-.5*(distance/.0075)**2)
                 bloom = m.exp(-.5*(distance/.021)**2)
                 spread = m.exp(-.5*(distance/.041)**2)
@@ -189,7 +182,7 @@ class GLB:
         ]})
         return self.node(name, parent, mesh=mesh)
 
-    def surface(self, name, parent, mat, fn, rings=28, sides=72, shade=None, uv=None, uv_emission=None):
+    def surface(self, name, parent, mat, fn, rings=28, sides=72, shade=None, uv=None, uv_emission=None, start_normal=None):
         points, normals, faces = [], [], []
         delta = .0002
         for i in range(rings+1):
@@ -200,10 +193,12 @@ class GLB:
                 dv = sub(fn(min(1, v+delta), angle), fn(max(0, v-delta), angle))
                 v_normal = min(1-delta, max(delta, v))
                 da = sub(fn(v_normal, angle+delta), fn(v_normal, angle-delta))
-                normals.append(unit(cross(da, dv)))
+                normals.append(start_normal if i == 0 and start_normal else unit(cross(da, dv)))
                 if i < rings:
                     a, b = i*sides+j, i*sides+(j+1)%sides
-                    faces.extend((a, b, b+sides, a, b+sides, a+sides))
+                    if i != 0 or not start_normal:
+                        faces.extend((a, b, b+sides))
+                    faces.extend((a, b+sides, a+sides))
         nid = self.mesh(name, parent, points, normals, faces, mat)
         attrs = self.doc['meshes'][self.doc['nodes'][nid]['mesh']]['primitives'][0]['attributes']
         if uv:
@@ -313,10 +308,16 @@ def build(destination):
 
     def helmet(v, angle):
         rx, ry, cy, z = soft_loft(rows, v)
-        power = .82-.18*v
+        # Close the rear with an actual pole and a rounded, smooth cap.
+        if v <= .2:
+            t = v/.2
+            z = -.434 + t*t*(.084 + .001*t)
+            rx -= .001*(1-t)**2
+            ry -= .001*(1-t)**2
+        power = 1.0-.36*v
         x = rx*signed_power(m.cos(angle), power)
         upper = max(0., m.sin(angle))
-        crown = .135 * (1-v)**.55 * (abs(x)/rx)**1.55 * upper
+        crown = .135 * (1-v)**.55 * min(1., rx/.54)**2 * abs(m.cos(angle))**1.55 * upper
         return (x, cy+ry*signed_power(m.sin(angle), power)-crown, z)
 
     def shell_shade(point, normal):
@@ -325,7 +326,7 @@ def build(destination):
         side = abs(x)/.6
         return (.96-.15*lower, .89-.21*lower-.10*side, 1.0-.04*lower)
 
-    g.surface('Continuous ceramic helmet and display lip', head, ceramic, helmet, 54, 96, shade=shell_shade)
+    g.surface('Continuous ceramic helmet and display lip', head, ceramic, helmet, 64, 112, shade=shell_shade, start_normal=(0, 0, -1))
 
     def visor(v, angle, *, border=False):
         radius = max(0.000001, 1-v)
