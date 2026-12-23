@@ -31,3 +31,6 @@ The review's **Рендеринг** panel reports measured preview FPS and actua
 framebuffer dimensions. The renderer caps the drawing buffer at 1.5 million
 pixels without changing CSS sizing, suspends its animation callback while the
 page is hidden, and reuses a valid paused frame when exporting screenshots.
+The gesture tempo selector changes the duration of the authored clip itself,
+including when a gesture is restarted. Repeated exports of the same valid
+frame also reuse the encoded image until the next redraw.

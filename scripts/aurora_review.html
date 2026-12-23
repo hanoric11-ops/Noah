@@ -1,7 +1,9 @@
 <!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ной — Aurora 3D</title><style>
-:root{color-scheme:dark;font:16px system-ui;background:#100b18;color:#f7efff}body{max-width:1120px;margin:0 auto;padding:30px 20px}h1{margin:0 0 8px;font-size:clamp(28px,6vw,48px);font-weight:650}p{color:#c8b7db;line-height:1.5}section{display:grid;grid-template-columns:1fr 1fr;gap:16px}article{min-width:0;border:1px solid #453252;border-radius:20px;background:#171024;overflow:hidden}article h2{margin:0;padding:12px 16px;font-size:15px;color:#e0c6f7}iframe,img{display:block;box-sizing:border-box;width:100%;aspect-ratio:1;background:#171024;border:0;object-fit:contain}iframe{background:radial-gradient(circle,#2e2243,#171024 73%)}nav{padding:12px 16px;display:flex;flex-wrap:wrap;gap:8px}button,a{color:#f7efff;background:#2c1e3e;border:1px solid #59416b;border-radius:9px;padding:8px 11px;font:inherit;text-decoration:none;cursor:pointer}button:focus-visible,a:focus-visible{outline:2px solid #dda6ff} @media(max-width:640px){section{grid-template-columns:1fr}}
+:root{color-scheme:dark;font:16px system-ui;background:#100b18;color:#f7efff}body{max-width:1120px;margin:0 auto;padding:30px 20px}h1{margin:0 0 8px;font-size:clamp(28px,6vw,48px);font-weight:650}p{color:#c8b7db;line-height:1.5}section{display:grid;grid-template-columns:1fr 1fr;gap:16px}article{min-width:0;border:1px solid #453252;border-radius:20px;background:#171024;overflow:hidden}article h2{margin:0;padding:12px 16px;font-size:15px;color:#e0c6f7}iframe,img{display:block;box-sizing:border-box;width:100%;aspect-ratio:1;background:#171024;border:0;object-fit:contain}iframe{background:radial-gradient(circle,#2e2243,#171024 73%)}nav{padding:12px 16px;display:flex;flex-wrap:wrap;gap:8px}button,a,select{color:#f7efff;background:#2c1e3e;border:1px solid #59416b;border-radius:9px;padding:8px 11px;font:inherit;text-decoration:none;cursor:pointer}button:focus-visible,a:focus-visible,select:focus-visible{outline:2px solid #dda6ff} @media(max-width:640px){section{grid-template-columns:1fr}}
 </style><h1>Ной — Aurora 3D</h1><p>Новая локальная модель аватара. Поверните её, чтобы сравнить силуэт и детали с исходной картинкой.</p><section><article><h2>Интерактивная 3D-модель</h2><iframe title="Интерактивная модель робота" src="/viewer/index.html?style=android&amp;cam=full&amp;model=%2Fbuiltin-models%2Faurora-companion.glb" id="avatar"></iframe><nav aria-label="Управление аватаром">
 <button data-view="front">Спереди</button><button data-view="angle">Три четверти</button><button data-view="side">Сбоку</button><button data-view="rear">Сзади</button>
+<label for="gestureSpeed" style="align-self:center">Темп жестов</label>
+<select id="gestureSpeed"><option value="1">Обычный</option><option value="1.65">Замедленный</option><option value=".75">Быстрый</option></select>
 <button data-action="wave">Приветствие</button><button data-action="bow">Поклон</button><button data-action="dance">Танец</button>
 <button data-action="present">Показать</button><button data-action="look_around">Осмотреться</button><button data-action="think">Задуматься</button><button data-action="yes">Да</button><button data-action="no">Нет</button>
 <button data-check="flight">Полёт</button><button data-check="eyes">Моргание</button><button data-check="speech">Речь</button><button data-check="rest">Отдых</button><button data-check="sleep">Сон</button>
@@ -14,6 +16,8 @@ const api = () => avatar.contentWindow.NoahAvatarAPI;
 let timer, loadPoll, frozen = false, loaded = false;
 const freeze = document.querySelector('#freeze');
 const capture = document.querySelector('#capture');
+const gestureSpeed = document.querySelector('#gestureSpeed');
+const gestureSeconds = {wave: 1.72, bow: 1.52, dance: 1.44, present: 1.60, look_around: 1.92, think: 1.58, yes: 1.19, no: 1.20};
 const diagnostics = document.querySelector('#diagnostics');
 const renderStats = document.querySelector('#renderStats');
 function refreshStats() {
@@ -124,7 +128,7 @@ buttons.forEach(b => {
     }
     const {sitting, sleeping} = viewer.getStats();
     resetChecks();
-    if (b.dataset.action) viewer.triggerAction(b.dataset.action, 1.9);
+    if (b.dataset.action) viewer.triggerAction(b.dataset.action, gestureSeconds[b.dataset.action] * Number(gestureSpeed.value));
     if (b.dataset.check === 'flight') {
       viewer.setMoving(1, 0, 85);
       timer = setTimeout(() => viewer.setMoving(0, 0, 0), 2800);

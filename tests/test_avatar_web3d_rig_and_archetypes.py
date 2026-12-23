@@ -57,10 +57,11 @@ const fakeCanvas = {
   width: 320, height: 320, style: {}, clientWidth: 320, clientHeight: 320,
   addEventListener() {},
   getContext(k) { return k === '2d' ? fake2d : {}; },
-  toDataURL() { return ''; },
+  toDataURL() { encodeCount++; return 'data:image/webp;base64,VEVTVA=='; },
 };
 let mockMs = 0;
 let drawCount = 0;
+let encodeCount = 0;
 let nextFrameId = 0;
 const pendingFrames = new Set();
 const docEvents = {};
@@ -549,7 +550,7 @@ api.captureFrame();
 api.captureFrame();
 const drawProbe = {
   runningQueue, hiddenQueue, visibleQueue, pausedQueue: pendingFrames.size,
-  snapshotDraws: drawCount-drawsBefore,
+  snapshotDraws: drawCount-drawsBefore, snapshotEncodes: encodeCount,
   pixels: api.getStats().renderWidth * api.getStats().renderHeight,
 };
 probe().resizeDrawingBuffer(320, 320);
@@ -594,8 +595,18 @@ const heldSleep = probe().clipCtrl.currentAction.paused;
 api.setSleeping(false);
 step(.02, 20);
 const wokeToIdle = probe().clipCtrl.currentRole === 'idle';
+api.triggerAction('wave', 2.4);
+const firstWave = probe().clipCtrl.currentAction;
+const slowWaveScale = firstWave.getEffectiveTimeScale();
+step(.02, 30);
+const slowWaveTime = firstWave.time;
+api.triggerAction('wave', 1.2);
+const fastWaveScale = firstWave.getEffectiveTimeScale();
+const restartedWaveTime = firstWave.time;
+step(.02, 66);
+const waveReturnedToIdle = probe().clipCtrl.currentRole === 'idle';
 const auroraProbe = { auroraStats, restGlow, speechGlow, gazeMotion, closedEye, wave, orbit,
-  blockedBlink, acceptedBlink, forcedBlinkPeak, forcedBlinkEnd, interruptedForSleep, heldSleep, wokeToIdle };
+  blockedBlink, acceptedBlink, forcedBlinkPeak, forcedBlinkEnd, interruptedForSleep, heldSleep, wokeToIdle, slowWaveScale, slowWaveTime, fastWaveScale, restartedWaveTime, waveReturnedToIdle };
 
 const mixerFrameRoot = new THREE.Group();
 const mixerFrameBones = {};
@@ -772,13 +783,16 @@ console.log(JSON.stringify({
 
     draw = data["drawProbe"]
     assert (draw["runningQueue"], draw["hiddenQueue"], draw["visibleQueue"], draw["pausedQueue"]) == (1, 0, 1, 0)
-    assert draw["snapshotDraws"] == 1 and 1_490_000 < draw["pixels"] <= 1_500_000
+    assert draw["snapshotDraws"] == draw["snapshotEncodes"] == 1 and 1_490_000 < draw["pixels"] <= 1_500_000
     aurora = data["auroraProbe"]
     stats = aurora["auroraStats"]
     assert stats["mode"] == "glb" and stats["subtype"] == "aurora_companion"
     assert all(stats["faceCapabilities"][key] for key in ("displayBlink", "speechCore", "emissiveVisor"))
     assert stats["mouthSource"] == "core-pulse" and not stats["autoRigged"]
     assert {"idle", "wave", "walk", "bow", "sit", "sleep"} <= set(stats["clips"])
+    assert .7 < aurora["slowWaveScale"] < .73 and .4 < aurora["slowWaveTime"] < .45
+    assert abs(aurora["fastWaveScale"] - 2 * aurora["slowWaveScale"]) < 1e-6
+    assert aurora["restartedWaveTime"] == 0 and aurora["waveReturnedToIdle"]
     assert aurora["interruptedForSleep"] and aurora["heldSleep"] and aurora["wokeToIdle"]
     assert aurora["blockedBlink"] and aurora["acceptedBlink"]
     assert aurora["forcedBlinkPeak"] > .98 and aurora["forcedBlinkEnd"] == 0

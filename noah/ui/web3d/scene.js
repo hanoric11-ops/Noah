@@ -144,6 +144,7 @@ let pendingModelUrl = '';
 let pendingLoadPromise = null;
 let lastRenderStepMs = performance.now();
 let frameDirty = true;
+let encodedFrame = '';
 let lastActivityMs = performance.now();
 let lastPoseNowS = -1.0;
 const poseCur = {};
@@ -2484,14 +2485,21 @@ function buildClipController(animations, animMixer, authoredAurora = false) {
       if (oneshotDur > 0.0) {
         ctrl.oneshotUntil = performance.now() / 1000 + oneshotDur;
       }
-      if (next === ctrl.currentAction) {
-        if (oneshotDur > 0.0) next.reset().play();
+      const repeat = next === ctrl.currentAction;
+      if (repeat && oneshotDur <= 0.0) return;
+      // Aurora's authored gestures should reach their ending pose at the
+      // requested deadline, not freeze early or be cut off by that deadline.
+      const scale = authoredAurora && oneshotDur > 0.0
+        ? next.getClip().duration / oneshotDur
+        : 1.0;
+      if (repeat && !authoredAurora) {
+        next.reset().play();
         return;
       }
       const prev = ctrl.currentAction;
       next.enabled = true;
       next.reset();
-      next.setEffectiveTimeScale(1.0);
+      next.setEffectiveTimeScale(scale);
       next.setEffectiveWeight(1.0);
       next.play();
       if (prev && prev !== next) {
@@ -4288,6 +4296,7 @@ function _targetIdleFrameMs(nowMs) {
 function drawScene() {
   renderer.render(scene, camera);
   frameDirty = false;
+  encodedFrame = '';
 }
 function stepAndDraw(nowMs) {
   lastRenderStepMs = nowMs;
@@ -4352,9 +4361,11 @@ window.NoahAvatarAPI = {
         // frame; redraw only after a resize or scene/material invalidation.
         drawScene();
       }
-      const url = canvas.toDataURL('image/webp', 0.86);
-      if (url && url.startsWith('data:image/webp')) return url;
-      return canvas.toDataURL('image/png');
+      if (!encodedFrame) {
+        const url = canvas.toDataURL('image/webp', 0.86);
+        encodedFrame = url?.startsWith('data:image/webp') ? url : canvas.toDataURL('image/png');
+      }
+      return encodedFrame;
     } catch (_e) {
       return '';
     }
