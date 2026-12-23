@@ -391,7 +391,11 @@ def build(destination):
     for sign, side in ((-1, 'Left'), (1, 'Right')):
         arm = g.node(f'AuroraArm{side}', chassis, offset=(sign*.348, .754, -.047), rotation=quat(2, sign*.32))
         arms.append(arm)
-        g.capsule(f'{side} shoulder pivot', arm, satin, (0, -.020, -.015), (.066, .072, .079), sides=40)
+        # The socket belongs to the torso; only the ceramic arm rotates.
+        g.capsule(f'{side} recessed shoulder socket', chassis, seam,
+                  (sign*.326, .739, -.035), (.056, .081, .079), power=.62, sides=40)
+        g.capsule(f'{side} inset hinge tongue', arm, satin,
+                  (-sign*.012, -.016, .012), (.048, .051, .059), power=.63, sides=40)
         def fin(v, angle, sign=sign):
             a = (v-.5)*m.pi
             y = -.188+.216*m.sin(a)
@@ -402,12 +406,6 @@ def build(destination):
             heel = min(1., max(0., (point[1]+.21)/.22))
             return (.96-.32*inner*heel, .89-.31*inner*heel, 1.-.19*inner*heel)
         g.surface(f'{side} tapered fin', arm, arm_mat, fin, 28, 60, shade=fin_shade)
-        g.capsule(f'{side} articulated liner', arm, seam, (-sign*.048, -.173, -.020), (.051, .154, .083), sides=40)
-
-        def fin_seam(v, sign=sign):
-            angle = -.75+1.66*v
-            return sign*(.022+.103*m.cos(angle)), -.222+.20*m.sin(angle), .067
-        g.tube(f'{side} fin housing seam', arm, seam, fin_seam, .0024, steps=24, sides=8, taper=True)
 
     medallion = g.node('Chest medallion', chassis, offset=(0, .522, .235))
     def badge(v, a, x, y, depth, offset):
