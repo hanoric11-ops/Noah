@@ -37,3 +37,25 @@ relay-кандидат; не включайте в отчёт адреса и в
 Для каждого шага запишите `пройдено`, `не пройдено` или `не проверено` и одно
 наблюдение. Для заметной задержки укажите действие, LAN или мобильную сеть и
 фактически наблюдаемое поведение; не выдавайте оценку на глаз за измерение.
+
+## Автоматическая проверка транспорта
+
+GitHub Actions **Android-PC transport** запускает отдельный Linux-прогон при
+изменениях транспорта, APK и тестов. Он проверяет QR-сессию и TLS-релей, а также
+декодирование меняющихся кадров по WebRTC в LAN и через настоящий локальный
+TURN. Сценарии просмотра без ввода и просмотра с управлением проверяются для
+обоих путей. Пропуск любого теста делает прогон неуспешным. TURN запускается
+только на loopback и использует тестовые данные из зафиксированной npm-оснастки.
+
+Этот прогон использует синтетический монитор и устройства ввода; он не заменяет
+Android Emulator из **Build NoahMobile.apk (Android)** и физические проверки выше.
+Локально (Linux, Python 3.12, Node 24 и OpenSSL):
+
+```bash
+python -m pip install 'aiortc>=1.18,<2' 'websockets>=12' Pillow pytest
+npm ci --prefix tests/fixtures/mobile-turn --ignore-scripts --no-audit --no-fund
+NOAH_TEST_TURN_MODULE="$PWD/tests/fixtures/mobile-turn/node_modules/turn-server/index.js" \
+  python -m pytest -q -rs tests/test_mobile_qr_pairing.py tests/test_mobile_screen_video.py \
+    tests/test_screen_turn.py tests/test_android_qr_acceptance_script.py \
+    tests/test_stage4_remote_sync.py::test_lan_qr_session_through_tls_relay
+```

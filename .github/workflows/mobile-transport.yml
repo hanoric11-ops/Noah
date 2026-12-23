@@ -1,0 +1,56 @@
+name: Android-PC transport
+
+on:
+  push:
+    branches: ['main', 'arena/*']
+    paths:
+      - '.github/workflows/mobile-transport.yml'
+      - '.github/actions/setup-python/**'
+      - 'android/**'
+      - 'noah/**'
+      - 'relay/**'
+      - 'requirements.txt'
+      - 'scripts/check_android_qr_pairing.py'
+      - 'tests/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-transport-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  transport:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-python
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install transport test dependencies
+        run: |
+          python -m pip install 'aiortc>=1.18,<2' 'websockets>=12' Pillow pytest
+          npm ci --prefix tests/fixtures/mobile-turn --ignore-scripts --no-audit --no-fund
+      - name: Verify LAN, TLS relay and live TURN
+        run: |
+          export NOAH_TEST_TURN_MODULE="$PWD/tests/fixtures/mobile-turn/node_modules/turn-server/index.js"
+          export NOAH_DATA_DIR="$RUNNER_TEMP/noah-mobile-transport"
+          python -m pytest -q -rs --junitxml="$RUNNER_TEMP/mobile-transport.xml" \
+            tests/test_mobile_qr_pairing.py tests/test_mobile_screen_video.py \
+            tests/test_screen_turn.py tests/test_android_qr_acceptance_script.py \
+            tests/test_stage4_remote_sync.py::test_lan_qr_session_through_tls_relay
+          python - "$RUNNER_TEMP/mobile-transport.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = list(ET.parse(sys.argv[1]).iter('testcase'))
+          skipped = [case.attrib['name'] for case in cases if case.find('skipped') is not None]
+          if not cases or skipped:
+              raise SystemExit(f'Transport checks must run without skips: {skipped}')
+          PY
