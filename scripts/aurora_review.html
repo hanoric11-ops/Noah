@@ -1,16 +1,59 @@
 <!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ной — Aurora 3D</title><style>
 :root{color-scheme:dark;font:16px system-ui;background:#100b18;color:#f7efff}body{max-width:1120px;margin:0 auto;padding:30px 20px}h1{margin:0 0 8px;font-size:clamp(28px,6vw,48px);font-weight:650}p{color:#c8b7db;line-height:1.5}section{display:grid;grid-template-columns:1fr 1fr;gap:16px}article{min-width:0;border:1px solid #453252;border-radius:20px;background:#171024;overflow:hidden}article h2{margin:0;padding:12px 16px;font-size:15px;color:#e0c6f7}iframe,img{display:block;box-sizing:border-box;width:100%;aspect-ratio:1;background:#171024;border:0;object-fit:contain}iframe{background:radial-gradient(circle,#2e2243,#171024 73%)}nav{padding:12px 16px;display:flex;flex-wrap:wrap;gap:8px}button,a{color:#f7efff;background:#2c1e3e;border:1px solid #59416b;border-radius:9px;padding:8px 11px;font:inherit;text-decoration:none;cursor:pointer}button:focus-visible,a:focus-visible{outline:2px solid #dda6ff} @media(max-width:640px){section{grid-template-columns:1fr}}
 </style><h1>Ной — Aurora 3D</h1><p>Новая локальная модель аватара. Поверните её, чтобы сравнить силуэт и детали с исходной картинкой.</p><section><article><h2>Интерактивная 3D-модель</h2><iframe title="Интерактивная модель робота" src="/viewer/index.html?style=android&amp;cam=full&amp;model=%2Fbuiltin-models%2Faurora-companion.glb" id="avatar"></iframe><nav aria-label="Управление аватаром">
-<button data-view="front">Спереди</button><button data-view="angle">Три четверти</button><button data-view="rear">Сзади</button>
+<button data-view="front">Спереди</button><button data-view="angle">Три четверти</button><button data-view="side">Сбоку</button><button data-view="rear">Сзади</button>
 <button data-action="wave">Приветствие</button><button data-action="bow">Поклон</button><button data-action="dance">Танец</button>
 <button data-check="flight">Полёт</button><button data-check="eyes">Моргание</button><button data-check="speech">Речь</button><button data-check="rest">Отдых</button><button data-check="sleep">Сон</button>
-<a href="/builtin-models/aurora-companion.glb" download>Скачать GLB</a></nav>
+<button id="freeze" aria-pressed="false">Пауза</button><button id="capture">Скачать кадр</button><a href="/builtin-models/aurora-companion.glb" download>Скачать GLB</a></nav>
 <p id="status" role="status" style="padding:0 16px">Загрузка WebGL…</p></article><article><h2>Исходная иллюстрация</h2><img src="reference.png" alt="Исходная иллюстрация робота Aurora"></article></section><script>
 const avatar = document.querySelector('#avatar');
 const status = document.querySelector('#status');
 const buttons = [...document.querySelectorAll('nav button')];
 const api = () => avatar.contentWindow.NoahAvatarAPI;
-let timer, loadPoll;
+let timer, loadPoll, frozen = false, loaded = false;
+const freeze = document.querySelector('#freeze');
+const capture = document.querySelector('#capture');
+function setFrozen(value) {
+  frozen = value;
+  api().setPaused(value);
+  freeze.textContent = value ? 'Продолжить' : 'Пауза';
+  freeze.setAttribute('aria-pressed', String(value));
+}
+function installOrbitDrag(canvas) {
+  if (!canvas) return;
+  canvas.tabIndex = 0;
+  canvas.setAttribute('aria-label', 'Повернуть модель: перетащите или используйте стрелки');
+  canvas.style.touchAction = 'pan-y';
+  canvas.style.cursor = 'grab';
+  let drag = null;
+  canvas.addEventListener('pointerdown', event => {
+    if (!loaded || drag || !event.isPrimary || event.button !== 0) return;
+    drag = {id: event.pointerId, x: event.clientX, y: event.clientY};
+    canvas.setPointerCapture(event.pointerId);
+    canvas.style.cursor = 'grabbing';
+  });
+  canvas.addEventListener('pointermove', event => {
+    if (event.pointerId !== drag?.id) return;
+    const dx = event.clientX - drag.x;
+    const dy = event.pointerType === 'touch' ? 0 : event.clientY - drag.y;
+    drag.x = event.clientX;
+    drag.y = event.clientY;
+    if (!dx && !dy) return;
+    if (frozen) setFrozen(false);
+    api().setOrbit(-dx * .009, dy * .006);
+  });
+  canvas.addEventListener('lostpointercapture', () => {
+    drag = null;
+    canvas.style.cursor = 'grab';
+  });
+  canvas.addEventListener('keydown', event => {
+    const step = {ArrowLeft: [-.16, 0], ArrowRight: [.16, 0], ArrowUp: [0, -.12], ArrowDown: [0, .12]}[event.key];
+    if (!loaded || !step) return;
+    event.preventDefault();
+    if (frozen) setFrozen(false);
+    api().setOrbit(...step);
+  });
+}
 function resetChecks() {
   clearTimeout(timer);
   api()?.setMoving(0, 0, 0);
@@ -22,6 +65,12 @@ avatar.addEventListener('load', () => {
   const style = avatar.contentDocument.createElement('style');
   style.textContent = 'html,body{background:radial-gradient(circle,#332349,#171024 72%) !important}';
   avatar.contentDocument.head.append(style);
+  loaded = false;
+  frozen = false;
+  freeze.textContent = 'Пауза';
+  freeze.setAttribute('aria-pressed', 'false');
+  buttons.forEach(b => b.disabled = true);
+  installOrbitDrag(avatar.contentDocument.querySelector('#stage'));
   clearInterval(loadPoll);
   const started = performance.now();
   loadPoll = setInterval(() => {
@@ -29,7 +78,8 @@ avatar.addEventListener('load', () => {
     const ready = stats?.ready && stats.subtype === 'aurora_companion';
     if (ready || stats?.error || performance.now() - started > 20000) {
       clearInterval(loadPoll);
-      status.textContent = ready ? 'Aurora готова к проверке.' : 'Не удалось загрузить Aurora в WebGL.';
+      loaded = ready;
+      status.textContent = ready ? 'Поверните модель перетаскиванием или выберите ракурс.' : 'Не удалось загрузить Aurora в WebGL.';
       buttons.forEach(b => b.disabled = !ready);
     }
   }, 200);
@@ -38,9 +88,26 @@ buttons.forEach(b => {
   b.disabled = true;
   b.onclick = () => {
     const viewer = api();
+    if (b === freeze) {
+      setFrozen(!frozen);
+      return;
+    }
+    if (b === capture) {
+      const frame = viewer.captureFrame();
+      if (!/^data:image\/(webp|png);base64,/.test(frame)) {
+        status.textContent = 'Не удалось сохранить кадр.';
+        return;
+      }
+      const link = document.createElement('a');
+      link.href = frame;
+      link.download = frame.startsWith('data:image/webp') ? 'aurora-frame.webp' : 'aurora-frame.png';
+      link.click();
+      return;
+    }
+    if (frozen) setFrozen(false);
     if (b.dataset.view) {
       viewer.resetOrbit();
-      viewer.setOrbit({front: 0, angle: .73, rear: Math.PI}[b.dataset.view], 0);
+      viewer.setOrbit({front: 0, angle: .73, side: Math.PI / 2, rear: Math.PI}[b.dataset.view], 0);
       return;
     }
     const {sitting, sleeping} = viewer.getStats();
