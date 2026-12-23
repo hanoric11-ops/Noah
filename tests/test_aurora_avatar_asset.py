@@ -78,7 +78,7 @@ def test_aurora_motion_keeps_shoulders_outward_and_coordinates_body():
     doc = read_glb(data)
     bin_start = 28 + struct.unpack_from('<I', data, 12)[0]
     clips = {clip['name']: clip for clip in doc['animations']}
-    for name in ('Wave', 'Present', 'Walk', 'Sit', 'Sleep'):
+    for name in ('Wave', 'Present', 'Walk', 'Sit', 'Sleep', 'Bow', 'Dance', 'Yes', 'No', 'Think', 'Look_around'):
         clip = clips[name]
         tracks = set()
         for channel in clip['channels']:
@@ -96,6 +96,6 @@ def test_aurora_motion_keeps_shoulders_outward_and_coordinates_body():
             else:
                 assert rotations[0] == rotations[-1]
             assert all(.134 <= sign*z <= .645 and w > 0 for _, _, z, w in rotations)
-        assert {'AuroraChassis', 'AuroraHead', 'AuroraArmRight'} <= tracks
-        if name != 'Present':
-            assert {'AuroraHover', 'AuroraArmLeft'} <= tracks
+        assert {'AuroraChassis', 'AuroraHead'} <= tracks
+        if name in ('Wave', 'Walk', 'Sit', 'Sleep', 'Bow', 'Dance'):
+            assert {'AuroraHover', 'AuroraArmLeft', 'AuroraArmRight'} <= tracks

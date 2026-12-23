@@ -488,15 +488,37 @@ def build(destination):
         (chassis, 'rotation', seq(2, (0, .018, -.047, -.055, -.016, 0))),
         (head, 'rotation', seq(1, (0, 0, .12, .15, .047, 0))),
     ])
-    for name, joint, axis, angles in (
-        ('Bow', chassis, 0, (0, .36, .34, 0)),
-        ('Look_around', head, 1, (0, .37, -.37, 0)),
-        ('Yes', head, 0, (0, .16, -.10, 0)),
-        ('No', head, 1, (0, .24, -.24, 0)),
-        ('Think', head, 2, (0, -.15, -.10, 0)),
-        ('Dance', chassis, 2, (0, .18, -.18, 0)),
-    ):
-        g.clip(name, [0., .45, 1.0, 1.5], [(joint, 'rotation', seq(axis, angles))])
+    g.clip('Bow', [0., .18, .48, .79, 1.17, 1.52], [
+        (chassis, 'rotation', seq(0, (0, -.026, .26, .30, .085, 0))),
+        (head, 'rotation', seq(0, (0, .024, .10, .12, -.025, 0))),
+        (hover, 'translation', [(0, y, 0) for y in (0, .016, -.022, -.043, -.012, 0)]),
+        (left, 'rotation', shoulder(-1, (.32, .32, .37, .40, .34, .32))),
+        (right, 'rotation', shoulder(1, (.32, .32, .37, .40, .34, .32))),
+    ])
+    g.clip('Look_around', [0., .22, .49, .78, 1.09, 1.36, 1.64, 1.92], [
+        (head, 'rotation', seq(1, (0, .085, .31, .32, -.16, -.30, -.25, 0))),
+        (chassis, 'rotation', seq(1, (0, 0, .054, .080, .044, -.035, -.067, 0))),
+    ])
+    g.clip('Yes', [0., .15, .35, .53, .72, .91, 1.19], [
+        (head, 'rotation', seq(0, (0, -.048, .18, -.048, .108, -.027, 0))),
+        (chassis, 'rotation', seq(0, (0, 0, .018, .032, .014, .012, 0))),
+    ])
+    g.clip('No', [0., .19, .39, .60, .79, .98, 1.20], [
+        (head, 'rotation', seq(1, (0, .22, -.27, .22, -.16, .054, 0))),
+        (chassis, 'rotation', seq(1, (0, 0, .035, -.043, .023, -.018, 0))),
+    ])
+    g.clip('Think', [0., .24, .53, .92, 1.27, 1.58], [
+        (head, 'rotation', seq(2, (0, .033, -.136, -.159, -.080, 0))),
+        (chassis, 'rotation', seq(2, (0, 0, .018, .026, .011, 0))),
+        (hover, 'translation', [(0, y, 0) for y in (0, .006, .021, .026, .014, 0)]),
+    ])
+    g.clip('Dance', [0., .24, .48, .72, .96, 1.20, 1.44], [
+        (chassis, 'rotation', seq(2, (0, .131, 0, -.131, 0, .075, 0))),
+        (head, 'rotation', seq(2, (0, -.066, -.022, .066, .022, -.035, 0))),
+        (left, 'rotation', shoulder(-1, (.32, .60, .36, .93, .40, .62, .32))),
+        (right, 'rotation', shoulder(1, (.32, .93, .40, .60, .36, .73, .32))),
+        (hover, 'translation', [(0, y, 0) for y in (0, .049, .014, .049, .014, .032, 0)]),
+    ])
     for name, dy, tilt, spread in (('Sit', -.09, .07, .35), ('Sleep', -.10, .15, .28)):
         times = [0., .18, .46, .71, 1.04]
         g.clip(name, times, [

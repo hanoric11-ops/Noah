@@ -4416,12 +4416,15 @@ window.NoahAvatarAPI = {
     _markActive();
   },
   triggerAction(name, duration = 2.0) {
-    const act = String(name || 'wave').trim().toLowerCase();
+    let act = String(name || 'wave').trim().toLowerCase();
+    const authoredAurora = auroraRig && modelArchetype?.subtype === 'aurora_companion';
+    if (authoredAurora && act === 'nod') act = 'yes';
+    if (authoredAurora && act === 'shake') act = 'no';
     if (act === 'nod') {
       window.NoahAvatarAPI.triggerNod();
       return;
     }
-    if (act === 'shake' || act === 'no') {
+    if (act === 'shake' || (act === 'no' && !authoredAurora)) {
       window.NoahAvatarAPI.triggerShake();
       return;
     }
@@ -4447,7 +4450,7 @@ window.NoahAvatarAPI = {
       else if (act === 'sit' && clipCtrl.actions.sit) clipCtrl.play('sit', 0.24, dur);
       else if (act === 'stretch' && clipCtrl.actions.stretch) clipCtrl.play('stretch', 0.2, dur);
       else if (act === 'stretch' && clipCtrl.actions.thumbs) clipCtrl.play('thumbs', 0.2, dur);
-      else if (['bow', 'think', 'look_around', 'present', 'crouch'].includes(act) && clipCtrl.actions[act]) clipCtrl.play(act, 0.2, dur);
+      else if ((['bow', 'think', 'look_around', 'present', 'crouch'].includes(act) || (authoredAurora && ['yes', 'no'].includes(act))) && clipCtrl.actions[act]) clipCtrl.play(act, 0.2, dur);
     }
   },
   setOrbit(yawDelta = 0, pitchDelta = 0) {
