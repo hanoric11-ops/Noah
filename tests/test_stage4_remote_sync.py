@@ -69,14 +69,14 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
-def _http_req(url: str, *, method: str = "GET", body: dict | None = None, headers: dict | None = None):
+def _http_req(url: str, *, method: str = "GET", body: dict | None = None, headers: dict | None = None, opener=None):
     data = json.dumps(body).encode("utf-8") if body is not None else None
     hdrs = dict(headers or {})
     if body is not None:
         hdrs.setdefault("Content-Type", "application/json")
     req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=15) as r:
+        with (opener or urllib.request.urlopen)(req, timeout=15) as r:
             return r.status, r.headers.get("Content-Type", ""), r.read()
     except urllib.error.HTTPError as e:
         return e.code, e.headers.get("Content-Type", ""), e.read()
@@ -721,7 +721,14 @@ def test_lan_qr_session_through_tls_relay(tmp_path, monkeypatch):
                    check=True, capture_output=True)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(cert, key)
-    monkeypatch.setenv("SSL_CERT_FILE", str(cert))
+    client_tls = ssl.create_default_context(cafile=str(cert))
+    websocket_connect = relay_client._ws_connect
+    monkeypatch.setattr(relay_client, "_ws_connect",
+                        lambda url, **kw: websocket_connect(url, ssl=client_tls, **kw))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=client_tls))
+
+    def http_req(url, **kw):
+        return _http_req(url, opener=opener.open, **kw)
     monkeypatch.setattr(_RemoteState, "start", lambda self: None)
     monkeypatch.setattr(_RemoteState, "stop", lambda self: None)
     monkeypatch.setattr("noah.remote_share.app_data_dir", lambda: tmp_path)
@@ -734,6 +741,8 @@ def test_lan_qr_session_through_tls_relay(tmp_path, monkeypatch):
     runner = _RelayLoopRunner(TLSRelay(host="127.0.0.1", port=0, secret="test-secret", client_key="test-key"))
     port = runner.start()
     server = RemoteServer(port=0, token="fixture-owner-token", relay_cfg={"enabled": False})
+    # Fix only the grant clock so throttling assertions don't depend on CI load.
+    server.state.mobile_pairing._clock = lambda: 100.0
     try:
         server.start()
         configure_relay(url=f"wss://127.0.0.1:{port}", secret="test-secret", node_id="qr-pc",
@@ -745,64 +754,64 @@ def test_lan_qr_session_through_tls_relay(tmp_path, monkeypatch):
         local = f"http://127.0.0.1:{server.port}"
         public = f"https://127.0.0.1:{port}/n/qr-pc"
         code, _ = server.state.mobile_pairing.issue()
-        status, _, payload = _http_req(local + "/api/mobile-pairing/exchange", method="POST", body={"code": code})
+        status, _, payload = http_req(local + "/api/mobile-pairing/exchange", method="POST", body={"code": code})
         assert status == 200
         token = json.loads(payload)["token"]
         headers = {"X-Noah-Token": token, "X-Relay-Key": "test-key", "X-Noah-Device-Id": "approved-phone"}
-        assert _http_req(public + "/api/status", headers=headers)[0] == 200
+        assert http_req(public + "/api/status", headers=headers)[0] == 200
         root = f"https://127.0.0.1:{port}/?node=qr-pc&device_id=approved-phone&relay_key=test-key&token={token}"
-        status, _, page = _http_req(root)
+        status, _, page = http_req(root)
         assert status == 200 and b"tab-btn-share" in page and b"fixture-owner-token" not in page
-        status, _, page = _http_req(f"https://127.0.0.1:{port}/", headers={**headers, "X-Noah-Node": "qr-pc"})
+        status, _, page = http_req(f"https://127.0.0.1:{port}/", headers={**headers, "X-Noah-Node": "qr-pc"})
         assert status == 200 and token.encode() in page and b"fixture-owner-token" not in page
         assert b'const _transport = {"relayKey": "test-key", "node": "qr-pc", "device": "approved-phone"};' in page
-        assert _http_req(public + "/api/status?token=" + token,
+        assert http_req(public + "/api/status?token=" + token,
                          headers={k: v for k, v in headers.items() if k != "X-Noah-Token"})[0] == 401
-        assert _http_req(public + "/api/status", headers={**headers, "X-Relay-Key": ""})[0] == 401
-        assert _http_req(public + "/api/status", headers={**headers, "X-Noah-Device-Id": "unapproved"})[0] == 403
-        assert _http_req(public + "/api/pairing", headers=headers)[0] == 401
-        assert _http_req(public + "/api/share/upload", method="POST", headers=headers,
+        assert http_req(public + "/api/status", headers={**headers, "X-Relay-Key": ""})[0] == 401
+        assert http_req(public + "/api/status", headers={**headers, "X-Noah-Device-Id": "unapproved"})[0] == 403
+        assert http_req(public + "/api/pairing", headers=headers)[0] == 401
+        assert http_req(public + "/api/share/upload", method="POST", headers=headers,
                          body={"name": "test.txt", "text": "relay file"})[0] == 200
-        assert _http_req(public + "/api/share/test.txt", headers=headers)[2] == b"relay file"
+        assert http_req(public + "/api/share/test.txt", headers=headers)[2] == b"relay file"
         binary = bytes(range(256)) * 2048
         encoded = base64.b64encode(binary).decode("ascii")
         chunks = [encoded[:480 * 1024], encoded[480 * 1024:]]
         for seq, data in enumerate(chunks):
-            status, _, raw = _http_req(public + "/api/share/chunk", method="POST", headers=headers,
+            status, _, raw = http_req(public + "/api/share/chunk", method="POST", headers=headers,
                                        body={"name": "large.bin", "upload_id": "test-large",
                                              "seq": seq, "total": len(chunks), "data_b64": data})
             assert status == 200, raw
             assert json.loads(raw)["partial"] == (seq == 0)
-        assert _http_req(public + "/api/share/large.bin", headers=headers)[2] == binary
+        assert http_req(public + "/api/share/large.bin", headers=headers)[2] == binary
         owner = {**headers, "X-Noah-Token": "fixture-owner-token"}
         for op in ("issue", "revoke", "revoke-screen", "exchange"):
-            assert _http_req(public + "/api/mobile-pairing/" + op, headers=owner, method="POST", body={})[0] == 403
-        assert _http_req(public + "/api/mobile-screen", headers=headers)[0] == 403
+            assert http_req(public + "/api/mobile-pairing/" + op, headers=owner, method="POST", body={})[0] == 403
+        assert http_req(public + "/api/mobile-screen", headers=headers)[0] == 403
         monkeypatch.setattr("noah.remote.capture_mobile_screen", lambda: b"test-jpeg")
         monkeypatch.setattr("noah.remote.lan_ip_candidates", lambda: ["192.168.17.2"])
         from urllib.parse import parse_qs, urlsplit
-        status, _, raw = _http_req(local + "/api/mobile-pairing/issue", headers=owner,
+        status, _, raw = http_req(local + "/api/mobile-pairing/issue", headers=owner,
                                    method="POST", body={"screen": True})
         assert status == 200 and json.loads(raw)["screen"] is True
         screen_code = parse_qs(urlsplit(json.loads(raw)["uri"]).query)["pair"][0]
-        status, _, raw = _http_req(local + "/api/mobile-pairing/exchange", method="POST", body={"code": screen_code})
+        status, _, raw = http_req(local + "/api/mobile-pairing/exchange", method="POST", body={"code": screen_code})
         assert status == 200
         screen_headers = {**headers, "X-Noah-Token": json.loads(raw)["token"]}
-        assert _http_req(public + "/api/mobile-screen?file=old.jpg", headers=screen_headers)[0] == 400
-        assert _http_req(public + "/api/mobile-screen", headers=screen_headers) == (200, "image/jpeg", b"test-jpeg")
-        assert _http_req(public + "/api/mobile-screen", headers=screen_headers)[0] == 429
-        assert _http_req(public + "/api/mobile-screen/offer", method="POST", headers=screen_headers,
+        assert http_req(public + "/api/mobile-screen?file=old.jpg", headers=screen_headers)[0] == 400
+        assert http_req(public + "/api/mobile-screen", headers=screen_headers) == (200, "image/jpeg", b"test-jpeg")
+        assert http_req(public + "/api/mobile-screen", headers=screen_headers)[0] == 429
+        assert http_req(public + "/api/mobile-screen/offer", method="POST", headers=screen_headers,
                          body={"sdp": "test"})[0] == 409
-        assert _http_req(public + "/api/mobile-screen/ice", headers=screen_headers)[0] == 409
+        assert http_req(public + "/api/mobile-screen/ice", headers=screen_headers)[0] == 409
         monkeypatch.setenv("NOAH_SCREEN_TURN_IP", "8.8.8.8")
         monkeypatch.setenv("NOAH_SCREEN_TURN_SECRET", "fixture-turn-secret-not-for-mobile-123")
-        assert _http_req(public + "/api/mobile-screen/ice", headers=headers)[0] == 403
-        status, _, raw = _http_req(public + "/api/mobile-screen/ice", headers=screen_headers)
+        assert http_req(public + "/api/mobile-screen/ice", headers=headers)[0] == 403
+        status, _, raw = http_req(public + "/api/mobile-screen/ice", headers=screen_headers)
         assert status == 200
         ice = json.loads(raw)
         assert ice["iceTransportPolicy"] == "relay" and ice["iceServers"][0]["username"].split(":")[0].isdigit()
         assert b"fixture-turn-secret" not in raw
-        status, _, raw = _http_req(local + "/api/mobile-screen/ice", headers=screen_headers)
+        status, _, raw = http_req(local + "/api/mobile-screen/ice", headers=screen_headers)
         assert status == 200 and json.loads(raw)["iceServers"] == []
         from noah.remote.screen_turn import ScreenTurn
         dispatched = []
@@ -812,17 +821,17 @@ def test_lan_qr_session_through_tls_relay(tmp_path, monkeypatch):
             return {"type": "answer", "sdp": "fixture-answer"}
         monkeypatch.setattr(server.state.screen_rtc, "answer", mock_answer)
         sdp = "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=candidate:1 1 udp 1 8.8.8.8 49160 typ relay\r\n"
-        assert _http_req(public + "/api/mobile-screen/offer", method="POST", headers=screen_headers,
+        assert http_req(public + "/api/mobile-screen/offer", method="POST", headers=screen_headers,
                          body={"sdp": sdp, "control": True})[0] == 403
-        status, _, raw = _http_req(public + "/api/mobile-screen/offer", method="POST", headers=screen_headers,
+        status, _, raw = http_req(public + "/api/mobile-screen/offer", method="POST", headers=screen_headers,
                                    body={"sdp": sdp})
         assert status == 200 and json.loads(raw)["sdp"] == "fixture-answer" and len(dispatched) == 1
-        assert _http_req(local + "/api/mobile-pairing/revoke-screen", headers=owner, method="POST", body={})[0] == 200
-        assert _http_req(public + "/api/mobile-screen", headers=screen_headers)[0] == 403
-        assert _http_req(public + "/api/mobile-screen/ice", headers=screen_headers)[0] == 403
-        assert _http_req(public + "/api/status", headers=screen_headers)[0] == 200
-        assert _http_req(local + "/api/mobile-pairing/revoke", headers=owner, method="POST", body={})[0] == 200
-        assert _http_req(public + "/api/status", headers=headers)[0] == 401
+        assert http_req(local + "/api/mobile-pairing/revoke-screen", headers=owner, method="POST", body={})[0] == 200
+        assert http_req(public + "/api/mobile-screen", headers=screen_headers)[0] == 403
+        assert http_req(public + "/api/mobile-screen/ice", headers=screen_headers)[0] == 403
+        assert http_req(public + "/api/status", headers=screen_headers)[0] == 200
+        assert http_req(local + "/api/mobile-pairing/revoke", headers=owner, method="POST", body={})[0] == 200
+        assert http_req(public + "/api/status", headers=headers)[0] == 401
     finally:
         server.stop()
         runner.stop()

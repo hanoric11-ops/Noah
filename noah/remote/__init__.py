@@ -2440,7 +2440,8 @@ class _Handler(BaseHTTPRequestHandler):
         tok = self.headers.get("X-Noah-Token") or ""
         q = parse_qs(parsed.query)
         mobile_token = tok or (q.get("token", [""])[0] if parsed.path == "/" else "")
-        if mobile_token and self.state.mobile_pairing.accepts(mobile_token):
+        pairing = getattr(self.state, "mobile_pairing", None)
+        if mobile_token and pairing is not None and pairing.accepts(mobile_token):
             if not mobile_route_allowed(self.command, parsed.path):
                 return False
             self._paired_mobile_token = mobile_token

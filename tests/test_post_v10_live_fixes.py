@@ -351,9 +351,9 @@ def test_chat_regen_bypasses_cache_raises_temp_and_avoids_duplicate_user(tmp_pat
     first = [m for m in bus.sent if m.get("type") == "chat.assistant"][-1]
     assert "Первый вариант" in first["text"]
 
-    # Повторный обычный chat.user берётся из кэша (calls не растёт)
+    # Повторный вопрос с новой историей образует новый контекст кэша.
     _process_bus_message(core, bus, {"type": "chat.user", "text": q, "rid": "r2"})
-    assert len(calls) == 1
+    assert len(calls) == 2
 
     # А теперь нажали «↻ Вариант» (chat.regen) — кэш ОБХОДИТСЯ, температура повышена, ответ иной!
     _process_bus_message(core, bus, {
@@ -364,7 +364,7 @@ def test_chat_regen_bypasses_cache_raises_temp_and_avoids_duplicate_user(tmp_pat
         "rid": "regen-2",
     })
     second = [m for m in bus.sent if m.get("type") == "chat.assistant"][-1]
-    assert len(calls) == 2
+    assert len(calls) == 3
     assert calls[-1]["temperature"] >= 0.85
     assert "альтернативный" in second["text"].lower()
     assert second["branch"] is True
@@ -381,9 +381,9 @@ def test_chat_regen_bypasses_cache_raises_temp_and_avoids_duplicate_user(tmp_pat
 
     # Даже для quick_reply-вопроса «Что ты умеешь?» chat.regen обходит _quick_reply и идёт в LLM
     _process_bus_message(core, bus, {"type": "chat.user", "text": "Что ты умеешь?", "rid": "r3"})
-    assert len(calls) == 2  # ответил _quick_reply
+    assert len(calls) == 3  # ответил _quick_reply
     _process_bus_message(core, bus, {"type": "chat.regen", "text": "Что ты умеешь?", "variant": 2, "rid": "regen-q"})
-    assert len(calls) == 3  # _quick_reply обойдён!
+    assert len(calls) == 4  # _quick_reply обойдён!
 
 
 def test_studio_appgen_n8n_and_panel_contracts(tmp_path, monkeypatch):

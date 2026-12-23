@@ -223,9 +223,9 @@ def test_core_persona_bus_prompt_and_cache_isolation(tmp_path, monkeypatch):
     first_reply = [m for m in bus.sent if m.get("type") == "chat.assistant"][-1]["text"]
     assert "Элементарно (1)!" in first_reply
 
-    # Повтор при той же личности берёт кэш (seen_prompts не растёт)
+    # Тот же текст после нового хода меняет контекст: кэш нельзя использовать.
     _process_bus_message(core, bus, {"type": "chat.user", "text": "привет", "origin": "panel"})
-    assert len(seen_prompts) == 1
+    assert len(seen_prompts) == 2
 
     # 4. Сброс личности очищает кэш и возвращает обычного Ноя на тот же запрос «привет»
     bus.sent.clear()
@@ -235,5 +235,5 @@ def test_core_persona_bus_prompt_and_cache_isolation(tmp_path, monkeypatch):
     # _quick_reply отвечает сам без вызова _FakeBrain (или точно не отдаёт старый кэш Шерлока)
     second_reply = [m for m in bus.sent if m.get("type") == "chat.assistant"][-1]["text"]
     assert "Элементарно (1)!" not in second_reply
-    assert len(seen_prompts) == 1
+    assert len(seen_prompts) == 2
 
