@@ -60,16 +60,22 @@ const fakeCanvas = {
   toDataURL() { return ''; },
 };
 let mockMs = 0;
+let drawCount = 0;
+let nextFrameId = 0;
+const pendingFrames = new Set();
+const docEvents = {};
 globalThis.window = globalThis;
 globalThis.self = globalThis;
 globalThis.location = { search: '?style=android' };
 globalThis.document = {
+  hidden: false,
+  addEventListener: (name, callback) => { docEvents[name] = callback; },
   body: { classList: { add() {} }, appendChild() {}, style: {} },
   getElementById: () => fakeCanvas,
   createElement: (t) => t === 'canvas' ? { ...fakeCanvas, style: {} } : { style: {}, classList: { add() {} }, addEventListener() {}, appendChild() {} },
 };
-globalThis.requestAnimationFrame = () => 1;
-globalThis.cancelAnimationFrame = () => {};
+globalThis.requestAnimationFrame = () => { pendingFrames.add(++nextFrameId); return nextFrameId; };
+globalThis.cancelAnimationFrame = id => { pendingFrames.delete(id); };
 globalThis.innerWidth = 320; globalThis.innerHeight = 320; globalThis.devicePixelRatio = 1;
 globalThis.addEventListener = () => {}; globalThis.removeEventListener = () => {};
 globalThis.createImageBitmap = async () => ({ width: 16, height: 16, close() {} });
@@ -107,7 +113,9 @@ globalThis.__THREE__ = {
   ...THREE,
   WebGLRenderer: class {
     constructor(o) { this.domElement = o.canvas || fakeCanvas; this.shadowMap = {}; this.outputColorSpace = THREE.SRGBColorSpace; }
-    setPixelRatio() {} setSize() {} setClearColor() {} render() {} dispose() {} getContext() { return {}; }
+    setPixelRatio() {} setSize() {}
+    setDrawingBufferSize(w, h, ratio) { this.domElement.width = Math.floor(w * ratio); this.domElement.height = Math.floor(h * ratio); }
+    setClearColor() {} render() { drawCount++; } dispose() {} getContext() { return {}; }
   },
   PMREMGenerator: class { fromScene() { return { texture: new THREE.Texture() }; } dispose() {} },
 };
@@ -134,7 +142,7 @@ const rawSrc = fs.readFileSync(path.join(root, 'scene.js'), 'utf8')
   .replace(/import \* as THREE from .*?;/, 'const THREE = globalThis.__THREE__;')
   .replace(/import \{ GLTFLoader \} from .*?;/, 'const { GLTFLoader } = globalThis.__ADDONS__;')
   .replace(/import \{ VRMLoaderPlugin, VRMUtils \} from .*?;/, 'const { VRMLoaderPlugin, VRMUtils } = globalThis.__THREE_VRM__;')
-  + '\nglobalThis.__PROBE_R__ = () => ({ vrmRig, glbRig, currentVrm, activeRoot, state, poseCur, clipCtrl, faceRig, creatureRig, modelArchetype, smoothPoseVal, dampingAlpha, buildFaceRig, stepFaceExpression, stepLiveness, stepFingerArticulation, activeActionEnvelope, getModelMotionProfile, buildClipController, buildProceduralSitClip, applyMixerGestureFallback, getMixerImpulseFallbacks, createWorldAlignedAxes, setMixerAdditiveDelta, stepMixerSeatedLegs, undoMixerAdditives, setFaceRig: (next) => { faceRig = next; }, setMixerTestRig: ({ root, rig, testMixer, controller, archetype }) => { activeRoot = root; glbRig = rig; mixer = testMixer; clipCtrl = controller; modelArchetype = archetype; currentVrm = null; vrmRig = null; creatureRig = null; fallbackRig = null; roboArmRig = null; secondarySprings = []; faceRig = buildFaceRig(root, null, rig.bones, archetype); } });\n';
+  + '\nglobalThis.__PROBE_R__ = () => ({ vrmRig, glbRig, currentVrm, activeRoot, state, poseCur, clipCtrl, faceRig, creatureRig, modelArchetype, resizeDrawingBuffer, smoothPoseVal, dampingAlpha, buildFaceRig, stepFaceExpression, stepLiveness, stepFingerArticulation, activeActionEnvelope, getModelMotionProfile, buildClipController, buildProceduralSitClip, applyMixerGestureFallback, getMixerImpulseFallbacks, createWorldAlignedAxes, setMixerAdditiveDelta, stepMixerSeatedLegs, undoMixerAdditives, setFaceRig: (next) => { faceRig = next; }, setMixerTestRig: ({ root, rig, testMixer, controller, archetype }) => { activeRoot = root; glbRig = rig; mixer = testMixer; clipCtrl = controller; modelArchetype = archetype; currentVrm = null; vrmRig = null; creatureRig = null; fallbackRig = null; roboArmRig = null; secondarySprings = []; faceRig = buildFaceRig(root, null, rig.bones, archetype); } });\n';
 
 vm.runInThisContext(rawSrc, { filename: 'scene.js' });
 const api = globalThis.window.NoahAvatarAPI;
@@ -523,6 +531,30 @@ api.setSpeaking(false);
 step(0.02, 60);
 const aurora = probe();
 const auroraStats = api.getStats();
+for (let i = 0; i < 4; i++) {
+  api.setPaused(true); api.setPaused(false);
+  api.setBlitMode(true); api.setBlitMode(false);
+}
+const runningQueue = pendingFrames.size;
+document.hidden = true;
+docEvents.visibilitychange();
+const hiddenQueue = pendingFrames.size;
+document.hidden = false;
+docEvents.visibilitychange();
+const visibleQueue = pendingFrames.size;
+api.setPaused(true);
+probe().resizeDrawingBuffer(2000, 1500);
+const drawsBefore = drawCount;
+api.captureFrame();
+api.captureFrame();
+const drawProbe = {
+  runningQueue, hiddenQueue, visibleQueue, pausedQueue: pendingFrames.size,
+  snapshotDraws: drawCount-drawsBefore,
+  pixels: api.getStats().renderWidth * api.getStats().renderHeight,
+};
+probe().resizeDrawingBuffer(320, 320);
+api.setPaused(false);
+
 const gaze = aurora.activeRoot.getObjectByName('AuroraGaze');
 const eye = aurora.activeRoot.getObjectByName('AuroraEyeLeft');
 const core = aurora.activeRoot.getObjectByName('AuroraCoreLight');
@@ -686,6 +718,7 @@ const turnTransitionProbe = { movingTurn, stoppingTurn };
 
 console.log(JSON.stringify({
   auroraProbe,
+  drawProbe,
   mixerFrameGestureProbe,
   fingerTransitionProbe,
   smoothingRateProbe,
@@ -737,6 +770,9 @@ console.log(JSON.stringify({
     assert r.returncode == 0, f"Node probe failed:\n{r.stderr}\n{r.stdout}"
     data = json.loads(r.stdout.strip().splitlines()[-1])
 
+    draw = data["drawProbe"]
+    assert (draw["runningQueue"], draw["hiddenQueue"], draw["visibleQueue"], draw["pausedQueue"]) == (1, 0, 1, 0)
+    assert draw["snapshotDraws"] == 1 and 1_490_000 < draw["pixels"] <= 1_500_000
     aurora = data["auroraProbe"]
     stats = aurora["auroraStats"]
     assert stats["mode"] == "glb" and stats["subtype"] == "aurora_companion"
@@ -1075,7 +1111,7 @@ globalThis.__THREE__ = {
   ...THREE,
   WebGLRenderer: class {
     constructor(o) { this.domElement = o.canvas || fakeCanvas; this.shadowMap = {}; this.outputColorSpace = THREE.SRGBColorSpace; }
-    setPixelRatio() {} setSize() {} setClearColor() {} render() {} dispose() {} getContext() { return {}; }
+    setPixelRatio() {} setSize() {} setDrawingBufferSize() {} setClearColor() {} render() {} dispose() {} getContext() { return {}; }
   },
   PMREMGenerator: class { fromScene() { return { texture: new THREE.Texture() }; } dispose() {} },
 };

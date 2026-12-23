@@ -89,7 +89,7 @@ globalThis.__THREE__ = {
   ...THREE,
   WebGLRenderer: class {
     constructor(o) { this.domElement = o.canvas || fakeCanvas; this.shadowMap = {}; this.outputColorSpace = THREE.SRGBColorSpace; }
-    setPixelRatio() {} setSize() {} setClearColor() {} render() {} dispose() {} getContext() { return {}; }
+    setPixelRatio() {} setSize() {} setDrawingBufferSize() {} setClearColor() {} render() {} dispose() {} getContext() { return {}; }
   },
   PMREMGenerator: class { fromScene() { return { texture: new THREE.Texture() }; } dispose() {} },
 };

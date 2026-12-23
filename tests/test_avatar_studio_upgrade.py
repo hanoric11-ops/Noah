@@ -70,7 +70,7 @@ globalThis.__THREE__ = {
   ...THREE,
   WebGLRenderer: class {
     constructor(o) { this.domElement = o.canvas || fakeCanvas; this.shadowMap = {}; this.outputColorSpace = THREE.SRGBColorSpace; }
-    setPixelRatio() {} setSize() {} setClearColor() {} render() {} dispose() {} getContext() { return {}; }
+    setPixelRatio() {} setSize() {} setDrawingBufferSize() {} setClearColor() {} render() {} dispose() {} getContext() { return {}; }
   },
   PMREMGenerator: class { fromScene() { return { texture: new THREE.Texture() }; } dispose() {} },
 };
@@ -148,7 +148,7 @@ const src = fs.readFileSync('./noah/ui/web3d/scene.js', 'utf8')
 
 class MockWebGLRenderer {
   constructor() { this.outputColorSpace = ''; this.toneMapping = 0; this.toneMappingExposure = 1; this.shadowMap = {}; this.domElement = { toDataURL: () => '' }; }
-  setPixelRatio() {} setSize() {} setClearColor() {} render() {} getContext() { return {}; }
+  setPixelRatio() {} setSize() {} setDrawingBufferSize() {} setClearColor() {} render() {} getContext() { return {}; }
 }
 const MockTHREE = { ...THREE };
 MockTHREE.WebGLRenderer = MockWebGLRenderer;

@@ -26,3 +26,8 @@ uses one animation-frame callback chain even when pause and capture mode are
 toggled together. Aurora's mixer advances with bounded elapsed time, while
 procedural input smoothing retains its shorter step. Only the major opaque
 forms cast into the Aurora shadow map; the fine trim remains rendered in color.
+
+The review's **Рендеринг** panel reports measured preview FPS and actual
+framebuffer dimensions. The renderer caps the drawing buffer at 1.5 million
+pixels without changing CSS sizing, suspends its animation callback while the
+page is hidden, and reuses a valid paused frame when exporting screenshots.

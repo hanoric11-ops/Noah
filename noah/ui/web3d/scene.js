@@ -143,6 +143,7 @@ let loadedModelUrl = '';
 let pendingModelUrl = '';
 let pendingLoadPromise = null;
 let lastRenderStepMs = performance.now();
+let frameDirty = true;
 let lastActivityMs = performance.now();
 let lastPoseNowS = -1.0;
 const poseCur = {};
@@ -200,6 +201,16 @@ function buildStudioEnvMap(glRenderer) {
   }
 }
 
+function resizeDrawingBuffer(width, height) {
+  // Bound fragment work on large/high-DPI previews. CSS dimensions and the
+  // camera aspect stay unchanged, and the buffer is only resized on demand.
+  const deviceDpr = window.devicePixelRatio || 1;
+  const maxDpr = width <= 280 ? 1.25 : 1.5;
+  const budgetDpr = Math.sqrt(1_500_000 / (width * height));
+  renderer.setDrawingBufferSize(width, height, Math.min(deviceDpr, maxDpr, budgetDpr));
+  frameDirty = true;
+}
+
 function initThree() {
   try {
     renderer = new THREE.WebGLRenderer({
@@ -210,9 +221,7 @@ function initThree() {
       antialias: true,
       powerPreference: 'high-performance',
     });
-    const maxDpr = (window.innerWidth || 200) <= 280 ? 1.25 : 1.5;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
-    renderer.setSize(window.innerWidth || 200, window.innerHeight || 200, false);
+    resizeDrawingBuffer(window.innerWidth || 200, window.innerHeight || 200);
     renderer.setClearColor(0x000000, 0);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -623,6 +632,7 @@ function stepAuroraCompanion(nowS, dt) {
 }
 
 function clearModel() {
+  frameDirty = true;
   loadedModelUrl = '';
   lastPoseNowS = -1.0;
   for (const k of Object.keys(poseCur)) delete poseCur[k];
@@ -2835,6 +2845,7 @@ async function loadExternalModel(url, kindHint = 'auto') {
 }
 
 function applyAccentColor() {
+  frameDirty = true;
   const hex = state.sleeping ? 0x6366f1 : (STATE_HEX[state.aiState] || STATE_HEX.idle);
   if (_targetRimColor && typeof _targetRimColor.setHex === 'function') {
     _targetRimColor.setHex(hex);
@@ -4228,13 +4239,17 @@ function stepLiveness(nowS, dt, elapsed = dt) {
 let prevTime = performance.now();
 let smoothDt = 0.016;
 let animationFrame = null;
+function canAnimate() {
+  return !state.paused && !state.blitMode && !document.hidden;
+}
 function scheduleAnimationFrame() {
-  if (animationFrame === null && !state.paused && !state.blitMode) {
+  if (animationFrame === null && canAnimate()) {
     animationFrame = requestAnimationFrame(animate);
   }
 }
 function syncAnimationFrame() {
-  if (state.paused || state.blitMode) {
+  if (!canAnimate()) {
+    state.fps = 0;
     if (animationFrame !== null) cancelAnimationFrame(animationFrame);
     animationFrame = null;
     return;
@@ -4270,23 +4285,28 @@ function _targetIdleFrameMs(nowMs) {
     || (nowMs - lastActivityMs) < 1600;
   return activeMode ? 0 : ((nowS < state.pointerUntil) ? 31 : 45);
 }
+function drawScene() {
+  renderer.render(scene, camera);
+  frameDirty = false;
+}
+function stepAndDraw(nowMs) {
+  lastRenderStepMs = nowMs;
+  const elapsed = Math.max(.002, (nowMs - prevTime) / 1000);
+  prevTime = nowMs;
+  smoothDt = smoothDt * .76 + Math.min(.05, elapsed) * .24;
+  stepLiveness(nowMs / 1000, smoothDt, elapsed);
+  drawScene();
+}
 function animate(nowMs) {
   animationFrame = null;
-  if (state.paused || state.blitMode) return;
+  if (!canAnimate()) return;
   scheduleAnimationFrame();
   if (!state.webgl || !renderer) return;
   const minInterval = _targetIdleFrameMs(nowMs);
   if (minInterval > 0 && (nowMs - lastRenderStepMs) < minInterval) {
     return;
   }
-  lastRenderStepMs = nowMs;
-  const elapsed = Math.max(.002, (nowMs - prevTime) / 1000);
-  const rawDt = Math.min(.05, elapsed);
-  prevTime = nowMs;
-  smoothDt = smoothDt * 0.76 + rawDt * 0.24;
-
-  stepLiveness(nowMs / 1000, smoothDt, elapsed);
-  renderer.render(scene, camera);
+  stepAndDraw(nowMs);
 
   state.frameCount += 1;
   if (nowMs - state.lastFpsTs >= 1000) {
@@ -4296,13 +4316,15 @@ function animate(nowMs) {
   }
 }
 
+document.addEventListener?.('visibilitychange', syncAnimationFrame);
+
 window.addEventListener('resize', () => {
   if (!renderer || !camera) return;
   const w = Math.max(1, window.innerWidth);
   const h = Math.max(1, window.innerHeight);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
-  renderer.setSize(w, h, false);
+  resizeDrawingBuffer(w, h);
   if (activeRoot && !fallbackRig) {
     fitCameraToObject(activeRoot);
   }
@@ -4323,16 +4345,12 @@ window.NoahAvatarAPI = {
     if (!renderer || !canvas) return '';
     try {
       const nowMs = performance.now();
-      if (!state.paused && (state.blitMode || (nowMs - lastRenderStepMs >= 14))) {
-        lastRenderStepMs = nowMs;
-        const elapsed = Math.max(.004, (nowMs - prevTime) / 1000);
-        const rawDt = Math.min(.05, elapsed);
-        prevTime = nowMs;
-        smoothDt = smoothDt * 0.74 + rawDt * 0.26;
-        stepLiveness(nowMs / 1000, smoothDt, elapsed);
-        renderer.render(scene, camera);
-      } else if (!state.blitMode) {
-        renderer.render(scene, camera);
+      if (!state.paused && (state.blitMode || (!document.hidden && nowMs - lastRenderStepMs >= 14))) {
+        stepAndDraw(nowMs);
+      } else if (frameDirty) {
+        // preserveDrawingBuffer lets repeated screenshots reuse an intact
+        // frame; redraw only after a resize or scene/material invalidation.
+        drawScene();
       }
       const url = canvas.toDataURL('image/webp', 0.86);
       if (url && url.startsWith('data:image/webp')) return url;
@@ -4559,6 +4577,8 @@ window.NoahAvatarAPI = {
     return {
       ready: state.ready,
       blink: state.blink,
+      renderWidth: canvas?.width || 0,
+      renderHeight: canvas?.height || 0,
       webgl: state.webgl,
       error: state.error,
       mode: state.mode,

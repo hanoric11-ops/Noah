@@ -6,7 +6,7 @@
 <button data-action="present">Показать</button><button data-action="look_around">Осмотреться</button><button data-action="think">Задуматься</button><button data-action="yes">Да</button><button data-action="no">Нет</button>
 <button data-check="flight">Полёт</button><button data-check="eyes">Моргание</button><button data-check="speech">Речь</button><button data-check="rest">Отдых</button><button data-check="sleep">Сон</button>
 <button id="freeze" aria-pressed="false">Пауза</button><button id="capture">Скачать кадр</button><a href="/builtin-models/aurora-companion.glb" download>Скачать GLB</a></nav>
-<p id="status" role="status" style="padding:0 16px">Загрузка WebGL…</p></article><article><h2>Исходная иллюстрация</h2><img src="reference.png" alt="Исходная иллюстрация робота Aurora"></article></section><script>
+<p id="status" role="status" style="padding:0 16px">Загрузка WebGL…</p><details id="diagnostics" style="padding:0 16px 14px"><summary>Рендеринг</summary><p id="renderStats">—</p></details></article><article><h2>Исходная иллюстрация</h2><img src="reference.png" alt="Исходная иллюстрация робота Aurora"></article></section><script>
 const avatar = document.querySelector('#avatar');
 const status = document.querySelector('#status');
 const buttons = [...document.querySelectorAll('nav button')];
@@ -14,11 +14,22 @@ const api = () => avatar.contentWindow.NoahAvatarAPI;
 let timer, loadPoll, frozen = false, loaded = false;
 const freeze = document.querySelector('#freeze');
 const capture = document.querySelector('#capture');
+const diagnostics = document.querySelector('#diagnostics');
+const renderStats = document.querySelector('#renderStats');
+function refreshStats() {
+  if (!loaded || !diagnostics.open || document.hidden) return;
+  const stats = api().getStats();
+  const rate = frozen ? 'на паузе' : stats.fps > 0 ? `${stats.fps} кадр/с` : 'измерение…';
+  renderStats.textContent = `${rate} · буфер ${stats.renderWidth} × ${stats.renderHeight} · модель ${stats.triangles.toLocaleString('ru-RU')} треугольников`;
+}
+diagnostics.addEventListener('toggle', refreshStats);
+setInterval(refreshStats, 1000);
 function setFrozen(value) {
   frozen = value;
   api().setPaused(value);
   freeze.textContent = value ? 'Продолжить' : 'Пауза';
   freeze.setAttribute('aria-pressed', String(value));
+  refreshStats();
 }
 function installOrbitDrag(canvas) {
   if (!canvas) return;
