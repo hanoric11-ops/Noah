@@ -78,6 +78,25 @@ def check(adb: str, log: Path, base: str, desktop_token: str, artifact: Path) ->
         raise RuntimeError("QR code could be reused")
     print("QR URI accepted, confirmed and redeemed; scoped chat opened; code cannot be reused.")
 
+    if not post("/api/mobile-pairing/revoke", {}, desktop_token).get("ok"):
+        raise RuntimeError("Desktop did not revoke the QR session")
+    deadline = time.monotonic() + 35
+    while time.monotonic() < deadline:
+        try:
+            android("uiautomator", "dump", "/sdcard/ui_pairing_revoked.xml")
+            xml = android("cat", "/sdcard/ui_pairing_revoked.xml")
+            root = ET.fromstring(xml)
+            if any("QR-сессия больше недоступна" in (node.get("text", "") + node.get("content-desc", ""))
+                   for node in root.iter("node")):
+                artifact.with_name(artifact.stem + "-revoked.xml").write_text(xml, encoding="utf-8")
+                break
+        except (subprocess.SubprocessError, ET.ParseError):
+            pass
+        time.sleep(1)
+    else:
+        raise RuntimeError("Android WebView did not show the revoked QR session notice")
+    print("Desktop revoked the session; Android showed the rescan notice without refreshing.")
+
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)

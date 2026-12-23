@@ -27,13 +27,16 @@ def test_script_confirms_one_time_qr_and_requires_scoped_webview(monkeypatch, tm
         if args[:2] == ["am", "start"]:
             state["code"] = parse_qs(urlsplit(args[args.index("-d") + 1]).query)["pair"][0]
         if args[0] == "cat":
+            if args[1].endswith("revoked.xml"):
+                assert not server.state.mobile_pairing.accepts(state["token"])
+                return '<hierarchy><node text="QR-сессия больше недоступна"/></hierarchy>'
             return xml
         if args[:2] == ["input", "tap"]:
             assert args[2:] == ["20", "40"]
             request = urllib.request.Request(base + "/api/mobile-pairing/exchange",
                       data=json.dumps({"code": state["code"]}).encode())
             with urllib.request.urlopen(request, timeout=5) as received:
-                token = json.load(received)["token"]
+                token = state["token"] = json.load(received)["token"]
             for path in ("/api/status", "/"):
                 request = urllib.request.Request(base + path, headers={"X-Noah-Token": token})
                 with urllib.request.urlopen(request, timeout=5) as received:
@@ -45,6 +48,7 @@ def test_script_confirms_one_time_qr_and_requires_scoped_webview(monkeypatch, tm
     try:
         smoke.check("fixture-adb", log, base, "owner-fixture", artifact)
         assert artifact.read_text(encoding="utf-8") == xml
+        assert "QR-сессия больше недоступна" in (tmp_path / "ui-revoked.xml").read_text(encoding="utf-8")
         assert smoke.button_center(xml.replace("Подключить этот ПК?", "Другое окно"), "Подключить") is None
     finally:
         server.stop()
