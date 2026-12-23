@@ -222,6 +222,7 @@ jobs:
           fi
 
       - name: Smoke-check установки, повторной установки и удаления
+        timeout-minutes: 15
         shell: powershell
         env:
           QT_QPA_PLATFORM: offscreen

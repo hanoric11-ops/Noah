@@ -113,6 +113,8 @@ def test_installer_assets_disclaimer_and_prefs_integration(tmp_path, monkeypatch
         for token in (
             f"Noah-Setup-v{__version__}",
             "LicenseAcceptedRadio.Checked := False",
+            "function ShouldSkipPage(PageID: Integer): Boolean",
+            "Result := WizardSilent and",
             "ModelsDirPage",
             "ProfilePage",
             "UxOptionsPage",

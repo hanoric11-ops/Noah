@@ -604,6 +604,14 @@ begin
   UxOptionsPage.Values[2] := True;
 end;
 
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  { Silent installs have no interaction: keep the same defaults without
+    entering the optional custom wizard pages. Normal installs still show them. }
+  Result := WizardSilent and ((PageID = ModelsDirPage.ID) or
+    (PageID = ProfilePage.ID) or (PageID = UxOptionsPage.ID));
+end;
+
 procedure CurPageChanged(CurPageID: Integer);
 var
   CurDef: String;

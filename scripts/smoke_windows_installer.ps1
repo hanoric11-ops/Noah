@@ -45,9 +45,19 @@ $env:NOAH_CONFIG_PATH = Join-Path $env:NOAH_DATA_DIR 'config.json'
 $flags = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /NOICONS /TASKS=""'
 $previous = $null
 
-function Invoke-Checked($File, $Arguments, $Phase) {
-    $proc = Start-Process -FilePath $File -ArgumentList $Arguments -Wait -PassThru
-    if ($proc.ExitCode -ne 0) { throw "$Phase returned exit code $($proc.ExitCode)." }
+function Invoke-Checked($File, $Arguments, $Phase, [int]$TimeoutSeconds = 180) {
+    Write-Output "Installer smoke phase: $Phase"
+    $proc = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru
+    try {
+        if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
+            # Keep a modal setup dialog or a hung child from consuming the job timeout.
+            & "$env:SystemRoot\System32\taskkill.exe" /PID $proc.Id /T /F 2>&1 | Out-Null
+            throw "$Phase timed out after $TimeoutSeconds seconds."
+        }
+        if ($proc.ExitCode -ne 0) { throw "$Phase returned exit code $($proc.ExitCode)." }
+    } finally {
+        $proc.Dispose()
+    }
 }
 
 try {
@@ -94,7 +104,7 @@ try {
                 throw "Installed license document does not match checkout: $name"
             }
         }
-        Invoke-Checked $exe '--smoke-check' 'Installed Noah smoke'
+        Invoke-Checked $exe '--smoke-check' "$phase runtime smoke" 60
         if ($Upgrade) {
             if ((Get-FileHash -LiteralPath $env:NOAH_CONFIG_PATH).Hash -ne $configHash -or
                 (Get-FileHash -LiteralPath $marker).Hash -ne $markerHash) {
@@ -108,7 +118,7 @@ try {
 } finally {
     try {
         if (Test-Path -LiteralPath $uninstaller) {
-            Invoke-Checked $uninstaller '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' 'Uninstall'
+            Invoke-Checked $uninstaller '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' 'Uninstall' 120
             if ((Test-Path -LiteralPath $exe) -or (Test-Path -LiteralPath (Join-Path $target 'installer_prefs.json')) -or
                 (Test-Path -LiteralPath $commonPrefs)) { throw 'Installed binary or preferences remained after uninstall.' }
         }
