@@ -188,14 +188,36 @@ jobs:
           smoke_dir=$(mktemp -d)
           trap 'rm -rf -- "$smoke_dir"' EXIT
           smoke_native=$(cygpath -aw "$smoke_dir")
+          report=build/noah_exe_smoke.txt
+          rm -f -- "$report"
+          report_native=$(cygpath -aw "$report")
           (
             export NOAH_DATA_DIR="$smoke_native\\data"
             export NOAH_CONFIG_PATH="$smoke_native\\config.json"
             unset NOAH_SUPPORT_EMAIL
             ./dist/Noah/Noah.exe --version
-            ./dist/Noah/Noah.exe --smoke-check
-          )
-          python scripts/pack_windows_release.py dist/Noah-win64.zip --bundle dist/Noah
+            ./dist/Noah/Noah.exe --smoke-check --smoke-report "$report_native"
+          ) || {
+            if [ -s "$report" ]; then
+              echo '::error::Noah.exe runtime smoke failed (see noah_exe_smoke.txt in opted-in failure artifacts).'
+            else
+              echo '::error::Noah.exe exited before writing the runtime smoke report.'
+            fi
+            exit 1
+          }
+          if ! grep -q '^SMOKE OK:' "$report"; then
+            echo '::error::Noah.exe did not write a successful runtime smoke report.'
+            exit 1
+          fi
+
+      - name: Pack and validate Windows onedir ZIP
+        shell: bash
+        run: |
+          set -o pipefail
+          if ! python scripts/pack_windows_release.py dist/Noah-win64.zip --bundle dist/Noah 2>&1 | tee build/noah_windows_pack.txt; then
+            echo '::error::Windows portable ZIP validation failed (see noah_windows_pack.txt in opted-in failure artifacts).'
+            exit 1
+          fi
 
       - name: Smoke-check установки, повторной установки и удаления
         shell: powershell
@@ -240,6 +262,8 @@ jobs:
           path: |
             build_exe_out.txt
             build/Noah_Setup.iss
+            build/noah_exe_smoke.txt
+            build/noah_windows_pack.txt
             build/noah_setup_smoke.log.*
             build/noah_setup_smoke_error.txt
           if-no-files-found: ignore

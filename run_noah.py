@@ -648,7 +648,7 @@ def _release_single_instance(lp: "_Path | None") -> None:
         pass
 
 
-def _run_smoke_check() -> int:
+def _run_smoke_check(report: _Path | None = None) -> int:
     """Быстрая самопроверка собранного Noah.exe (импорты, ресурсы _MEIPASS, версия)."""
     import importlib
     from noah import RESOURCE_DIR
@@ -700,17 +700,22 @@ def _run_smoke_check() -> int:
                 catalog_errors.append(f"Invalid skill: {name}")
     except Exception as exc:
         catalog_errors.append(f"Catalog check failed: {exc}")
-    if missing_mods or missing_res or catalog_errors:
-        print("SMOKE FAIL")
-        if missing_mods:
-            print("Missing modules:", "; ".join(missing_mods))
-        if missing_res:
-            print("Missing resources:", "; ".join(missing_res))
-        if catalog_errors:
-            print("Catalog errors:", "; ".join(catalog_errors))
-        return 1
-    print(f"SMOKE OK: Noah v{_NOAH_VERSION}")
-    return 0
+    failed = bool(missing_mods or missing_res or catalog_errors)
+    lines = ["SMOKE FAIL" if failed else f"SMOKE OK: Noah v{_NOAH_VERSION}"]
+    if missing_mods:
+        lines.append("Missing modules: " + "; ".join(missing_mods))
+    if missing_res:
+        lines.append("Missing resources: " + "; ".join(missing_res))
+    if catalog_errors:
+        lines.append("Catalog errors: " + "; ".join(catalog_errors))
+    text = "\n".join(lines) + "\n"
+    if report is not None:
+        # PyInstaller's windowed bootloader can leave sys.stdout unset even
+        # when the parent has redirected output. Return evidence via a file.
+        report.write_text(text, encoding="utf-8")
+    if sys.stdout is not None:
+        print(text, end="")
+    return int(failed)
 
 
 def main() -> None:
@@ -728,13 +733,16 @@ def main() -> None:
     parser.add_argument("--hidden", action="store_true", help="скрытый старт: панель спрятана, Ной в трее")
     parser.add_argument("--version", action="store_true", help="показать версию Ной и выйти")
     parser.add_argument("--smoke-check", action="store_true", help="проверить импорты и встроенные ресурсы и выйти")
+    parser.add_argument("--smoke-report", type=_Path, help="записать результат --smoke-check в UTF-8 файл")
     args = parser.parse_args()
+    if args.smoke_report is not None and not args.smoke_check:
+        parser.error("--smoke-report requires --smoke-check")
 
     if args.version:
         print(f"Noah v{_NOAH_VERSION}")
         sys.exit(0)
     if args.smoke_check:
-        sys.exit(_run_smoke_check())
+        sys.exit(_run_smoke_check(args.smoke_report))
 
     # ─── v0.9.17: чёрный ящик включается ДО всего остального.
     journal.install_excepthook()

@@ -278,9 +278,16 @@ def test_runtime_smoke_rejects_incomplete_packaged_catalog(tmp_path, monkeypatch
     folder.mkdir(parents=True)
     manifest = folder.parent / 'MANIFEST.md'
     manifest.write_text('- **example**\n', encoding='utf-8')
-    assert run_noah._run_smoke_check() == 1
+    report = tmp_path / "smoke.txt"
+    # A PyInstaller windowed process does not have a standard output stream.
+    with monkeypatch.context() as patch:
+        patch.setattr(run_noah.sys, "stdout", None)
+        result = run_noah._run_smoke_check(report)
+    assert result == 1
+    assert "Bundled skill catalog does not match" in report.read_text(encoding="utf-8")
     (folder / 'SKILL.md').write_text('---\nname: example\ndescription: test\n---\nBody', encoding='utf-8')
-    assert run_noah._run_smoke_check() == 0
+    assert run_noah._run_smoke_check(report) == 0
+    assert report.read_text(encoding="utf-8").startswith("SMOKE OK:")
 
 
 def test_windows_and_source_release_ignore_build_machine_config(tmp_path, monkeypatch):
