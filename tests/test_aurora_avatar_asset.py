@@ -39,6 +39,8 @@ def test_default_avatar_is_local_multi_part_animated_geometry(tmp_path):
     glass = doc['materials'][visor['material']]
     assert 'TEXCOORD_0' in visor['attributes'] and 'emissiveTexture' in glass
     assert glass['emissiveTexture']['texCoord'] == 1 and 'TEXCOORD_1' in visor['attributes']
+    phosphor = doc['textures'][glass['emissiveTexture']['index']]
+    assert doc['samplers'][phosphor['sampler']] == {'wrapS': 33071, 'wrapT': 33071}
     assert glass['extras'] == {'eyeDisplay': 'aurora-single-curve-v1'}
     bounds = doc['accessors'][visor['attributes']['POSITION']]
     assert 0 < bounds['max'][2] - bounds['min'][2] < .035

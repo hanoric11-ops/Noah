@@ -454,6 +454,13 @@ function disposeObject(obj) {
 
 function attachAuroraBlink(material) {
   const closure = { value: 0 };
+  if (material.emissiveMap) {
+    const screen = material.emissiveMap;
+    screen.wrapS = screen.wrapT = THREE.ClampToEdgeWrapping;
+    screen.repeat.set(1, 1);
+    screen.offset.set(0, 0);
+    screen.needsUpdate = true;
+  }
   if (material.userData.eyeDisplay !== 'aurora-single-curve-v1' || !material.emissiveMap) return closure;
   material.onBeforeCompile = shader => {
     const display = `

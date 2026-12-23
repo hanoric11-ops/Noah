@@ -138,7 +138,12 @@ class GLB:
                           .95*core+.175*bloom+.036*spread)
                 rgb = [round(255*min(1., 12.92*c if c < .0031308 else 1.055*c**(1/2.4)-.055)) for c in linear]
                 pixels.extend((*rgb, 255))
-        return self.png(w, h, pixels)
+        texture = self.png(w, h, pixels)
+        # glTF defaults to REPEAT. Never tile the visor, even if an older
+        # viewer transforms these UVs beyond their normal range.
+        self.doc.setdefault('samplers', [])
+        self.doc['textures'][texture]['sampler'] = self.add('samplers', {'wrapS': 33071, 'wrapT': 33071})
+        return texture
 
     def display_tint(self):
         """Soft optical tint with a desaturated reflection near the top of the glass."""
