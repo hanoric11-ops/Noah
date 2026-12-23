@@ -1215,6 +1215,11 @@ def test_aurora_tool_categories_combine_with_search_and_keep_back_context(panel)
     p._aurora_section_back.click()
     assert p._aurora_tools_categories.checkedId() == category
     assert search.text() == p._aurora_tool_buttons[p.PAGE_FILES].text()
+    result = p._aurora_tool_buttons[p.PAGE_FILES]
+    assert result.hasFocus()
+    QTest.keyClick(result, Qt.Key_Escape)
+    assert search.hasFocus() and p._aurora_tools_categories.checkedId() == category
+    assert search.text() == result.text()
     QTest.keyClick(search, Qt.Key_Escape)
     assert p._aurora_tools_categories.checkedId() == 0 and not search.text()
 
