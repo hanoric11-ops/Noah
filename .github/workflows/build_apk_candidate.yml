@@ -1,0 +1,321 @@
+name: Android candidate (read-only)
+
+on:
+  workflow_call:
+    inputs:
+      run_emulator_test:
+        type: boolean
+        default: true
+      upload_artifacts:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      # Внешние actions запрещены политикой репозитория — checkout и
+      # установка инструментов делаются shell-шагами, node-actions
+      # лежат локально в .github/actions/.
+      - name: Checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE" 2>/dev/null || true
+          if [ ! -d .git ]; then git init -q .; fi
+          URL="https://github.com/${GITHUB_REPOSITORY}.git"
+          if git remote get-url origin >/dev/null 2>&1; then git remote set-url origin "$URL"; else git remote add origin "$URL"; fi
+          auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\r\n')
+          printf '::add-mask::%s\n' "$auth"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git fetch --depth 1 origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git checkout --detach --force "$GITHUB_SHA"
+
+      - name: Setup Java 17 (Temurin)
+        run: |
+          JH="${JAVA_HOME_17_X64:-}"
+          if [ -z "$JH" ] || [ ! -d "$JH" ]; then
+            JH="$(ls -d /usr/lib/jvm/*17* 2>/dev/null | head -n 1 || true)"
+          fi
+          if [ -z "$JH" ] || [ ! -d "$JH" ]; then
+            echo "::error::JDK 17 not found on runner"
+            exit 1
+          fi
+          echo "JAVA_HOME=$JH" >> "$GITHUB_ENV"
+          echo "$JH/bin" >> "$GITHUB_PATH"
+          "$JH/bin/java" -version
+
+      - uses: ./.github/actions/setup-python
+        with:
+          python-version: '3.12'
+
+      - name: Настройка Android SDK 34 и лицензий
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "sdk.dir=$SDK_ROOT" > android/local.properties
+          SDKMGR="$(find "$SDK_ROOT" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+          echo "SDK_ROOT=$SDK_ROOT SDKMGR=$SDKMGR"
+          if [ -n "$SDKMGR" ]; then
+            yes | "$SDKMGR" --licenses >/dev/null 2>&1 || true
+            "$SDKMGR" "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+          fi
+
+      - name: Setup Gradle 8.7
+        run: |
+          GRADLE_VERSION=8.7
+          if command -v gradle >/dev/null 2>&1 && gradle --version 2>/dev/null | grep -q "Gradle $GRADLE_VERSION"; then
+            echo "Gradle $GRADLE_VERSION already on PATH"
+          else
+            curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o "$RUNNER_TEMP/gradle.zip"
+            unzip -q -o "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+            echo "$RUNNER_TEMP/gradle-${GRADLE_VERSION}/bin" >> "$GITHUB_PATH"
+            "$RUNNER_TEMP/gradle-${GRADLE_VERSION}/bin/gradle" --version | head -n 5
+          fi
+
+      - name: JUnit-тесты Android-транспорта (testDebugUnitTest)
+        run: |
+          set +e
+          gradle -p android testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee gradle_build.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            ERR_MSG="$(grep -E -A 4 "Execution failed|What went wrong:|Caused by:|error:|FAILED" gradle_build.log | head -n 30 | tr '\n' ' ')"
+            echo "::error::${ERR_MSG:-$(tail -n 30 gradle_build.log | tr '\n' ' ')}"
+            exit "$rc"
+          fi
+
+      - name: Сборка APK (Gradle, android/)
+        run: |
+          set +e
+          gradle -p android assembleDebug --no-daemon --stacktrace 2>&1 | tee gradle_build.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            ERR_MSG="$(grep -E -A 4 "Execution failed|What went wrong:|Caused by:|error:" gradle_build.log | head -n 25 | tr '\n' ' ')"
+            echo "::error::${ERR_MSG:-$(head -n 30 gradle_build.log | tr '\n' ' ')}"
+            exit "$rc"
+          fi
+          ls -la android/app/build/outputs/apk/debug/
+          cp android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/debug/NoahMobile.apk
+
+      - name: Проверить ID и версию собранного APK
+        run: |
+          badging="$("$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging android/app/build/outputs/apk/debug/NoahMobile.apk)"
+          expected="$(tr -d '\r\n' < android/VERSION.txt)"
+          expected_code="$(tr -d '\r\n' < android/VERSION_CODE.txt)"
+          package="$(grep '^package:' <<< "$badging")"
+          [[ "$package" == "package: name='ru.noah.mobile' "* ]]
+          [[ "$package " == *" versionName='$expected' "* ]]
+          [[ "$package " == *" versionCode='$expected_code' "* ]]
+
+      - name: Живая проверка APK в Android-эмуляторе (Linux + RemoteServer)
+        if: inputs.run_emulator_test
+        run: |
+          mkdir -p emu_artifacts
+          set +e
+          {
+            set -eu
+            pip install --quiet websockets requests psutil Pillow Send2Trash mss numpy python-docx openpyxl python-pptx pypdf fpdf2
+            SDK_ROOT="$ANDROID_HOME"
+            SDKMGR="$(find "$SDK_ROOT" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+            AVDMGR="$(find "$SDK_ROOT" -name avdmanager -type f 2>/dev/null | head -n 1 || true)"
+            ADB="$SDK_ROOT/platform-tools/adb"
+            EMU="$SDK_ROOT/emulator/emulator"
+            echo "SDK_ROOT=$SDK_ROOT SDKMGR=$SDKMGR AVDMGR=$AVDMGR"
+
+            if [ -z "$SDKMGR" ] || [ -z "$AVDMGR" ]; then
+              echo "sdkmanager/avdmanager не найдены в $SDK_ROOT" | tee emu_artifacts/status.txt
+              exit 1
+            fi
+
+            if [ -e /dev/kvm ]; then
+              sudo chmod a+rw /dev/kvm || true
+            fi
+
+            export ANDROID_USER_HOME="$HOME/.android"
+            export ANDROID_AVD_HOME="$HOME/.android/avd"
+            mkdir -p "$ANDROID_AVD_HOME"
+
+            printf 'y\ny\ny\ny\ny\ny\ny\ny\n' | "$SDKMGR" --licenses >/dev/null 2>&1 || true
+            "$SDKMGR" "emulator" "system-images;android-34;default;x86_64"
+            echo "no" | "$AVDMGR" create avd --force -n noah_avd -k "system-images;android-34;default;x86_64" --abi x86_64 -p "$ANDROID_AVD_HOME/noah_avd.avd"
+            ls -la "$ANDROID_AVD_HOME"
+            "$EMU" -list-avds
+
+            # Поднимаем реальный Python RemoteServer для живой проверки коннекта APK
+            python - <<'PY' > emu_artifacts/remote_server.log 2>&1 &
+          import os, tempfile, time
+          from pathlib import Path
+          tmp = Path(tempfile.mkdtemp(prefix="noah_emu_"))
+          os.environ["NOAH_DATA_DIR"] = str(tmp)
+          from noah.paths import set_data_dir_override
+          set_data_dir_override(str(tmp))
+          import noah.remote as remote
+          from noah.remote import RemoteServer, _Handler
+          remote.lan_ip_candidates = lambda: ["10.0.2.2"]  # Android emulator host alias
+          from urllib.parse import urlsplit
+          send_response = _Handler.send_response
+          def _log_apk_probe(self, code, message=None):
+              if (code == 200 and urlsplit(self.path).path == "/api/status"
+                      and self.headers.get("X-Noah-Device-Id") == "emu-pixel"):
+                  print("APK_LAN_STATUS_OK", flush=True)
+              if code == 200:
+                  path = urlsplit(self.path).path
+                  if path == "/api/mobile-pairing/exchange":
+                      print("APK_QR_EXCHANGE_OK", flush=True)
+                  if getattr(self, "_paired_mobile_token", ""):
+                      if path == "/api/status":
+                          print("APK_QR_STATUS_OK", flush=True)
+                      if path == "/":
+                          print("APK_QR_PAGE_OK", flush=True)
+              return send_response(self, code, message)
+          _Handler.send_response = _log_apk_probe
+          srv = RemoteServer(port=8800, bus_url="ws://127.0.0.1:18765", token="emu-tok-038")
+          print(srv.start(), flush=True)
+          time.sleep(600)
+          PY
+            SRV_PID=$!
+
+            SRV_READY=0
+            for i in $(seq 1 30); do
+              if curl -sf -H "X-Noah-Token: emu-tok-038" http://127.0.0.1:8800/api/status >/dev/null; then
+                echo "RemoteServer ready at ${i}s"
+                SRV_READY=1
+                break
+              fi
+              sleep 1
+            done
+            if [ "$SRV_READY" -ne 1 ]; then
+              echo "RemoteServer did not start"
+              cat emu_artifacts/remote_server.log || true
+              exit 1
+            fi
+
+            ACCEL_ARGS="-gpu swiftshader_indirect"
+            if [ ! -e /dev/kvm ]; then
+              ACCEL_ARGS="-no-accel -gpu swiftshader_indirect"
+            fi
+            echo "Starting emulator ($ACCEL_ARGS)..."
+            "$EMU" -avd noah_avd -no-window -no-audio -no-boot-anim -no-snapshot -wipe-data $ACCEL_ARGS > emu_artifacts/emulator.log 2>&1 &
+            EMU_PID=$!
+
+            cleanup() {
+              "$ADB" emu kill >/dev/null 2>&1 || true
+              kill "$EMU_PID" "$SRV_PID" >/dev/null 2>&1 || true
+            }
+            trap cleanup EXIT
+
+            for i in $(seq 1 180); do
+              if ! kill -0 "$EMU_PID" 2>/dev/null; then
+                echo "Emulator exited prematurely!"
+                cat emu_artifacts/emulator.log || true
+                exit 1
+              fi
+              BOOT="$("$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r\n' || true)"
+              if [ "$BOOT" = "1" ]; then
+                echo "Android emulator booted at ${i}x2s"
+                break
+              fi
+              sleep 2
+            done
+            [ "$("$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r\n')" = "1" ]
+
+            "$ADB" install -r android/app/build/outputs/apk/debug/NoahMobile.apk
+            "$ADB" logcat -c
+            "$ADB" shell 'input keyevent 82' >/dev/null 2>&1 || true
+            "$ADB" shell 'wm dismiss-keyguard' >/dev/null 2>&1 || true
+
+            # 1. Экран первичной настройки
+            "$ADB" shell 'am start -W -n ru.noah.mobile/.MainActivity'
+            sleep 4
+            "$ADB" shell 'uiautomator dump /sdcard/ui_setup.xml' >/dev/null 2>&1 || true
+            "$ADB" pull /sdcard/ui_setup.xml emu_artifacts/ui_setup.xml >/dev/null 2>&1 || true
+
+            # 2. Deeplink подключение к живому RemoteServer (10.0.2.2:8800)
+            "$ADB" shell 'am start -W -a android.intent.action.VIEW -d "noah://connect?mode=lan&lan=10.0.2.2:8800&token=emu-tok-038&node=emu-pc&device=emu-pixel" -p ru.noah.mobile'
+            sleep 8
+            for attempt in 1 2 3; do
+              if "$ADB" shell 'uiautomator dump /sdcard/ui_web.xml' >/dev/null 2>&1; then
+                "$ADB" pull /sdcard/ui_web.xml emu_artifacts/ui_web.xml >/dev/null 2>&1 || true
+                if grep -Fq "LAN [emu-pc]" emu_artifacts/ui_web.xml 2>/dev/null; then
+                  break
+                fi
+              fi
+              sleep 3
+            done
+            "$ADB" exec-out screencap -p > emu_artifacts/emu_screen.png || true
+
+            python scripts/check_android_qr_pairing.py --adb "$ADB" \
+              --server-log emu_artifacts/remote_server.log --desktop-token emu-tok-038 \
+              --artifact emu_artifacts/ui_pairing.xml
+
+            "$ADB" logcat -d -v time > emu_artifacts/logcat.txt
+            if grep -E "FATAL EXCEPTION.*ru\.noah\.mobile|AndroidRuntime: FATAL EXCEPTION" emu_artifacts/logcat.txt; then
+              echo "::error::Обнаружен крэш Android-приложения в logcat!"
+              exit 1
+            fi
+            if [ -f emu_artifacts/ui_setup.xml ]; then
+              grep -q "Подключиться" emu_artifacts/ui_setup.xml || echo "warn: setup UI text not found"
+            fi
+            grep -Fq "LAN [emu-pc]" emu_artifacts/ui_web.xml || {
+              echo "::error::APK не показал активное LAN-подключение после deeplink!"
+              exit 1
+            }
+            grep -Fxq "APK_LAN_STATUS_OK" emu_artifacts/remote_server.log || {
+              echo "::error::RemoteServer не зафиксировал запрос /api/status от Android-приложения!";
+              cat emu_artifacts/remote_server.log;
+              exit 1;
+            }
+            echo "✅ NoahMobile.apk успешно прошёл проверку на живом Android 34 и подключился к RemoteServer по LAN через ручной конфиг и одноразовую QR-ссылку." | tee emu_artifacts/status.txt
+          } 2>&1 | tee emu_artifacts/step.log
+          rc=${PIPESTATUS[0]}
+          exit "$rc"
+
+      - name: Логи при ошибке Gradle
+        if: failure() && inputs.upload_artifacts
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: gradle-failure-log
+          path: gradle_build.log
+          if-no-files-found: ignore
+
+      - name: Отчёт теста APK и JUnit в эмуляторе
+        if: always() && inputs.upload_artifacts
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: NoahMobile-emulator-check
+          path: |
+            emu_artifacts/
+            android/app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+
+      - name: Сводка проверки APK без выгрузки журналов в коммит
+        if: always()
+        env:
+          APK_JOB_STATUS: ${{ job.status }}
+        run: |
+          printf 'Android test status: **%s**\n' "$APK_JOB_STATUS" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check APK signature and bind the candidate to this checkout
+        run: |
+          apk=android/app/build/outputs/apk/debug/NoahMobile.apk
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify "$apk"
+          python3 scripts/release_candidate_manifest.py create android "$(dirname "$apk")/android-candidate.json" "$apk"
+
+      - name: Артефакт NoahMobile.apk
+        if: inputs.upload_artifacts
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: NoahMobile-apk
+          path: |
+            android/app/build/outputs/apk/debug/NoahMobile.apk
+            android/app/build/outputs/apk/debug/android-candidate.json
+          if-no-files-found: error

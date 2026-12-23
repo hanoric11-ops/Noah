@@ -265,7 +265,7 @@ jobs:
 
   build_apk:
     if: inputs.include_apk
-    uses: ./.github/workflows/build_apk.yml
+    uses: ./.github/workflows/build_apk_candidate.yml
     with:
       run_emulator_test: true
       upload_artifacts: ${{ inputs.publish_release || inputs.upload_artifacts }}

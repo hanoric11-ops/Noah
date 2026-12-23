@@ -52,9 +52,26 @@ def test_windows_and_android_drafts_verify_downloaded_manifest_before_gh_release
     assert "ExpectedExe = 'dist/Noah/Noah.exe'" in windows
     assert 'scripts/release_candidate_manifest.py create windows' in windows
     assert 'scripts/release_candidate_manifest.py create android' in android
-    assert 'apksigner" verify' in android and "apksigner.bat') verify" in android
+    candidate = (ROOT / 'build_apk_candidate.yml').read_text(encoding='utf-8')
+    assert 'apksigner" verify' in candidate and "apksigner.bat') verify" in android
     for text in (windows, android):
         assert text.index('release_candidate_manifest.py verify') < text.index('gh release create')
         assert 'ls-remote --exit-code' not in text
         assert 'existing_tag=$(GIT_CONFIG_COUNT=1' in text
     assert 'release_candidate_manifest.py verify android' in windows
+
+
+def test_combined_and_standalone_builds_use_same_read_only_android_candidate():
+    def workflow(name):
+        return yaml.load((ROOT / name).read_text(encoding='utf-8'), Loader=yaml.BaseLoader)
+
+    candidate = workflow('build_apk_candidate.yml')
+    assert set(candidate['on']) == {'workflow_call'}
+    assert candidate['permissions'] == {'contents': 'read'}
+    assert set(candidate['jobs']) == {'build'}
+    assert 'permissions' not in candidate['jobs']['build']
+    assert 'gh release create' not in (ROOT / 'build_apk_candidate.yml').read_text(encoding='utf-8')
+    for name, job in [('build_exe.yml', 'build_apk'), ('build_apk.yml', 'build')]:
+        parent = workflow(name)
+        assert parent['jobs'][job]['uses'] == './.github/workflows/build_apk_candidate.yml'
+        assert 'inputs.publish_release' in parent['jobs'][job]['with']['upload_artifacts']
