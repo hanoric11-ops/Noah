@@ -9,8 +9,35 @@ from noah.ui.panel_helpers import sphere_pixmap, FlowLayout, _qicon
 from noah.ui.icons import qicon
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QFrame, QScrollArea, QLineEdit, QMenu, QToolButton, QButtonGroup, QSizePolicy
 from PySide6.QtGui import QAction, QIcon, QColor, QCursor, QPixmap, QShortcut
-from PySide6.QtCore import Qt, QTimer, QSize, QPoint, QSettings
+from PySide6.QtCore import Qt, QTimer, QSize, QPoint, QSettings, QEvent
 from noah import i18n as i18nmod
+
+
+class _AuroraWelcomeLabel(QLabel):
+    """Keep all wrapped lines when native font metrics change with DPI."""
+
+    def __init__(self, text=""):
+        super().__init__(text)
+        self.setWordWrap(True)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
+
+    def _fit_lines(self) -> None:
+        height = self.heightForWidth(self.width())
+        if height >= 0 and height != self.minimumHeight():
+            self.setMinimumHeight(height)
+
+    def setText(self, text: str) -> None:
+        super().setText(text)
+        self._fit_lines()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._fit_lines()
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() in (QEvent.FontChange, QEvent.StyleChange, QEvent.ApplicationFontChange):
+            self._fit_lines()
 
 
 class _PanelShellControlsMixin:
@@ -200,19 +227,15 @@ class _PanelShellControlsMixin:
         row.addStretch(1)
         content = QVBoxLayout()
         content.setSpacing(20)
-        greeting = self._reg_i18n(QLabel(self._aurora_text("aurora.greeting")), "aurora.greeting")
+        greeting = self._reg_i18n(_AuroraWelcomeLabel(self._aurora_text("aurora.greeting")), "aurora.greeting")
         greeting.setObjectName("auroraGreeting")
-        greeting.setWordWrap(True)
-        greeting.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
         self._aurora_greeting = greeting
         intro = QVBoxLayout()
         intro.setSpacing(4)
         intro.addWidget(greeting)
-        subtitle = self._reg_i18n(QLabel(), "aurora.welcome_hint")
+        subtitle = self._reg_i18n(_AuroraWelcomeLabel(), "aurora.welcome_hint")
         subtitle.setText(self._aurora_text("aurora.welcome_hint"))
         subtitle.setObjectName("auroraWelcomeHint")
-        subtitle.setWordWrap(True)
-        subtitle.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
         self._aurora_welcome_hint = subtitle
         intro.addWidget(subtitle)
         content.addLayout(intro)
