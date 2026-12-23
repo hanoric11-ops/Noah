@@ -221,6 +221,8 @@ class _PanelBusFeatureResultHandlersMixin:
                     pass
 
     def _handle_bus_search_agents_result(self, msg: dict, mtype: str) -> None:
+        if msg.get("profile") and str(msg["profile"]) != self._profile_v:
+            return
         if hasattr(self, "search_agents_out"):
             self.search_agents_out.setPlainText(str(msg.get("message") or ""))
 

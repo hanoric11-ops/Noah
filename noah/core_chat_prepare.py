@@ -1,6 +1,7 @@
 """Pre-model shortcuts, user tone, and answer-cache preparation."""
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -136,24 +137,18 @@ def prepare_chat_turn(
     except Exception:
         _rinfo = {}
     _cache_model = str((_rinfo or {}).get("chat_model") or (_rinfo or {}).get("local_model") or "")
-    _dial_hist = [m for m in messages if m.get("role") in ("user", "assistant")]
-    _prev_ctx = _dial_hist[:-1]
-    while (
-        len(_prev_ctx) >= 2
-        and _prev_ctx[-1].get("role") == "assistant"
-        and _prev_ctx[-2].get("role") == "user"
-        and str(_prev_ctx[-2].get("content", "") or "").strip().lower() == last_user
-    ):
-        _prev_ctx = _prev_ctx[:-2]
-    _ctx_sig = hashlib_module.sha256(
-        str(_prev_ctx[-1].get("content", "")).encode("utf-8", errors="ignore")
-    ).hexdigest()[:12] if _prev_ctx else "root"
-    _u_hash = hashlib_module.sha256(last_user.encode("utf-8", errors="ignore")).hexdigest()[:16] if last_user else ""
-    cache_key = (
-        f"{prof_val}::m={_cache_model}::p={_persona_slug}::c={len(_prev_ctx)}:{_ctx_sig}::{_u_hash}"
-        if (last_user and not has_attachments and not bypass_cache)
-        else ""
-    )
+    cache_key = ""
+    if last_user and not has_attachments and not bypass_cache:
+        try:
+            # Compare the entire effective prompt, including system facts,
+            # exact spelling and earlier turns, not just the last reply.
+            identity = json.dumps(
+                [prof_val, scope_tier, want_lang, _cache_model, _persona_slug, messages],
+                ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False,
+            )
+            cache_key = hashlib_module.sha256(identity.encode("utf-8")).hexdigest()
+        except (TypeError, ValueError):
+            pass  # An unrepresentable prompt remains usable without caching.
     if cache_key:
         cached = self._answer_cache_get(cache_key)
         if cached is not None:

@@ -46,7 +46,7 @@ def _safe_share_name(raw_name: str) -> tuple[bool, str, str]:
     return True, cleaned[:120], ""
 
 
-def list_shared_files(*, share_dir: Path | None = None) -> list[dict]:
+def list_shared_files(*, share_dir: Path | None = None, skip_links: bool = False) -> list[dict]:
     """Список файлов в локальной папке LAN/удалённого обмена data/share/."""
     sdir = Path(share_dir) if share_dir is not None else _share_dir()
     items = []
@@ -54,6 +54,8 @@ def list_shared_files(*, share_dir: Path | None = None) -> list[dict]:
         if not entry.is_file() or entry.name.startswith("."):
             continue
         try:
+            if skip_links and (entry.is_symlink() or entry.resolve().parent != sdir.resolve()):
+                continue
             st = entry.stat()
             h = hashlib.sha256()
             with entry.open("rb") as fh:

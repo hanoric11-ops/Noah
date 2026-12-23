@@ -2797,3 +2797,63 @@ def test_aurora_pinned_filter_search_and_empty_state(panel, monkeypatch, tmp_pat
     assert p._matching_aurora_tools() == [p._aurora_tool_buttons[p.PAGE_MEMORY]]
     p._aurora_tools_categories.button(0).click()
     assert len(p._matching_aurora_tools()) == 20
+
+
+def test_aurora_profile_pin_storage_moves_and_clears(panel, monkeypatch, tmp_path):
+    from noah.ui import panel_shell_controls_mixin as shell
+
+    p, _app = panel
+    monkeypatch.setattr(shell, "app_data_dir", lambda: tmp_path)
+    settings, old = p._aurora_pin_storage("Ирина")
+    _, new = p._aurora_pin_storage("Ира")
+    _, neighbor = p._aurora_pin_storage("Другой")
+    settings.setValue(old, ["nav.files"])
+    settings.setValue(neighbor, ["nav.memory"])
+    settings.sync()
+    p._update_aurora_pin_profile("Ирина", "Ира")
+    settings.sync()
+    assert not settings.contains(old)
+    assert settings.value(new) == ["nav.files"]
+    p._update_aurora_pin_profile("Ира")
+    settings.sync()
+    assert not settings.contains(new)
+    assert settings.value(neighbor) == ["nav.memory"]
+
+
+def test_search_agents_discards_other_profiles_delayed_rag_result(panel):
+    p, _app = panel
+    p._set_profile("alice")
+    p._handle_bus_search_agents_result({"profile": "alice", "message": "first"}, "search_agents.result")
+    assert p.search_agents_out.toPlainText() == "first"
+    p._set_profile("bob")
+    assert not p.search_agents_out.toPlainText()
+    p._handle_bus_search_agents_result({"profile": "alice", "message": "stale"}, "search_agents.result")
+    assert not p.search_agents_out.toPlainText()
+    p._handle_bus_search_agents_result({"profile": "bob", "message": "second"}, "search_agents.result")
+    assert p.search_agents_out.toPlainText() == "second"
+
+
+def test_mobile_qr_dialog_renders_a_real_qr_pixmap(panel, monkeypatch):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QDialog, QLabel
+
+    p, app = panel
+    pytest.importorskip("qrcode")
+    monkeypatch.setattr(p, "_mobile_pairing_request", lambda action: {
+        "ok": True, "uri": "noah://connect?pair=" + "a" * 43 + "&lan=192.168.1.2%3A8800",
+        "expires_in": 120,
+    })
+    observed = []
+
+    def inspect_modal():
+        modal = app.activeModalWidget()
+        if isinstance(modal, QDialog):
+            for label in modal.findChildren(QLabel):
+                if label.accessibleName() == "Одноразовый QR подключения к Ною":
+                    pixmap = label.pixmap()
+                    observed.append((pixmap.width(), pixmap.height()))
+            modal.accept()
+
+    QTimer.singleShot(40, inspect_modal)
+    p._show_mobile_pairing_qr()
+    assert observed and observed[0][0] == observed[0][1] >= 180

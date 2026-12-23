@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from copy import deepcopy
 from typing import Any
 
 
@@ -187,6 +188,12 @@ def switch_profile(core: Any, name: str, *, journal_log: Callable[..., Any]) -> 
     try:
         name = str(name or "").strip()
         current_profile = str(getattr(self, "_profile", "default") or "default")
+        pending = _pending_profile_rename(self)
+        if pending and name == pending.get("new"):
+            return {"ok": False, "busy": True, "profile": current_profile,
+                    "known": self._profiles_known(), "user_name": self._profile_user_name(),
+                    "is_new": False, **self._profile_bindings(),
+                    "message": _rename_retry_message(pending)}
         if name != current_profile:
             evolution_core = getattr(self, "_selfdev_evolution", None)
             if evolution_core is not None:
@@ -226,6 +233,40 @@ def switch_profile(core: Any, name: str, *, journal_log: Callable[..., Any]) -> 
                 **self._profile_bindings()}
 
 
+def _pending_profile_rename(core: Any) -> dict:
+    pending = (core._config.get("profiles") or {}).get("pending_rename")
+    return pending if isinstance(pending, dict) else {}
+
+
+def _rename_retry_message(pending: dict) -> str:
+    return (f"Переименование «{pending['old']}» в «{pending['new']}» не завершено. "
+            "Повторите переименование с тем же новым именем.")
+
+
+def _move_profile_stores(core: Any, old: str, new: str) -> None:
+    """Retryable moves into a destination reserved in the configuration."""
+    for store in (core._memory, core._personal, core._reminders,
+                  getattr(core, "_selfdev_usage", None)):
+        if store is not None and store.rename_profile(old, new) is False:
+            raise RuntimeError("profile store declined rename")
+    from noah import DATA_DIR
+    from noah.folder_rag_profiles import rename_profile_rag
+    rename_profile_rag(DATA_DIR, old, new)
+    from noah.home_widgets import HomeWidgetsStore
+    widgets_dir = getattr(core, "_home_widgets_dir", None)
+    source = HomeWidgetsStore.profile_path(widgets_dir, old)
+    if source.exists() and not HomeWidgetsStore.rename_profile(widgets_dir, old, new):
+        raise RuntimeError("widget data could not be moved")
+    mind = getattr(core, "_mind", None)
+    if mind is not None:
+        rename_mind = getattr(mind, "rename_profile", None)
+        if callable(rename_mind):
+            if rename_mind(old, new) is False:
+                raise RuntimeError("mind declined rename")
+        else:
+            mind.knowledge.rename_profile(old, new)
+
+
 def edit_profile(core: Any, message: dict, *, journal_log: Callable[..., Any]) -> dict:
     """Implementation delegated by the compatible NoahCore method."""
     self = core
@@ -235,6 +276,18 @@ def edit_profile(core: Any, message: dict, *, journal_log: Callable[..., Any]) -
         if not new:
             return {"ok": False, "known": self._profiles_known(),
                     "message": "Имя профиля не может быть пустым."}
+        profiles = self._config.get("profiles") or {}
+        if old not in (profiles.get("known") or []):
+            return {"ok": False, "known": self._profiles_known(), "message": "Профиль не найден."}
+        pending = _pending_profile_rename(self)
+        if pending and (old != new or old == pending.get("old")) and pending != {"old": old, "new": new}:
+            return {"ok": False, "known": self._profiles_known(),
+                    "message": _rename_retry_message(pending)}
+        if old != new and (
+            new in (profiles.get("known") or []) or new in (profiles.get("data") or {})
+        ):
+            return {"ok": False, "known": self._profiles_known(),
+                    "message": "Профиль с таким именем уже существует."}
         if old != new and getattr(getattr(self, "_mind", None), "profile", None) == old:
             evolution_core = getattr(self, "_selfdev_evolution", None)
             if evolution_core is not None:
@@ -245,13 +298,28 @@ def edit_profile(core: Any, message: dict, *, journal_log: Callable[..., Any]) -
                 except Exception:
                     return {"ok": False, "known": self._profiles_known(),
                             "message": "Не удалось безопасно остановить ядро саморазвития."}
+        from noah.config import save as _save
+        if old != new and not pending:
+            pending = {"old": old, "new": new}
+            profiles["pending_rename"] = pending
+            try:
+                _save(self._config)
+            except Exception:
+                profiles.pop("pending_rename", None)
+                raise
+        if old != new:
+            try:
+                _move_profile_stores(self, old, new)
+            except Exception as exc:
+                journal_log("ядро", "profile_rename_incomplete", detail=type(exc).__name__, level="e")
+                return {"ok": False, "known": self._profiles_known(),
+                        "message": _rename_retry_message(pending)}
+        previous = deepcopy(self._config)
         prof = self._config.setdefault("profiles", {})
         known = prof.setdefault("known", [])
         data = prof.setdefault("data", {})
-        if old in known:
-            known.remove(old)
-        if new not in known:
-            known.append(new)
+        if old != new:
+            known[known.index(old)] = new
         if old in data and old != new:
             data[new] = data.pop(old)
         else:
@@ -272,61 +340,26 @@ def edit_profile(core: Any, message: dict, *, journal_log: Callable[..., Any]) -
         if str(prof.get("active", "")) == old:
             prof["active"] = new
         if is_active:
-            self._profile = new
             if "user_name" in message:
                 self._config["user_name"] = entry.get("user_name", "")
             if "user_city" in message:
                 self._config["user_city"] = entry.get("user_city", "")
-            self._apply_profile_bindings(new)
-        from noah.config import save as _save
-        _save(self._config)
-        if self._memory is not None and old != new:
-            try:
-                self._memory.rename_profile(old, new)
-            except Exception:
-                pass
-        if self._personal is not None and old != new:
-            try:
-                self._personal.rename_profile(old, new)
-            except Exception:
-                pass
-        if self._reminders is not None and old != new:
-            try:
-                self._reminders.rename_profile(old, new)
-            except Exception:
-                pass
-        if getattr(self, "_mind", None) is not None and old != new:
-            try:
-                rename_mind_profile = getattr(self._mind, "rename_profile", None)
-                if callable(rename_mind_profile):
-                    if not rename_mind_profile(old, new):
-                        journal_log(
-                            "ядро", "selfdev_profile_rename_warning",
-                            detail="часть истории саморазвития не удалось переместить",
-                            level="w",
-                        )
-                else:
-                    self._mind.knowledge.rename_profile(old, new)
-            except Exception:
-                pass
         if old != new:
-            try:
-                if (getattr(self, "_selfdev_usage", None) is not None
-                        and not self._selfdev_usage.rename_profile(old, new)):
-                    journal_log("ядро", "selfdev_profile_rename_error",
-                                detail="не удалось перенести агрегаты профиля саморазвития",
-                                level="w")
-            except Exception:
-                pass
-            try:
-                from noah.home_widgets import HomeWidgetsStore
-                HomeWidgetsStore.rename_profile(
-                    getattr(self, "_home_widgets_dir", None), old, new
-                )
-            except Exception:
-                pass
-        if is_active and old != new:
-            self._reopen_stores(new)
+            prof.pop("pending_rename", None)
+        try:
+            _save(self._config)
+        except Exception as exc:
+            self._config.clear()
+            self._config.update(previous)
+            if old != new:
+                journal_log("ядро", "profile_rename_save_error", detail=type(exc).__name__, level="e")
+                return {"ok": False, "known": self._profiles_known(),
+                        "message": _rename_retry_message(pending)}
+            raise
+        if is_active:
+            if old != new:
+                self._reopen_stores(new)
+            self._apply_profile_bindings(new)
         return {"ok": True, "known": self._profiles_known(),
                 "active": prof.get("active", new),
                 "user_name": entry.get("user_name", ""),
@@ -347,6 +380,11 @@ def delete_profile(core: Any, name: str, *, journal_log: Callable[..., Any]) -> 
         name = str(name or "").strip()
         prof = self._config.setdefault("profiles", {})
         known = prof.setdefault("known", [])
+        pending = _pending_profile_rename(self)
+        if pending and name in (pending.get("old"), pending.get("new")):
+            return {"ok": False, "known": self._profiles_known(),
+                    "active": prof.get("active", "default"),
+                    "message": _rename_retry_message(pending)}
         if name not in known:
             return {"ok": False, "known": self._profiles_known(),
                     "active": prof.get("active", "default"),
@@ -366,6 +404,43 @@ def delete_profile(core: Any, name: str, *, journal_log: Callable[..., Any]) -> 
                     return {"ok": False, "known": self._profiles_known(),
                             "active": prof.get("active", "default"),
                             "message": "Не удалось безопасно остановить ядро саморазвития."}
+        # Each store can commit independently. Keep the profile registered on
+        # failure so cleanup can be retried; never report partial work as success.
+        stores = (
+            ("диалоги", self._memory),
+            ("личные данные", self._personal),
+            ("напоминания", self._reminders),
+            ("агрегаты", getattr(self, "_selfdev_usage", None)),
+        )
+        stage = ""
+        try:
+            for stage, store in stores:
+                if store is not None and store.delete_profile(name) is False:
+                    raise RuntimeError("store declined deletion")
+            stage = "память Разума"
+            mind = getattr(self, "_mind", None)
+            if mind is not None:
+                delete_mind = getattr(mind, "delete_profile", None)
+                if callable(delete_mind):
+                    if delete_mind(name) is False:
+                        raise RuntimeError("mind declined deletion")
+                else:
+                    mind.knowledge.delete_profile(name)
+            stage = "индекс документов"
+            from noah import DATA_DIR
+            from noah.folder_rag_profiles import delete_profile_rag
+            delete_profile_rag(DATA_DIR, name)
+            stage = "виджеты"
+            from noah.home_widgets import HomeWidgetsStore
+            widgets_dir = getattr(self, "_home_widgets_dir", None)
+            if (not HomeWidgetsStore.delete_profile(widgets_dir, name)
+                    and HomeWidgetsStore.profile_path(widgets_dir, name).exists()):
+                raise RuntimeError("widget data remains")
+        except Exception:
+            journal_log("ядро", "profile_delete_error", detail=stage, level="e")
+            return {"ok": False, "known": self._profiles_known(),
+                    "active": prof.get("active", "default"),
+                    "message": f"Удаление профиля не завершено ({stage}). Часть данных могла быть удалена. Повторите попытку."}
         known.remove(name)
         data = prof.setdefault("data", {})
         data.pop(name, None)
@@ -378,50 +453,6 @@ def delete_profile(core: Any, name: str, *, journal_log: Callable[..., Any]) -> 
             data.setdefault(new_active, {})
         else:
             new_active = str(prof.get("active", "") or (known[0] if known else "default"))
-        if getattr(self, "_selfdev_usage", None) is not None:
-            try:
-                if not self._selfdev_usage.delete_profile(name):
-                    journal_log("ядро", "selfdev_profile_delete_error",
-                                detail="не удалось удалить агрегаты удаляемого профиля",
-                                level="w")
-            except Exception:
-                pass
-        if self._memory is not None:
-            try:
-                self._memory.delete_profile(name)
-            except Exception:
-                pass
-        if self._personal is not None:
-            try:
-                self._personal.delete_profile(name)
-            except Exception:
-                pass
-        if self._reminders is not None:
-            try:
-                self._reminders.delete_profile(name)
-            except Exception:
-                pass
-        if getattr(self, "_mind", None) is not None:
-            try:
-                delete_mind_profile = getattr(self._mind, "delete_profile", None)
-                if callable(delete_mind_profile):
-                    if not delete_mind_profile(name):
-                        journal_log(
-                            "ядро", "selfdev_profile_delete_warning",
-                            detail="часть файлов саморазвития профиля не удалена",
-                            level="w",
-                        )
-                else:
-                    self._mind.knowledge.delete_profile(name)
-            except Exception:
-                pass
-        try:
-            from noah.home_widgets import HomeWidgetsStore
-            HomeWidgetsStore.delete_profile(
-                getattr(self, "_home_widgets_dir", None), name
-            )
-        except Exception:
-            pass
         bindings: dict = {}
         if was_active:
             self._reopen_stores(new_active)

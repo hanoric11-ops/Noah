@@ -406,17 +406,16 @@ class ReminderStore:
     # --------------------------------------------- переезд/удаление профиля
     def rename_profile(self, old: str, new: str) -> None:
         """v0.9.0: при переименовании профиля его напоминания переезжают."""
-        with self._lock:
-            self._conn.execute(
-                "UPDATE reminders SET profile = ? WHERE profile = ?", (new, old))
-            self._conn.commit()
+        with self._lock, self._conn:
+            self._conn.execute("UPDATE reminders SET profile = ? WHERE profile = ?", (new, old))
+            self._conn.execute("UPDATE notifications SET profile = ? WHERE profile = ?", (new, old))
 
     def delete_profile(self, name: str) -> int:
-        """v0.9.0: напоминания удалённого профиля стираются (диалоги — тоже)."""
-        with self._lock:
+        """Remove pending reminders and notification history together."""
+        with self._lock, self._conn:
             cur = self._conn.execute("DELETE FROM reminders WHERE profile = ?", (name,))
-            self._conn.commit()
-        return cur.rowcount or 0
+            self._conn.execute("DELETE FROM notifications WHERE profile = ?", (name,))
+            return cur.rowcount or 0
 
     def close(self) -> None:
         try:

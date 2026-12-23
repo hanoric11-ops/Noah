@@ -81,11 +81,10 @@ def folder_rag(
     pdf_ocr: bool = False,
 ) -> str:
     """Локальный RAG по папкам и документам (PDF/DOCX/MD/TXT/код) с цитатами."""
-    from noah.folder_rag import FolderRAGStore
+    from noah.folder_rag_profiles import active_folder_rag_profile, open_profile_rag
 
-    store = FolderRAGStore(DATA_DIR / "folder_rag.db")
     act = (action or "stats").strip().lower()
-    try:
+    with open_profile_rag(DATA_DIR, active_folder_rag_profile()) as store:
         if act in ("add_folder", "index"):
             if not folder_path.strip():
                 return "Укажите путь к папке в folder_path."
@@ -105,8 +104,6 @@ def folder_rag(
             res = store.query(query.strip(), top_k=max(1, int(top_k or 6)), folder_filter=folder_path)
             return json.dumps(res, ensure_ascii=False, indent=2)
         return json.dumps(store.stats(), ensure_ascii=False)
-    finally:
-        store.close()
 
 
 def code_agent(

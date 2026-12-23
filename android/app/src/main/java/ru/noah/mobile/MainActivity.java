@@ -106,6 +106,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     private final AtomicInteger connectEpoch = new AtomicInteger(0);
 
     private String activeTransport = MODE_AUTO;
+    private long lastPairedReconnectMs = -30_000L;
     private boolean tgPollingActive = false;
     private boolean activityPaused = false;
     private long tgOffset = 0L;
@@ -197,6 +198,11 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
             return false;
         }
         String raw = intent.getDataString();
+        if (NoahTransport.parsePairingQr(raw) != null) {
+            showSetup("");
+            confirmPairingQr(raw);
+            return true;
+        }
         NoahTransport.ConnectConfig cfg = NoahTransport.parseConnectConfig(raw);
         if (cfg == null) {
             return false;
@@ -205,6 +211,41 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         Toast.makeText(this, getString(R.string.config_applied), Toast.LENGTH_SHORT).show();
         connectWithBestTransport();
         return true;
+    }
+
+    private void confirmPairingQr(String raw) {
+        NoahTransport.PairingQr qr = NoahTransport.parsePairingQr(raw);
+        if (qr == null) {
+            Toast.makeText(this, "Это не QR подключения Ноя. Создайте код на ПК.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Подключить этот ПК?")
+                .setMessage(qr.host + (qr.relay.isEmpty() ? "" : "\nРелей: " + qr.relay)
+                        + "\nПодключайтесь только в своей доверенной Wi-Fi сети.")
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Подключить", (dialog, which) -> {
+                    final int epoch = connectEpoch.incrementAndGet();
+                    safeBgExecute(() -> {
+                        try {
+                            String token = NoahTransport.exchangePairingQr(qr);
+                            runOnUiThread(() -> {
+                                if (isFinishing() || isDestroyed() || epoch != connectEpoch.get()) return;
+                                prefs.edit().putString("mode", qr.relay.isEmpty() ? MODE_LAN : MODE_AUTO)
+                                        .putString("host", qr.host).putString("token", token)
+                                        .putString("relay_url", qr.relay).putString("relay_key", qr.relayKey)
+                                        .putString("node_id", qr.node).remove("device_id")
+                                        .remove("tg_token").remove("tg_chat_id").apply();
+                                connectWithBestTransport();
+                            });
+                        } catch (Exception ignored) {
+                            runOnUiThread(() -> {
+                                if (isFinishing() || isDestroyed() || epoch != connectEpoch.get()) return;
+                                showSetup("Код не принят или ПК недоступен. Создайте новый QR на ПК и проверьте Wi-Fi.");
+                            });
+                        }
+                    });
+                }).show();
     }
 
     private void applyConnectConfig(NoahTransport.ConnectConfig cfg) {
@@ -346,6 +387,20 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
             err.setLayoutParams(elp);
             box.addView(err);
         }
+
+        Button btnScan = new Button(this);
+        btnScan.setText("Сканировать QR с ПК");
+        btnScan.setAllCaps(false);
+        btnScan.setTextColor(Color.WHITE);
+        btnScan.setBackground(makeCardBg("#573EB0", "#967AF2", 14, 1));
+        btnScan.setOnClickListener(v -> new com.google.zxing.integration.android.IntentIntegrator(this)
+                .setDesiredBarcodeFormats(com.google.zxing.integration.android.IntentIntegrator.QR_CODE)
+                .setPrompt("Наведите камеру на QR на экране Ноя")
+                .setBeepEnabled(false).initiateScan());
+        LinearLayout.LayoutParams scanParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        scanParams.topMargin = dp(12);
+        box.addView(btnScan, scanParams);
 
         // Карточка быстрого импорта из буфера обмена (1-клик)
         Button btnPaste = new Button(this);
@@ -549,6 +604,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         final String lanBase = NoahTransport.normalizeBaseUrl(prefs.getString("host", ""), "http", 8800);
         final String relayBase = NoahTransport.normalizeBaseUrl(prefs.getString("relay_url", ""), "https", 0);
         final String token = prefs.getString("token", "");
+        final boolean paired = token.startsWith("nm_");
         final String relayKey = prefs.getString("relay_key", "");
         final String nodeId = prefs.getString("node_id", "default");
         final String deviceId = prefs.getString("device_id", "");
@@ -561,7 +617,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                 if (epoch != connectEpoch.get()) {
                     return;
                 }
-                if (MODE_TG.equals(mode)) {
+                if (MODE_TG.equals(mode) && !paired) {
                     ui.post(new Runnable() {
                         @Override
                         public void run() {
@@ -591,7 +647,8 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                 }
 
                 NoahTransport.ProbeResult relayRes = null;
-                if ((MODE_AUTO.equals(mode) || MODE_RELAY.equals(mode)) && !relayBase.isEmpty()) {
+                if ((MODE_AUTO.equals(mode) || MODE_RELAY.equals(mode)) && !relayBase.isEmpty()
+                        && (!paired || "https".equals(Uri.parse(relayBase).getScheme()))) {
                     relayRes = NoahTransport.probeStatusDetailed(relayBase, token, relayKey, nodeId, deviceId, 3800);
                     if (relayRes.ok) {
                         ui.post(new Runnable() {
@@ -607,7 +664,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                     }
                 }
 
-                if (MODE_AUTO.equals(mode) && !tgToken.isEmpty() && !tgChat.isEmpty()) {
+                if (!paired && MODE_AUTO.equals(mode) && !tgToken.isEmpty() && !tgChat.isEmpty()) {
                     ui.post(new Runnable() {
                         @Override
                         public void run() {
@@ -731,9 +788,15 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         web.getSettings().setDomStorageEnabled(true);
         web.getSettings().setAllowFileAccess(false);
         web.getSettings().setMediaPlaybackRequiresUserGesture(false);
-        web.addJavascriptInterface(new NoahJsBridge(), "NoahAndroid");
+        web.addJavascriptInterface(new NoahJsBridge(connectEpoch.get()), "NoahAndroid");
 
         web.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                if (!token.startsWith("nm_") || !request.isForMainFrame()) return false;
+                return !NoahTransport.sameOrigin(baseUrl, request.getUrl().toString());
+            }
+
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request,
                                         WebResourceError error) {
@@ -883,7 +946,16 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         setContentView(root);
 
         try {
-            web.loadUrl(NoahTransport.buildWebUrl(baseUrl, token, relayKey, nodeId, deviceId));
+            if (token.startsWith("nm_")) {
+                java.util.Map<String, String> headers = new java.util.HashMap<>();
+                headers.put("X-Noah-Token", token);
+                if (!relayKey.isEmpty()) headers.put("X-Relay-Key", relayKey);
+                if (!nodeId.isEmpty()) headers.put("X-Noah-Node", nodeId);
+                if (!deviceId.isEmpty()) headers.put("X-Noah-Device-Id", deviceId);
+                web.loadUrl(baseUrl + "/", headers);
+            } else {
+                web.loadUrl(NoahTransport.buildWebUrl(baseUrl, token, relayKey, nodeId, deviceId));
+            }
         } catch (Exception e) {
             showSetup("Неверный адрес: " + e.getMessage());
         }
@@ -902,6 +974,24 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     // ------------------------------------------------------- JS-мост Android
 
     final class NoahJsBridge {
+        private final int webEpoch;
+
+        NoahJsBridge(int webEpoch) {
+            this.webEpoch = webEpoch;
+        }
+
+        @JavascriptInterface
+        public void reconnectPairedTransport() {
+            ui.post(() -> {
+                if (isFinishing() || isDestroyed() || web == null || webEpoch != connectEpoch.get()
+                        || !prefs.getString("token", "").startsWith("nm_")
+                        || !MODE_AUTO.equals(prefs.getString("mode", MODE_AUTO))) return;
+                long now = android.os.SystemClock.elapsedRealtime();
+                if (now - lastPairedReconnectMs < 30_000L) return;
+                lastPairedReconnectMs = now;
+                connectWithBestTransport();
+            });
+        }
         @JavascriptInterface
         public void startVoice() {
             ui.post(new Runnable() {
@@ -1336,6 +1426,13 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+
+        com.google.zxing.integration.android.IntentResult qrResult =
+                com.google.zxing.integration.android.IntentIntegrator.parseActivityResult(requestCode, resultCode, data);
+        if (qrResult != null) {
+            if (qrResult.getContents() != null) confirmPairingQr(qrResult.getContents());
+            return;
+        }
 
         if (requestCode == REQ_FILE_CHOOSER) {
             if (fileCallback != null) {

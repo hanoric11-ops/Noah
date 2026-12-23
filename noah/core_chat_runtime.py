@@ -141,23 +141,25 @@ def run_chat_turn(
             _trace_model = ""
 
         # исполнение действий, которые вызвал мозг (максимум 3 круга)
-        _tool_result = run_tool_rounds(
-            self,
-            messages,
-            tools,
-            text_response,
-            tcs,
-            _allowed_names=_allowed_names,
-            scope_profile=scope_profile,
-            scope_tier=scope_tier,
-            bus=bus,
-            _cancel_ev=_cancel_ev,
-            _chat_kw=_chat_kw,
-            _on_delta=_on_delta,
-            _trace_tools=_trace_tools,
-            journal_log=journal_log,
-            user_query=query_user,
-        )
+        from noah.folder_rag_profiles import folder_rag_scope
+        with folder_rag_scope(str(scope_profile or getattr(self, "_profile", None) or "default")):
+            _tool_result = run_tool_rounds(
+                self,
+                messages,
+                tools,
+                text_response,
+                tcs,
+                _allowed_names=_allowed_names,
+                scope_profile=scope_profile,
+                scope_tier=scope_tier,
+                bus=bus,
+                _cancel_ev=_cancel_ev,
+                _chat_kw=_chat_kw,
+                _on_delta=_on_delta,
+                _trace_tools=_trace_tools,
+                journal_log=journal_log,
+                user_query=query_user,
+            )
         if _tool_result.cancelled_response is not None:
             return _tool_result.cancelled_response
         text_response = _tool_result.text_response

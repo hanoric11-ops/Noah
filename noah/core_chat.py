@@ -8,6 +8,15 @@ from noah.core_chat_preflight import prepare_chat_preflight
 from noah.core_chat_prompt import build_chat_prompt
 
 
+def _record_exchange(memory: Any, question: Any, answer: str, *, brain: str, session: str | None) -> None:
+    add_exchange = getattr(memory, "add_exchange", None)
+    if callable(add_exchange):
+        add_exchange(question, answer, brain=brain, session=session)
+    else:
+        memory.add("user", question, session=session)
+        memory.add("assistant", answer, brain=brain, session=session)
+
+
 def process_chat_turn(
     self: Any,
     message: dict[str, Any],
@@ -67,8 +76,7 @@ def process_chat_turn(
         if pinned_sid:
             result["session"] = pinned_sid
         if is_default_owner or scoped_mgr is None:
-            self._memory.add("user", content, session=pinned_sid)
-            self._memory.add("assistant", mind_reply, brain="mind", session=pinned_sid)
+            _record_exchange(_mem_obj, content, mind_reply, brain="mind", session=pinned_sid)
         else:
             scoped_mgr.record_turn(scope, "user", str(content or ""))
             scoped_mgr.record_turn(scope, "assistant", mind_reply, brain="mind")
@@ -99,9 +107,7 @@ def process_chat_turn(
         )
         if not _is_bad_turn:
             if is_default_owner or scoped_mgr is None:
-                self._memory.add("user", prepared.user_for_history, session=pinned_sid)
-                self._memory.add("assistant", _ans_txt,
-                                 brain="main", session=pinned_sid)
+                _record_exchange(_mem_obj, prepared.user_for_history, _ans_txt, brain="main", session=pinned_sid)
             else:
                 scoped_mgr.record_turn(scope, "user", prepared.user_for_history)
                 scoped_mgr.record_turn(scope, "assistant", _ans_txt,

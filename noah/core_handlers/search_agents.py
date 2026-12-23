@@ -17,6 +17,7 @@ def handle_search_agents(
         act = str(message.get("action", "status") or "status").strip().lower()
         msg_out = ""
         res_ok = True
+        result_scope = {}
         if act == "fts_search":
             q_fts = str(message.get("query", "") or "").strip()
             if not q_fts:
@@ -72,9 +73,10 @@ def handle_search_agents(
             msg_out = draft.markdown if ok_s and draft else err
         elif act in ("rag_add_folder", "rag_sync", "rag_list", "rag_query", "rag_remove"):
             from noah import DATA_DIR as _data_dir
-            from noah.folder_rag import FolderRAGStore
-            rag = FolderRAGStore(_data_dir / "folder_rag.db")
-            try:
+            from noah.folder_rag_profiles import open_profile_rag
+            profile = str(core._active_profile() or "default")
+            result_scope["profile"] = profile
+            with open_profile_rag(_data_dir, profile) as rag:
                 fp = str(message.get("path", "") or "").strip()
                 q_rag = str(message.get("query", "") or "").strip()
                 if act == "rag_add_folder":
@@ -88,8 +90,6 @@ def handle_search_agents(
                     msg_out = "Папка удалена из RAG." if ok_rm else "Папка не найдена."
                 else:
                     msg_out = json.dumps(rag.query(q_rag, folder_filter=fp), ensure_ascii=False, indent=2) if q_rag else "Укажите вопрос для поиска по папкам."
-            finally:
-                rag.close()
         elif act in ("code_inspect", "code_plan", "code_check"):
             from noah.code_agent import inspect_workspace, plan_coding_task, run_workspace_checks
             raw_p = str(message.get("path", "") or ".").strip() or "."
@@ -106,5 +106,5 @@ def handle_search_agents(
                 msg_out = json.dumps(run_workspace_checks(root_p, checks=("git_status", "git_diff")), ensure_ascii=False, indent=2)
             else:
                 msg_out = json.dumps(inspect_workspace(root_p), ensure_ascii=False, indent=2)
-        bus.send({"type": "search_agents.result", "ok": res_ok, "action": act, "message": msg_out})
+        bus.send({"type": "search_agents.result", "ok": res_ok, "action": act, "message": msg_out, **result_scope})
         return

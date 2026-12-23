@@ -431,10 +431,23 @@ class _PanelShellControlsMixin:
         row.hide()
         return row
 
-    def _aurora_pin_storage(self) -> tuple[QSettings, str]:
+    def _aurora_pin_storage(self, name: str | None = None) -> tuple[QSettings, str]:
         settings = QSettings(str(app_data_dir() / "aurora-tools.ini"), QSettings.IniFormat)
-        profile = str(self._profile_v or "default").encode("utf-8").hex()
+        profile = str((self._profile_v if name is None else name) or "default").encode("utf-8").hex()
         return settings, f"profiles/{profile}/pinned"
+
+    def _update_aurora_pin_profile(self, old: str, new: str = "") -> None:
+        if not old or old == new:
+            return
+        settings, source = self._aurora_pin_storage(old)
+        if new:
+            _, target = self._aurora_pin_storage(new)
+            if settings.contains(source):
+                settings.setValue(target, settings.value(source))
+            else:
+                settings.remove(target)
+        settings.remove(source)
+        settings.sync()
 
     def _restore_aurora_pins(self) -> None:
         settings, key = self._aurora_pin_storage()

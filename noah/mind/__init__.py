@@ -388,7 +388,7 @@ class Mind:
             self.knowledge.rename_profile(old_profile, new_profile)
         except Exception:
             return False
-        if is_active:
+        if is_active and moved:
             self.set_profile(new_profile)
         return moved
 
