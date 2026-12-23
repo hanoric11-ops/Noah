@@ -852,6 +852,27 @@ def find_iscc() -> Path | None:
     return None
 
 
+def _excluded_media_files(bundle: Path) -> list[Path]:
+    from scripts.pack_windows_release import _linked, is_excluded_media_member
+
+    if _linked(bundle):
+        raise ValueError("linked build output directory")
+    result = []
+    for path in bundle.rglob('*'):
+        if _linked(path):
+            raise ValueError("linked file or directory in build output")
+        if path.is_file() and is_excluded_media_member(path.relative_to(bundle).as_posix()):
+            result.append(path)
+    return result
+
+
+def _strip_excluded_media(bundle: Path) -> int:
+    files = _excluded_media_files(bundle)
+    for path in files:
+        path.unlink()
+    return len(files)
+
+
 def compile_installer(iss_path: Path | None = None, *, require: bool = False) -> tuple[bool, str, Path | None]:
     """Скомпилировать build/Noah_Setup.iss в настоящий Noah-Setup-v<версия>.exe."""
     from noah import __version__ as _v
@@ -863,6 +884,12 @@ def compile_installer(iss_path: Path | None = None, *, require: bool = False) ->
     exe_payload = ROOT / "dist" / "Noah" / "Noah.exe"
     if not exe_payload.is_file():
         return False, f"Внутренний файл Noah.exe не найден для упаковки в инсталлятор: {exe_payload}", None
+
+    try:
+        if _excluded_media_files(exe_payload.parent):
+            return False, "В загрузочном каталоге остались исключённые медиабиблиотеки; пересоберите Noah.exe.", None
+    except (OSError, ValueError):
+        return False, "Невозможно проверить состав загрузочного каталога Windows.", None
 
     iscc = find_iscc()
     if iscc is None:
@@ -940,6 +967,13 @@ def build(console: bool = False, dry_run: bool = False, require_installer: bool 
 
     exe_bytes = exe.stat().st_size if exe.exists() else 0
     bundle_dir = exe.parent
+    # PyInstaller hooks can collect native libraries even when the owning
+    # Python module is excluded. Strip only the distribution's denylisted files
+    # from this freshly generated output before either installer or ZIP sees it.
+    try:
+        excluded_media_count = _strip_excluded_media(bundle_dir)
+    except (OSError, ValueError):
+        return False, "Сборка остановлена: не удалось исключить медиабиблиотеки из каталога Windows."
     bundle_bytes = (
         sum(p.stat().st_size for p in bundle_dir.rglob("*") if p.is_file())
         if bundle_dir.is_dir()
@@ -974,6 +1008,7 @@ def build(console: bool = False, dry_run: bool = False, require_installer: bool 
         f"Сборка готова: {exe} ({size_mb:.1f} МБ).\n"
         f"{version_note} · целостность: {integrity}\n"
         f"{runtime_note}\n"
+        f"Исключено файлов медиабиблиотек: {excluded_media_count}.\n"
         f"Инсталлятор Inno Setup: {iss_path}\n"
         f"{inst_msg}\n"
         f"Запуск: Noah-Setup-v...exe (установка) или python run_noah.py в исходниках."

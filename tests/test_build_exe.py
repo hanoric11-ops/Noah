@@ -316,3 +316,27 @@ def test_windows_and_source_release_ignore_build_machine_config(tmp_path, monkey
         assert not any(name.endswith(('/local-notes.txt', '/REPOSITORY_SECURITY.md')) for name in names)
         configs = [name for name in names if name.endswith('/config.json')]
         assert len(configs) == 1 and b'PRIVATE_FIXTURE' not in zf.read(configs[0])
+
+
+def test_windows_installer_rejects_excluded_native_media_before_compiling(tmp_path, monkeypatch):
+    from scripts import build_exe
+
+    monkeypatch.setattr(build_exe, 'ROOT', tmp_path)
+    bundle = tmp_path / 'dist' / 'Noah'
+    native = bundle / '_internal' / 'PySide6'
+    native.mkdir(parents=True)
+    (bundle / 'Noah.exe').touch()
+    (native / 'Qt6Core.dll').touch()
+    codec = native / 'avcodec-61.dll'
+    codec.touch()
+    iss = tmp_path / 'Noah.iss'
+    iss.touch()
+    monkeypatch.setattr(build_exe, 'find_iscc', lambda: pytest.fail('compiler must not start'))
+    assert build_exe._excluded_media_files(bundle) == [codec]
+    ok, message, setup = build_exe.compile_installer(iss, require=True)
+    assert not ok and setup is None and 'медиабиблиотеки' in message
+    assert codec.exists()
+
+    assert build_exe._strip_excluded_media(bundle) == 1
+    assert not codec.exists() and (native / 'Qt6Core.dll').is_file()
+    assert build_exe._strip_excluded_media(bundle) == 0

@@ -77,6 +77,13 @@ def _docs(root: Path) -> dict[str, Path]:
     return docs
 
 
+def is_excluded_media_member(relative: str) -> bool:
+    canonical = relative.casefold()
+    parts = PurePosixPath(canonical).parts
+    return (any(marker in canonical for marker in CODEC_MARKERS)
+            or any(part == 'av' or (part.startswith('av-') and part.endswith('.dist-info')) for part in parts))
+
+
 def _entry_rules(entries: list[dict]) -> dict[str, dict]:
     files: dict[str, dict] = {}
     for entry in entries:
@@ -90,8 +97,7 @@ def _entry_rules(entries: list[dict]) -> dict[str, dict]:
                re.fullmatch(r'(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\..*)?', part)
                for part in parts):
             raise _RejectedMember('archive contains a name not supported by Windows', name)
-        if (any(marker in canonical for marker in CODEC_MARKERS)
-                or any(part == "av" or (part.startswith("av-") and part.endswith(".dist-info")) for part in parts)):
+        if is_excluded_media_member(relative):
             raise _RejectedMember('archive contains an excluded media library', name)
         if (canonical.endswith('/config.json') or canonical == 'config.json'
                 or parts[0] in {'data', 'logs', 'profiles', 'runtime'}
