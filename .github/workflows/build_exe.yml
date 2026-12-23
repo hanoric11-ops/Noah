@@ -223,7 +223,7 @@ jobs:
 
       - name: Smoke-check установки, повторной установки и удаления
         timeout-minutes: 15
-        shell: powershell
+        shell: pwsh
         env:
           QT_QPA_PLATFORM: offscreen
           UPGRADE_SMOKE: ${{ inputs.upgrade_smoke && 'true' || 'false' }}

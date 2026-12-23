@@ -42,6 +42,11 @@ def test_windows_runner_and_local_vm_share_the_installer_smoke():
     assert "@('install', 'reinstall')" in script
     assert 'Previous installer hash mismatch' in script
     assert 'The upgrade modified user data' in script
+    assert '$info.UseShellExecute = $false' in script
+    assert '$proc.WaitForExit($TimeoutSeconds * 1000)' in script
+    assert '$killer.WaitForExit(5000)' in script
+    assert '--smoke-check --smoke-report' in script and 'SMOKE OK:*' in script
+    assert '::notice title=Windows installer smoke::$Phase ($Status)' in script
 
 
 def test_windows_and_android_drafts_verify_downloaded_manifest_before_gh_release():

@@ -45,18 +45,58 @@ $env:NOAH_CONFIG_PATH = Join-Path $env:NOAH_DATA_DIR 'config.json'
 $flags = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /NOICONS /TASKS=""'
 $previous = $null
 
-function Invoke-Checked($File, $Arguments, $Phase, [int]$TimeoutSeconds = 180) {
-    Write-Output "Installer smoke phase: $Phase"
-    $proc = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru
+function Write-SmokeEvent($Phase, $Status) {
+    # Calls below pass fixed phase names and status labels only. Keep paths and
+    # exception details in the opt-in diagnostic artifact, not CI annotations.
+    Write-Host "Installer smoke: $Phase ($Status)"
+    if ($env:GITHUB_ACTIONS -eq 'true') {
+        Write-Host "::notice title=Windows installer smoke::$Phase ($Status)"
+    }
+}
+
+function Start-SmokeProcess($File, $Arguments) {
+    $info = [System.Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = $File
+    $info.Arguments = $Arguments
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    return [System.Diagnostics.Process]::Start($info)
+}
+
+function Stop-SmokeProcessTree($Process) {
+    if ($Process.HasExited) { return }
+    $killer = $null
     try {
+        $killer = Start-SmokeProcess "$env:SystemRoot\System32\taskkill.exe" "/PID $($Process.Id) /T /F"
+        if (-not $killer.WaitForExit(5000)) { $killer.Kill() }
+    } catch {
+        Write-Warning 'Could not complete installer subprocess tree cleanup.'
+    } finally {
+        if ($killer) { $killer.Dispose() }
+    }
+    if (-not $Process.HasExited) {
+        $Process.Kill()
+        [void]$Process.WaitForExit(2000)
+    }
+}
+
+function Invoke-Checked($File, $Arguments, $Phase, [int]$TimeoutSeconds = 180) {
+    Write-SmokeEvent $Phase 'started'
+    $proc = $null
+    try {
+        $proc = Start-SmokeProcess $File $Arguments
         if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
-            # Keep a modal setup dialog or a hung child from consuming the job timeout.
-            & "$env:SystemRoot\System32\taskkill.exe" /PID $proc.Id /T /F 2>&1 | Out-Null
+            Write-SmokeEvent $Phase 'timed out'
+            Stop-SmokeProcessTree $proc
             throw "$Phase timed out after $TimeoutSeconds seconds."
         }
-        if ($proc.ExitCode -ne 0) { throw "$Phase returned exit code $($proc.ExitCode)." }
+        if ($proc.ExitCode -ne 0) {
+            Write-SmokeEvent $Phase "exit $($proc.ExitCode)"
+            throw "$Phase returned exit code $($proc.ExitCode)."
+        }
+        Write-SmokeEvent $Phase 'passed'
     } finally {
-        $proc.Dispose()
+        if ($proc) { $proc.Dispose() }
     }
 }
 
@@ -104,7 +144,13 @@ try {
                 throw "Installed license document does not match checkout: $name"
             }
         }
-        Invoke-Checked $exe '--smoke-check' "$phase runtime smoke" 60
+        $runtimeReport = Join-Path $report "noah_setup_smoke.log.$phase.runtime"
+        if (Test-Path -LiteralPath $runtimeReport) { Remove-Item -LiteralPath $runtimeReport -Force }
+        Invoke-Checked $exe "--smoke-check --smoke-report `"$runtimeReport`"" "$phase runtime smoke" 60
+        if (-not (Test-Path -LiteralPath $runtimeReport -PathType Leaf) -or
+            -not ((Get-Content -LiteralPath $runtimeReport -TotalCount 1) -like 'SMOKE OK:*')) {
+            throw 'Installed runtime did not write a successful smoke report.'
+        }
         if ($Upgrade) {
             if ((Get-FileHash -LiteralPath $env:NOAH_CONFIG_PATH).Hash -ne $configHash -or
                 (Get-FileHash -LiteralPath $marker).Hash -ne $markerHash) {
@@ -118,12 +164,15 @@ try {
 } finally {
     try {
         if (Test-Path -LiteralPath $uninstaller) {
-            Invoke-Checked $uninstaller '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' 'Uninstall' 120
+            Invoke-Checked $uninstaller "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$log.uninstall`"" 'Uninstall' 120
             if ((Test-Path -LiteralPath $exe) -or (Test-Path -LiteralPath (Join-Path $target 'installer_prefs.json')) -or
                 (Test-Path -LiteralPath $commonPrefs)) { throw 'Installed binary or preferences remained after uninstall.' }
         }
         if (Test-Path -LiteralPath $exe) { throw 'A partial installation remains; use the disposable VM to inspect it.' }
         if (Test-Path -LiteralPath $runDir) { Remove-Item -LiteralPath $runDir -Recurse -Force }
+    } catch {
+        if ($diagnostic) { Add-Content -LiteralPath $diagnostic -Encoding UTF8 -Value $_.Exception.Message }
+        throw
     } finally {
         $env:NOAH_DATA_DIR = $oldDataDir
         $env:NOAH_CONFIG_PATH = $oldConfigPath
