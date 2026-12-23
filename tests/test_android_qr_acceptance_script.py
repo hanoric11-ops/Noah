@@ -30,6 +30,9 @@ def test_script_confirms_one_time_qr_and_requires_scoped_webview(monkeypatch, tm
             if args[1].endswith("revoked.xml"):
                 assert not server.state.mobile_pairing.accepts(state["token"])
                 return '<hierarchy><node text="QR-сессия больше недоступна"/></hierarchy>'
+            if args[1].endswith("_connected.xml"):
+                assert server.state.mobile_pairing.accepts(state["token"])
+                return '<hierarchy><node text="Подключено по QR"/></hierarchy>'
             return xml
         if args[:2] == ["input", "tap"]:
             assert args[2:] == ["20", "40"]
@@ -41,7 +44,8 @@ def test_script_confirms_one_time_qr_and_requires_scoped_webview(monkeypatch, tm
                 request = urllib.request.Request(base + path, headers={"X-Noah-Token": token})
                 with urllib.request.urlopen(request, timeout=5) as received:
                     assert received.status == 200 and b"owner-fixture" not in received.read()
-            log.write_text("APK_QR_EXCHANGE_OK\nAPK_QR_STATUS_OK\nAPK_QR_PAGE_OK\n")
+            with log.open("a") as output:
+                output.write("APK_QR_EXCHANGE_OK\nAPK_QR_STATUS_OK\nAPK_QR_PAGE_OK\n")
         return ""
 
     monkeypatch.setattr(smoke.subprocess, "check_output", fake_adb)
@@ -49,6 +53,8 @@ def test_script_confirms_one_time_qr_and_requires_scoped_webview(monkeypatch, tm
         smoke.check("fixture-adb", log, base, "owner-fixture", artifact)
         assert artifact.read_text(encoding="utf-8") == xml
         assert "QR-сессия больше недоступна" in (tmp_path / "ui-revoked.xml").read_text(encoding="utf-8")
+        assert "Подключено по QR" in (tmp_path / "ui-connected.xml").read_text(encoding="utf-8")
+        assert log.read_text().count("APK_QR_EXCHANGE_OK") == 2
         assert smoke.button_center(xml.replace("Подключить этот ПК?", "Другое окно"), "Подключить") is None
     finally:
         server.stop()
