@@ -81,6 +81,7 @@ const state = {
   mood: 'calm',
   hovered: false,
   sleeping: false,
+  sleepMotionUntil: 0,
   sitting: false,
   perched: false,
   sitTransitionAt: -1.0,
@@ -3892,7 +3893,9 @@ function stepLiveness(nowS, dt, elapsed = dt) {
   const moodP = getMoodProfile(state.mood);
   const bDur = state.blinkDurationOverride || moodP.blinkDur || 0.13;
 
-  if (nowS >= state.nextBlinkAt) {
+  if (state.sleeping) {
+    state.blink = 1;
+  } else if (nowS >= state.nextBlinkAt) {
     const ph = nowS - state.nextBlinkAt;
     if (ph < bDur) {
       state.blink = Math.sin((ph / bDur) * Math.PI);
@@ -3921,7 +3924,7 @@ function stepLiveness(nowS, dt, elapsed = dt) {
     state.emoWeights[key] += (target - state.emoWeights[key]) * emoBlend;
   }
 
-  if (state.aiState === 'idle' && !state.speaking && !state.sitting && nowS >= state.nextAutoActionAt && nowS >= state.actionUntil) {
+  if (state.aiState === 'idle' && !state.sleeping && !state.speaking && !state.sitting && nowS >= state.nextAutoActionAt && nowS >= state.actionUntil) {
     const roll = Math.random();
     if (state.hasProactiveHint) {
       state.nodImpulse = 0.78;
@@ -3984,7 +3987,6 @@ function stepLiveness(nowS, dt, elapsed = dt) {
   if (state.proactivePulse > 0.001) state.proactivePulse = Math.max(0.0, state.proactivePulse - dt * 0.55);
   state.beatLevel += (state.beatTarget - state.beatLevel) * dampingAlpha(dt, 16.0);
   state.beatTarget = Math.max(0.0, state.beatTarget - dt * 2.5);
-  if (state.sleeping) state.blink = Math.max(state.blink, 0.94);
 
   if (nowS >= state.orbitHoldUntil) {
     const decay = 1.0 - dampingAlpha(dt, 3.0);
@@ -4082,8 +4084,8 @@ function stepLiveness(nowS, dt, elapsed = dt) {
   } else if (activeRoot) {
     if (mixer && clipCtrl) {
       let desired = 'idle';
-      if (auroraRig && state.sleeping && clipCtrl.actions.sleep) {
-        desired = 'sleep';
+      if (state.sleeping) {
+        desired = clipCtrl.actions.sleep ? 'sleep' : (clipCtrl.actions.sit ? 'sit' : 'idle');
       } else if (nowS < clipCtrl.oneshotUntil && clipCtrl.currentRole) {
         desired = clipCtrl.currentRole;
       } else if (state.moveSpeed > 0.08 && clipCtrl.actions.walk) {
@@ -4092,8 +4094,6 @@ function stepLiveness(nowS, dt, elapsed = dt) {
         desired = 'sit';
       } else if (state.beatLevel > 0.25 && clipCtrl.actions.dance) {
         desired = 'dance';
-      } else if (state.sleeping && (clipCtrl.actions.sleep || clipCtrl.actions.sit)) {
-        desired = clipCtrl.actions.sleep ? 'sleep' : 'sit';
       } else if (state.aiState === 'thinking' && clipCtrl.actions.think) {
         desired = 'think';
       } else if (state.speaking && clipCtrl.actions.bite && modelArchetype && modelArchetype.archetype !== 'humanoid') {
@@ -4107,12 +4107,13 @@ function stepLiveness(nowS, dt, elapsed = dt) {
         else if (actInfo.name === 'shake' && clipCtrl.actions.no) desired = 'no';
         else if (['bow', 'think', 'look_around', 'present', 'crouch'].includes(actInfo.name) && clipCtrl.actions[actInfo.name]) desired = actInfo.name;
       }
-      if (desired !== clipCtrl.currentRole && (nowS >= clipCtrl.oneshotUntil || (auroraRig && desired === 'sleep'))) {
+      if (desired !== clipCtrl.currentRole && (nowS >= clipCtrl.oneshotUntil || state.sleeping)) {
         clipCtrl.play(desired, 0.24, 0.0);
       }
 
       if (glbRig && glbRig.bones) undoMixerAdditives(glbRig.bones);
-      mixer.update(auroraRig ? Math.min(.12, elapsed) : dt);
+      const useElapsed = auroraRig || state.sleeping || nowS < state.sleepMotionUntil;
+      mixer.update(useElapsed ? Math.min(.12, elapsed) : dt);
       const seatMotion = (glbRig && glbRig.isHumanoidRig)
         ? stepMixerSeatedLegs(glbRig.bones, nowS, dt, !clipCtrl.actions.sit)
         : { sitBlend: 0.0, perchBlend: 0.0, seatSway: 0.0, proceduralSeat: false };
@@ -4270,11 +4271,34 @@ function syncAnimationFrame() {
 function _markActive() {
   lastActivityMs = performance.now();
 }
-function _targetIdleFrameMs(nowMs) {
-  if (state.sleeping && !state.hovered && !state.speaking && !state.moving) {
-    return 64;
+function setSleepingState(sleeping) {
+  const next = Boolean(sleeping);
+  if (state.sleeping === next) return;
+  const nowS = performance.now() / 1000;
+  state.sleeping = next;
+  // Keep entry and wake-up at the active cadence for every avatar type.
+  state.sleepMotionUntil = nowS + 1.6;
+  state.doubleBlinkPending = false;
+  state.blinkDurationOverride = 0;
+  if (next) {
+    if (clipCtrl) clipCtrl.oneshotUntil = 0;
+    state.actionUntil = 0;
+    state.actionName = '';
+  } else {
+    state.blink = 0;
+    state.nextBlinkAt = nowS + .9;
+    state.nextAutoActionAt = Math.max(state.nextAutoActionAt, nowS + 4);
   }
+  _markActive();
+}
+function _targetIdleFrameMs(nowMs) {
   const nowS = nowMs / 1000;
+  if (nowS < state.sleepMotionUntil) return 0;
+  if (state.sleeping) {
+    // Settled sleep still breathes. At 60 Hz this allows a frame on every
+    // other refresh, but inspection and direct input stay at full cadence.
+    return state.hovered || state.speaking || nowS < state.orbitHoldUntil ? 0 : 32;
+  }
   const activeMode = state.speaking
     || state.moving
     || state.moveSpeed > 0.01
@@ -4402,7 +4426,7 @@ window.NoahAvatarAPI = {
   triggerPet() {
     state.petImpulse = 1.0;
     state.emotion = 'happy';
-    state.sleeping = false;
+    setSleepingState(false);
     _markActive();
     if (clipCtrl && (clipCtrl.actions.thumbs || clipCtrl.actions.dance)) {
       clipCtrl.play(clipCtrl.actions.thumbs ? 'thumbs' : 'dance', 0.2, 2.0);
@@ -4412,7 +4436,7 @@ window.NoahAvatarAPI = {
   triggerTap() {
     state.tapImpulse = 1.0;
     state.nodImpulse = Math.max(state.nodImpulse, 0.85);
-    state.sleeping = false;
+    setSleepingState(false);
     _markActive();
     if (clipCtrl && (clipCtrl.actions.wave || clipCtrl.actions.thumbs || clipCtrl.actions.yes)) {
       const k = clipCtrl.actions.wave ? 'wave' : (clipCtrl.actions.thumbs ? 'thumbs' : 'yes');
@@ -4421,15 +4445,7 @@ window.NoahAvatarAPI = {
     applyAccentColor();
   },
   setSleeping(sleeping = false) {
-    const entering = Boolean(sleeping) && !state.sleeping;
-    state.sleeping = Boolean(sleeping);
-    if (entering && auroraRig && clipCtrl) {
-      clipCtrl.oneshotUntil = 0;
-      state.actionUntil = 0;
-      state.actionName = '';
-    }
-    if (!state.sleeping && state.blink > 0.8) state.blink = 0.0;
-    _markActive();
+    setSleepingState(sleeping);
   },
   setSitting(sitting = false) {
     setSittingState(sitting);
@@ -4494,7 +4510,7 @@ window.NoahAvatarAPI = {
   triggerProactiveCue(kind = 'wave', holdHint = true) {
     state.proactivePulse = 1.0;
     state.hasProactiveHint = Boolean(holdHint);
-    state.sleeping = false;
+    setSleepingState(false);
     _markActive();
     const act = String(kind || 'wave').trim().toLowerCase();
     if (act === 'nod' || act === 'wave' || act === 'celebrate') {

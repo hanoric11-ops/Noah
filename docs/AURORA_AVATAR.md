@@ -34,3 +34,9 @@ page is hidden, and reuses a valid paused frame when exporting screenshots.
 The gesture tempo selector changes the duration of the authored clip itself,
 including when a gesture is restarted. Repeated exports of the same valid
 frame also reuse the encoded image until the next redraw.
+
+Sleep uses the same frame policy for GLB and VRM avatars. Falling asleep and
+waking briefly use the active render cadence, while settled breathing targets
+roughly 30 FPS on a 60 Hz display. The scheduler does not run automatic idle
+gestures or blink cycles during sleep. Qt's manual frame-capture mode continues
+to use its host timer.

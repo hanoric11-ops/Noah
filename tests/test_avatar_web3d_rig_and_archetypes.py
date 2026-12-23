@@ -143,7 +143,7 @@ const rawSrc = fs.readFileSync(path.join(root, 'scene.js'), 'utf8')
   .replace(/import \* as THREE from .*?;/, 'const THREE = globalThis.__THREE__;')
   .replace(/import \{ GLTFLoader \} from .*?;/, 'const { GLTFLoader } = globalThis.__ADDONS__;')
   .replace(/import \{ VRMLoaderPlugin, VRMUtils \} from .*?;/, 'const { VRMLoaderPlugin, VRMUtils } = globalThis.__THREE_VRM__;')
-  + '\nglobalThis.__PROBE_R__ = () => ({ vrmRig, glbRig, currentVrm, activeRoot, state, poseCur, clipCtrl, faceRig, creatureRig, modelArchetype, resizeDrawingBuffer, smoothPoseVal, dampingAlpha, buildFaceRig, stepFaceExpression, stepLiveness, stepFingerArticulation, activeActionEnvelope, getModelMotionProfile, buildClipController, buildProceduralSitClip, applyMixerGestureFallback, getMixerImpulseFallbacks, createWorldAlignedAxes, setMixerAdditiveDelta, stepMixerSeatedLegs, undoMixerAdditives, setFaceRig: (next) => { faceRig = next; }, setMixerTestRig: ({ root, rig, testMixer, controller, archetype }) => { activeRoot = root; glbRig = rig; mixer = testMixer; clipCtrl = controller; modelArchetype = archetype; currentVrm = null; vrmRig = null; creatureRig = null; fallbackRig = null; roboArmRig = null; secondarySprings = []; faceRig = buildFaceRig(root, null, rig.bones, archetype); } });\n';
+  + '\nglobalThis.__PROBE_R__ = () => ({ vrmRig, glbRig, currentVrm, activeRoot, state, poseCur, clipCtrl, faceRig, creatureRig, modelArchetype, resizeDrawingBuffer, _targetIdleFrameMs, smoothPoseVal, dampingAlpha, buildFaceRig, stepFaceExpression, stepLiveness, stepFingerArticulation, activeActionEnvelope, getModelMotionProfile, buildClipController, buildProceduralSitClip, applyMixerGestureFallback, getMixerImpulseFallbacks, createWorldAlignedAxes, setMixerAdditiveDelta, stepMixerSeatedLegs, undoMixerAdditives, setFaceRig: (next) => { faceRig = next; }, setMixerTestRig: ({ root, rig, testMixer, controller, archetype }) => { activeRoot = root; glbRig = rig; mixer = testMixer; clipCtrl = controller; modelArchetype = archetype; currentVrm = null; vrmRig = null; creatureRig = null; fallbackRig = null; roboArmRig = null; secondarySprings = []; faceRig = buildFaceRig(root, null, rig.bones, archetype); } });\n';
 
 vm.runInThisContext(rawSrc, { filename: 'scene.js' });
 const api = globalThis.window.NoahAvatarAPI;
@@ -408,6 +408,25 @@ probe().setFaceRig(savedFace);
 
 // Exercise speech, locomotion and glance turns on every built-in model in the offline WebGL harness.
 const motionSummary = {};
+const sharedSleep = {};
+function measureSleepCadence() {
+  api.setSleeping(true);
+  const entry = probe()._targetIdleFrameMs(mockMs);
+  const deadline = probe().state.sleepMotionUntil;
+  probe().state.nextAutoActionAt = t;
+  step(.02, 50);
+  api.setSleeping(true);
+  const unchangedDeadline = probe().state.sleepMotionUntil === deadline;
+  step(.02, 115);
+  const settled = probe()._targetIdleFrameMs(mockMs);
+  const role = probe().clipCtrl?.currentRole || null;
+  const quiet = probe().state.actionName === '' && api.getStats().blink === 1;
+  api.setSleeping(false);
+  const waking = probe()._targetIdleFrameMs(mockMs);
+  step(.02, 20);
+  const awake = !api.getStats().sleeping && api.getStats().blink === 0;
+  return { entry, settled, waking, unchangedDeadline, role, quiet, awake };
+}
 for (const st of ['android', 'aria-3d', 'seed-san', 'cat-cc0', 'dragon-cc0']) {
   await api.setStyle(st, st === 'android' ? '/builtin-models/robot-expressive.glb' : undefined);
   api.setState('idle');
@@ -520,6 +539,11 @@ for (const st of ['android', 'aria-3d', 'seed-san', 'cat-cc0', 'dragon-cc0']) {
     lookHeadDelta: Number(lookHeadDelta.toFixed(4)),
     seatedMotion,
   };
+  api.setPerched(false);
+  api.setSitting(false);
+  api.setMoving(0, 0, 0);
+  api.setSpeaking(false);
+  sharedSleep[st === 'android' ? 'legacy' : st] = measureSleepCadence();
 }
 
 // The default Aurora model is mechanical, not a humanoid with invisible legs.
@@ -532,6 +556,7 @@ api.setSpeaking(false);
 step(0.02, 60);
 const aurora = probe();
 const auroraStats = api.getStats();
+sharedSleep.aurora = measureSleepCadence();
 for (let i = 0; i < 4; i++) {
   api.setPaused(true); api.setPaused(false);
   api.setBlitMode(true); api.setBlitMode(false);
@@ -730,6 +755,7 @@ const turnTransitionProbe = { movingTurn, stoppingTurn };
 console.log(JSON.stringify({
   auroraProbe,
   drawProbe,
+  sharedSleep,
   mixerFrameGestureProbe,
   fingerTransitionProbe,
   smoothingRateProbe,
@@ -781,6 +807,10 @@ console.log(JSON.stringify({
     assert r.returncode == 0, f"Node probe failed:\n{r.stderr}\n{r.stdout}"
     data = json.loads(r.stdout.strip().splitlines()[-1])
 
+    assert set(data["sharedSleep"]) == {"aurora", "legacy", "aria-3d", "seed-san", "cat-cc0", "dragon-cc0"}
+    for style, sleep in data["sharedSleep"].items():
+        assert (sleep["entry"], sleep["settled"], sleep["waking"]) == (0, 32, 0), (style, sleep)
+        assert sleep["unchangedDeadline"] and sleep["quiet"] and sleep["awake"], (style, sleep)
     draw = data["drawProbe"]
     assert (draw["runningQueue"], draw["hiddenQueue"], draw["visibleQueue"], draw["pausedQueue"]) == (1, 0, 1, 0)
     assert draw["snapshotDraws"] == draw["snapshotEncodes"] == 1 and 1_490_000 < draw["pixels"] <= 1_500_000
