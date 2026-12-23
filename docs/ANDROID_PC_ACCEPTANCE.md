@@ -59,3 +59,19 @@ NOAH_TEST_TURN_MODULE="$PWD/tests/fixtures/mobile-turn/node_modules/turn-server/
     tests/test_screen_turn.py tests/test_android_qr_acceptance_script.py \
     tests/test_stage4_remote_sync.py::test_lan_qr_session_through_tls_relay
 ```
+
+## Кандидат для текущей приёмки
+
+- Исходники: [`88ebaa4`](https://github.com/hanoric11-ops/Noah/commit/88ebaa46bbf8a8979f6231d068365f737b230298).
+- Android 1.0.1: [ZIP с debug APK](https://github.com/hanoric11-ops/Noah/actions/runs/51348539536/artifacts/17670150369), вход в GitHub обязателен. [Задача Android](https://github.com/hanoric11-ops/Noah/actions/runs/51348539536/job/158637846794) успешно проверила метаданные и подпись APK, JUnit и сопряжение в эмуляторе.
+- Windows: статус установщика смотрите отдельно в [задаче Windows](https://github.com/hanoric11-ops/Noah/actions/runs/51348539536/job/158637845869). Успех Android не подтверждает Windows. Для теста из исходников используйте указанный SHA; опубликованный установщик Windows v1.0 не содержит этого сценария QR.
+
+После распаковки можно сверить APK с манифестом из того же ZIP. Выполните из
+checkout указанного SHA, подставив пути к распакованным файлам:
+
+```text
+python scripts/release_candidate_manifest.py verify android path/to/android-candidate.json path/to/NoahMobile.apk
+```
+
+Это проверяет соответствие файла и SHA, но не заменяет проверку подписи и не
+превращает отладочный APK в готовую публичную сборку.
