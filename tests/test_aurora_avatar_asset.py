@@ -71,3 +71,28 @@ def test_avatar_asset_server_delivers_the_new_and_legacy_models(tmp_path):
             assert response.read(4) == b'glTF'
     finally:
         server.stop()
+
+
+def test_aurora_gestures_keep_shoulders_outward_and_return_to_rest():
+    data = builtin_model_path('android').read_bytes()
+    doc = read_glb(data)
+    bin_start = 28 + struct.unpack_from('<I', data, 12)[0]
+    clips = {clip['name']: clip for clip in doc['animations']}
+    for name in ('Wave', 'Present'):
+        clip = clips[name]
+        tracks = set()
+        for channel in clip['channels']:
+            node = doc['nodes'][channel['target']['node']]
+            tracks.add(node['name'])
+            if not node['name'].startswith('AuroraArm'):
+                continue
+            sign = -1 if node['name'].endswith('Left') else 1
+            output = doc['accessors'][clip['samplers'][channel['sampler']]['output']]
+            view = doc['bufferViews'][output['bufferView']]
+            start = bin_start + view.get('byteOffset', 0) + output.get('byteOffset', 0)
+            rotations = [struct.unpack_from('<4f', data, start+16*i) for i in range(output['count'])]
+            assert rotations[0] == rotations[-1]
+            assert all(.134 <= sign*z <= .645 and w > 0 for _, _, z, w in rotations)
+        assert {'AuroraChassis', 'AuroraHead', 'AuroraArmRight'} <= tracks
+        if name == 'Wave':
+            assert {'AuroraHover', 'AuroraArmLeft'} <= tracks

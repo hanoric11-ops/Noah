@@ -456,26 +456,38 @@ def build(destination):
         return [quat(axis, a) for a in angles]
 
     left, right = arms
+
+    def shoulder(side, angles):
+        # Positive angles are outward on each side. Keep the hinge tongue in
+        # the socket and the detached tip away from the belly / helmet.
+        return seq(2, [side*min(1.40, max(.27, angle)) for angle in angles])
     g.clip('Idle', [0., 1., 2., 3., 4.], [
         (hover, 'translation', [(0, y, 0) for y in (0, .025, .039, .019, 0)]),
         (head, 'rotation', seq(1, (0, .045, 0, -.045, 0))),
-        (left, 'rotation', seq(2, (-.32, -.36, -.34, -.29, -.32))),
-        (right, 'rotation', seq(2, (.32, .29, .34, .36, .32))),
+        (left, 'rotation', shoulder(-1, (.32, .36, .34, .29, .32))),
+        (right, 'rotation', shoulder(1, (.32, .29, .34, .36, .32))),
     ])
     g.clip('Walk', [0., .36, .72, 1.08, 1.44], [
         (hover, 'translation', [(0, y, 0) for y in (0, .044, .016, .044, 0)]),
         (chassis, 'rotation', seq(0, (.075, .14, .075, .14, .075))),
     ])
-    g.clip('Wave', [0., .35, .63, .88, 1.13, 1.65], [
-        (right, 'rotation', seq(2, (.32, 1.52, 1.12, 1.52, 1.12, .32))),
-        (head, 'rotation', seq(2, (0, -.06, -.04, -.06, -.04, 0))),
+    g.clip('Wave', [0., .16, .39, .58, .77, .96, 1.15, 1.42, 1.72], [
+        (right, 'rotation', shoulder(1, (.32, .29, 1.34, 1.14, 1.39, 1.15, 1.32, .48, .32))),
+        (left, 'rotation', shoulder(-1, (.32, .30, .40, .42, .38, .41, .39, .34, .32))),
+        (chassis, 'rotation', seq(2, (0, .019, -.066, -.051, -.071, -.049, -.060, .018, 0))),
+        (head, 'rotation', seq(2, (0, -.010, .039, .031, .046, .029, .038, -.014, 0))),
+        (hover, 'translation', [(0, y, 0) for y in (0, -.013, .028, .041, .043, .041, .034, .011, 0)]),
+    ])
+    g.clip('Present', [0., .20, .55, 1.04, 1.31, 1.6], [
+        (right, 'rotation', shoulder(1, (.32, .29, 1.06, 1.10, .58, .32))),
+        (chassis, 'rotation', seq(2, (0, .018, -.047, -.055, -.016, 0))),
+        (head, 'rotation', seq(1, (0, 0, .12, .15, .047, 0))),
     ])
     for name, joint, axis, angles in (
         ('Bow', chassis, 0, (0, .36, .34, 0)),
         ('Look_around', head, 1, (0, .37, -.37, 0)),
         ('Yes', head, 0, (0, .16, -.10, 0)),
         ('No', head, 1, (0, .24, -.24, 0)),
-        ('Present', right, 2, (.32, 1.09, 1.09, .32)),
         ('Think', head, 2, (0, -.15, -.10, 0)),
         ('Dance', chassis, 2, (0, .18, -.18, 0)),
     ):
