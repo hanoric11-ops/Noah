@@ -164,6 +164,7 @@ def verify_tunnel_client_auth(
     trusted_devices: list[str] | tuple[str, ...] | None = None,
     method: str = "",
     require_trusted_device: bool = False,
+    mobile_pairing=None,
 ) -> tuple[bool, int, str]:
     """Сквозная проверка токена устройства и опционального trusted_devices на ПК."""
     if not local_token:
@@ -227,7 +228,15 @@ def verify_tunnel_client_auth(
         and expected_ptok
         and hmac.compare_digest(ptok, expected_ptok)
     )
-    if not ok_master and not ok_app_preview:
+    # QR enrollment stays local. Only a live LAN-enrolled token may use
+    # the same narrow routes through a configured TLS tunnel.
+    from noah.remote.pairing import mobile_route_allowed
+    mobile_token = norm_hdrs.get("x-noah-token", "")
+    if not mobile_token and path == "/":
+        mobile_token = (urllib.parse.parse_qs(query).get("token") or [""])[0]
+    ok_mobile = bool(mobile_pairing is not None and mobile_route_allowed(method, path)
+                     and mobile_pairing.accepts(mobile_token))
+    if not ok_master and not ok_app_preview and not ok_mobile:
         return False, 401, "Неверный или отсутствующий токен устройства (X-Noah-Token)"
 
     # A valid scoped API key is itself the authorization for this narrow API;
@@ -274,6 +283,7 @@ class RelayTunnelClient:
         trusted_devices: list[str] | None = None,
         require_trusted_device: bool = False,
         client_key: str = "",
+        mobile_pairing=None,
         reconnect_min_s: float = 2.0,
         reconnect_max_s: float = 30.0,
     ) -> None:
@@ -286,6 +296,7 @@ class RelayTunnelClient:
         self.trusted_devices = list(trusted_devices or [])
         self.require_trusted_device = require_trusted_device is True
         self.client_key = str(client_key or "").strip()
+        self.mobile_pairing = mobile_pairing
         self.reconnect_min_s = max(0.5, float(reconnect_min_s))
         self.reconnect_max_s = max(self.reconnect_min_s, float(reconnect_max_s))
 
@@ -417,6 +428,7 @@ class RelayTunnelClient:
             local_token=self.local_token,
             trusted_devices=self.trusted_devices,
             require_trusted_device=self.require_trusted_device,
+            mobile_pairing=self.mobile_pairing if self.ws_url.startswith("wss://") else None,
             method=method,
         )
         if not ok_auth:
@@ -446,7 +458,7 @@ class RelayTunnelClient:
         target = f"{path}?{query}" if query else path
         fwd_hdrs = {
             str(k): str(v) for k, v in headers.items()
-            if str(k).lower() not in ("host", "content-length", "connection", "transfer-encoding")
+            if str(k).lower() not in ("host", "content-length", "connection", "transfer-encoding", "x-noah-via")
         }
         fwd_hdrs["X-Noah-Via"] = "relay"
         if body:

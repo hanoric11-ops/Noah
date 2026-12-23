@@ -12,6 +12,7 @@ v0.29.6 «Ядро отвечает на шине»: раньше `python -m noa
 (noah/console.py). Прежнее одноразовое поведение доступно флагом
 --selftest.
 """
+from contextlib import nullcontext
 import hashlib
 import os
 import queue
@@ -684,18 +685,20 @@ class NoahCore:
         ``noah.core_dispatch_runtime``; эта оболочка сохраняет прежний API и
         точки monkeypatch модуля ``noah.core``.
         """
-        return _handle_message_runtime(
-            self,
-            message,
-            process_chat_turn=process_chat_turn,
-            process_non_chat_message=process_non_chat_message,
-            app_data_dir=app_data_dir,
-            journal_log=journal_log,
-            path_class=Path,
-            datetime_module=datetime,
-            clip_store_class=ClipStore,
-            screen_reader=whats_on_screen,
-        )
+        lock = getattr(self, "_profile_chat_lock", None) if message.get("type") == "chat" else None
+        with lock if lock is not None else nullcontext():
+            return _handle_message_runtime(
+                self,
+                message,
+                process_chat_turn=process_chat_turn,
+                process_non_chat_message=process_non_chat_message,
+                app_data_dir=app_data_dir,
+                journal_log=journal_log,
+                path_class=Path,
+                datetime_module=datetime,
+                clip_store_class=ClipStore,
+                screen_reader=whats_on_screen,
+            )
 
     # ========================================== v0.30.1 «Интерфейс работает»
     # Вспомогательные методы для запросов панели (история, профиль, память,
@@ -781,7 +784,9 @@ class NoahCore:
 
     def _switch_profile(self, name: str) -> dict:
         'Сменить активный профиль — память/напоминания/голос/язык/аватар следуют за ним.'
-        return switch_profile(self, name, journal_log=journal_log)
+        lock = getattr(self, "_profile_chat_lock", None)
+        with lock if lock is not None else nullcontext():
+            return switch_profile(self, name, journal_log=journal_log)
 
     def switch_profile(self, name: str) -> str:
         """Удобная текстовая обёртка переключения профиля (для мостов/ботов)."""
@@ -798,10 +803,14 @@ class NoahCore:
         )
 
     def _edit_profile(self, message: dict) -> dict:
-        return edit_profile(self, message, journal_log=journal_log)
+        lock = getattr(self, "_profile_chat_lock", None)
+        with lock if lock is not None else nullcontext():
+            return edit_profile(self, message, journal_log=journal_log)
 
     def _delete_profile(self, name: str) -> dict:
-        return delete_profile(self, name, journal_log=journal_log)
+        lock = getattr(self, "_profile_chat_lock", None)
+        with lock if lock is not None else nullcontext():
+            return delete_profile(self, name, journal_log=journal_log)
 
     def _quick_run(self, name: str, args: dict | None = None) -> dict:
         """Быстрое действие из панели (скриншот, блокировка, сон, браузер, n8n…)."""

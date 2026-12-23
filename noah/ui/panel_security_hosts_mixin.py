@@ -53,6 +53,106 @@ class _PanelSecurityHostsMixin:
         except Exception as exc:
             self._toast(APP_NAME, f"Не удалось открыть пульт: {exc}", 5000)
 
+    def _mobile_pairing_request(self, action: str, *, screen: bool = False, control: bool = False) -> dict:
+        import requests
+        from noah.hub import _token_path
+        from noah.remote import effective_remote_port
+        token = _token_path().read_text(encoding="utf-8").strip()
+        with requests.Session() as session:
+            session.trust_env = False
+            response = session.post(
+                f"http://127.0.0.1:{effective_remote_port(self.cfg)}/api/mobile-pairing/{action}",
+                headers={"X-Noah-Token": token}, json={"control": True} if control else {"screen": True} if screen else {}, timeout=2, allow_redirects=False,
+            )
+            return response.json()
+
+    def _show_mobile_pairing_qr(self, *, screen: bool = False, control: bool = False) -> None:
+        from PySide6.QtCore import Qt, QTimer
+        from PySide6.QtGui import QPixmap
+        from PySide6.QtWidgets import QDialog, QLabel, QPushButton, QVBoxLayout
+        try:
+            from io import BytesIO
+            import qrcode
+            if control:
+                from PySide6.QtWidgets import QMessageBox
+                if QMessageBox.question(self, "Разрешить управление ПК?",
+                        "Телефон сможет видеть экран, нажимать кнопки мыши и вводить текст на ПК до 10 минут. Разрешить?",
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                    return
+                result = self._mobile_pairing_request("issue", control=True)
+            elif screen:
+                result = self._mobile_pairing_request("issue", screen=True)
+            else:
+                result = self._mobile_pairing_request("issue")
+            if not result.get("ok"):
+                self._toast(APP_NAME, str(result.get("error") or "Не удалось создать QR."), 5000)
+                return
+            image = BytesIO()
+            qrcode.make(result["uri"], box_size=5, border=4).save(image, format="PNG")
+            pix = QPixmap()
+            if not pix.loadFromData(image.getvalue(), "PNG"):
+                raise ValueError("QR image unavailable")
+        except Exception:
+            self._toast(APP_NAME, "QR недоступен. Проверьте, что мобильный пульт запущен и установлен пакет qrcode.", 5000)
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Подключить телефон к Ною")
+        layout = QVBoxLayout(dialog)
+        scope = ("После подключения телефон сможет переключаться на HTTPS-релей вне дома. "
+                 if result.get("via_relay") else "Этот QR работает только в локальной сети. ")
+        if result.get("control"):
+            scope += "Телефон сможет управлять мышью и вводом на ПК 10 минут. "
+        elif result.get("screen"):
+            scope += "Телефон сможет смотреть прямой эфир первого монитора 10 минут после подключения. "
+        intro = QLabel("Откройте NoahMobile → «Сканировать QR». Для первого подключения "
+                       "телефон и ПК должны быть в одной доверенной Wi-Fi сети. "
+                       + scope + "Не пересылайте и не сохраняйте QR.")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        qr = QLabel()
+        qr.setAccessibleName("Одноразовый QR подключения к Ною")
+        qr.setPixmap(pix)
+        qr.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(qr)
+        counter = QLabel()
+        layout.addWidget(counter)
+        close = QPushButton("Закрыть")
+        close.clicked.connect(dialog.accept)
+        layout.addWidget(close)
+        from time import monotonic
+        deadline = monotonic() + int(result.get("expires_in") or 120)
+        timer = QTimer(dialog)
+        timer.setInterval(250)
+
+        def update():
+            import math
+            remaining = max(0, math.ceil(deadline - monotonic()))
+            counter.setText(f"Действует: {remaining} сек." if remaining else "Код истёк. Откройте окно снова.")
+            if not remaining:
+                qr.clear()
+                timer.stop()
+
+        timer.timeout.connect(update)
+        update()
+        timer.start()
+        dialog.exec()
+
+    def _revoke_mobile_screen(self) -> None:
+        try:
+            ok = self._mobile_pairing_request("revoke-screen").get("ok")
+        except Exception:
+            ok = False
+        self._toast(APP_NAME, "Просмотр экрана отключён." if ok else "Не удалось отключить просмотр экрана.", 5000)
+
+    def _revoke_mobile_pairing(self) -> None:
+        try:
+            result = self._mobile_pairing_request("revoke")
+            text = "QR-подключения телефонов отключены." if result.get("ok") else "Не удалось отключить телефоны."
+        except Exception:
+            text = "Не удалось отключить телефоны: мобильный пульт недоступен."
+        self._toast(APP_NAME, text, 5000)
+
     def _copy_mobile_pairing_clicked(self) -> None:
         self._save_settings(silent=True)
         try:

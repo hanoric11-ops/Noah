@@ -21,6 +21,31 @@ import static org.junit.Assert.*;
 public class NoahTransportTest {
 
     @Test
+    public void pairingParsesAutomaticRelayAndRejectsUnsafeTargets() {
+        String qr = "noah://connect?pair=" + "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" + "&lan=192.168.1.5%3A8800";
+        assertEquals("", NoahTransport.parsePairingQr(qr).relay);
+        String config = "&relay=https%3A%2F%2Frelay.example.org&node=pc1&rk=key";
+        NoahTransport.PairingQr parsed = NoahTransport.parsePairingQr(qr + config);
+        assertNotNull(parsed);
+        assertEquals("https://relay.example.org", parsed.relay);
+        assertEquals("pc1", parsed.node);
+        assertEquals("key", parsed.relayKey);
+        assertNull(NoahTransport.parsePairingQr(qr + config.replace("https", "http")));
+        assertNull(NoahTransport.parsePairingQr(qr + config + "&node=pc2"));
+        assertNull(NoahTransport.parsePairingQr(qr + config.replace("example.org", "example.org%2Fpath")));
+        assertNull(NoahTransport.parsePairingQr(qr + "&rk=key"));
+    }
+
+    @Test
+    public void pairedWebViewOriginDoesNotAllowDowngradeOrDifferentEndpoint() {
+        String origin = "https://relay.example.org";
+        assertTrue(NoahTransport.sameOrigin(origin, "https://relay.example.org:443/path"));
+        assertFalse(NoahTransport.sameOrigin(origin, "https://relay.example.org:444/path"));
+        assertFalse(NoahTransport.sameOrigin(origin, "http://relay.example.org/path"));
+        assertFalse(NoahTransport.sameOrigin(origin, "https://relay.example.org@other.example.org/"));
+    }
+
+    @Test
     public void normalizeBaseUrlHandlesLanHttpsIpv6AndWsSuffix() {
         assertEquals("http://192.168.1.5:8800",
                 NoahTransport.normalizeBaseUrl("192.168.1.5", "http", 8800));

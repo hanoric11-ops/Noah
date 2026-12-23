@@ -142,6 +142,18 @@ class Memory:
         return self._pinned
 
     def add(self, role: str, content: str, brain: str | None = None, session: str | None = None) -> None:
+        with self._lock, self._conn:
+            self._insert_message(role, content, brain, session or self._pinned or self.session, self.profile)
+
+    def add_exchange(self, question: str, answer: str, *, brain: str, session: str | None = None) -> None:
+        """Commit both messages and their search index entries together."""
+        with self._lock, self._conn:
+            sid = session or self._pinned or self.session
+            profile = self.profile
+            self._insert_message("user", question, None, sid, profile)
+            self._insert_message("assistant", answer, brain, sid, profile)
+
+    def _insert_message(self, role, content, brain, sid, profile):
         if content is None:
             norm_content = ""
         elif isinstance(content, list):
@@ -156,24 +168,21 @@ class Memory:
             norm_content = "\n".join(parts)
         else:
             norm_content = str(content)
-        sid = session or self._pinned or self.session
         ts_now = time.time()
-        with self._lock:
-            cur = self._conn.execute(
-                "INSERT INTO messages (session, ts, role, content, brain, profile) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (sid, ts_now, role, norm_content, brain, self.profile),
-            )
-            mid = int(cur.lastrowid or 0)
-            if mid and role in ("user", "assistant"):
-                toks = _dialogue_tokens(norm_content)
-                if toks:
-                    self._conn.executemany(
-                        "INSERT INTO dialogue_word_index (profile, word, message_id, session, ts) "
-                        "VALUES (?, ?, ?, ?, ?)",
-                        [(self.profile, w, mid, sid, ts_now) for w in toks],
-                    )
-            self._conn.commit()
+        cur = self._conn.execute(
+            "INSERT INTO messages (session, ts, role, content, brain, profile) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (sid, ts_now, role, norm_content, brain, profile),
+        )
+        mid = int(cur.lastrowid or 0)
+        if mid and role in ("user", "assistant"):
+            toks = _dialogue_tokens(norm_content)
+            if toks:
+                self._conn.executemany(
+                    "INSERT INTO dialogue_word_index (profile, word, message_id, session, ts) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    [(profile, w, mid, sid, ts_now) for w in toks],
+                )
 
     def rebuild_word_index(self, profile: str | None = None) -> int:
         """Перестроить инвертированный индекс слов по сообщениям (dialogue_word_index)."""

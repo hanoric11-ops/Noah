@@ -112,6 +112,8 @@ class _PanelProfileControlsMixin:
         old_profile = self._profile_v
         if name:
             self._profile_v = str(name)
+        if old_profile != self._profile_v and hasattr(self, "search_agents_out"):
+            self.search_agents_out.clear()
         if old_profile != self._profile_v and hasattr(self, "_aurora_pinned_pages"):
             self._aurora_pin_editor.menu().close()
             self._aurora_recent_pages.clear()

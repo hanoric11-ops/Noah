@@ -11,6 +11,7 @@ def initialize_core_state(core: Any, *, threading_module: Any) -> None:
 
     self._chat_cancel_event = threading.Event()
     self._chat_lock = threading.Lock()
+    self._profile_chat_lock = threading.RLock()
     self._chat_seq = 0
     self._stopped = False
     self._bus_workers_lock = threading.Lock()

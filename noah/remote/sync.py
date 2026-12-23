@@ -16,6 +16,8 @@ Android-клиента NoahMobile:
 from __future__ import annotations
 
 import base64
+import hashlib
+import json
 import os
 import re
 import threading
@@ -29,9 +31,19 @@ from noah.paths import app_data_dir
 _HEAVY_LOCK = threading.Lock()
 _HEAVY_JOBS: dict[str, dict[str, Any]] = {}
 _MAX_HEAVY_HISTORY = 40
+_HEAVY_RETRY_SECONDS = 15 * 60
+_HEAVY_REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{1,80}")
+
+
+class HeavyJobRequestError(ValueError):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
 
 _CHUNK_LOCK = threading.Lock()
 _SHARE_CHUNKS: dict[str, dict[str, Any]] = {}
+_MOBILE_SHARE_CHUNKS: dict[tuple[str, str], dict[str, Any]] = {}
 
 
 def active_profile_name() -> str:
@@ -274,6 +286,24 @@ def mutate_reminder(action: str, payload: dict[str, Any]) -> dict[str, Any]:
 
 
 # ------------------------------------------------------------------ скриншот и бэкапы
+_MOBILE_SCREEN_LOCK = threading.Lock()
+
+
+def capture_mobile_screen() -> bytes:
+    """Capture the first monitor in memory, without creating a saved screenshot."""
+    from io import BytesIO
+    from mss import mss
+    from PIL import Image
+
+    with _MOBILE_SCREEN_LOCK, mss() as grabber:
+        shot = grabber.grab(grabber.monitors[1])
+        image = Image.frombytes("RGB", shot.size, shot.rgb)
+        image.thumbnail((1280, 720))
+        payload = BytesIO()
+        image.save(payload, format="JPEG", quality=75)
+        return payload.getvalue()
+
+
 def capture_pc_screenshot() -> dict[str, Any]:
     """Снять скриншот ПК и вернуть путь/имя (без раскрытия приватных путей)."""
     try:
@@ -346,6 +376,7 @@ def save_share_chunk(
     total: int,
     data_b64: str,
     max_bytes: int = 25 * 1024 * 1024,
+    mobile_scope: str = "",
 ) -> dict[str, Any]:
     from noah.remote_share import _safe_share_name, _share_dir, list_shared_files, MAX_SHARE_FILES
 
@@ -361,29 +392,36 @@ def save_share_chunk(
     if not part_b64 or not re.fullmatch(r"[A-Za-z0-9+/=]+", part_b64):
         return {"ok": False, "message": "Некорректный base64 чанка."}
 
-    max_b64_len = (max_bytes * 4) // 3 + 16
-    now = time.time()
+    if mobile_scope and len(part_b64) > 480 * 1024:
+        return {"ok": False, "message": "Чанк больше 480 КиБ."}
+    max_b64_len = 4 * ((max_bytes + 2) // 3)
+    now = time.monotonic()
+    uploads = _MOBILE_SHARE_CHUNKS if mobile_scope else _SHARE_CHUNKS
+    key = (mobile_scope, uid) if mobile_scope else uid
     with _CHUNK_LOCK:
-        # Чистка просроченных незавершённых чанковых загрузок (>1 ч)
-        stale_uids = [k for k, v in _SHARE_CHUNKS.items() if now - float(v.get("ts") or 0.0) > 3600.0]
-        for k in stale_uids:
-            _SHARE_CHUNKS.pop(k, None)
-        if uid not in _SHARE_CHUNKS and len(_SHARE_CHUNKS) >= 32:
-            oldest = min(_SHARE_CHUNKS.items(), key=lambda kv: float(kv[1].get("ts") or 0.0))[0]
-            _SHARE_CHUNKS.pop(oldest, None)
-        st = _SHARE_CHUNKS.setdefault(uid, {"name": clean_name, "total": total, "parts": {}, "b64_len": 0, "ts": now})
+        ttl = 300 if mobile_scope else 3600
+        for stale in [k for k, v in uploads.items() if now - v["ts"] > ttl]:
+            uploads.pop(stale, None)
+        if key not in uploads:
+            if mobile_scope and (len(uploads) >= 8 or sum(k[0] == mobile_scope for k in uploads) >= 2):
+                return {"ok": False, "message": "Слишком много незавершённых загрузок."}
+            if not mobile_scope and len(uploads) >= 32:
+                uploads.pop(min(uploads, key=lambda k: uploads[k]["ts"]), None)
+        st = uploads.setdefault(key, {"name": clean_name, "total": total, "parts": {}, "b64_len": 0, "ts": now})
         if st["name"] != clean_name or int(st["total"]) != total:
             return {"ok": False, "message": "Параметры чанка не совпадают с началом загрузки."}
+        old_part = st["parts"].get(seq, "")
+        if mobile_scope and old_part and old_part != part_b64:
+            return {"ok": False, "message": "Содержимое чанка изменилось. Начните загрузку заново."}
         st["ts"] = now
-        if seq not in st["parts"]:
-            st["b64_len"] += len(part_b64)
+        st["b64_len"] += len(part_b64) - len(old_part)
         if st["b64_len"] > max_b64_len:
-            _SHARE_CHUNKS.pop(uid, None)
+            uploads.pop(key, None)
             return {"ok": False, "message": "Файл больше 25 МБ."}
-        st["parts"][int(seq)] = part_b64
+        st["parts"][seq] = part_b64
         if len(st["parts"]) < total:
             return {"ok": True, "partial": True, "received": len(st["parts"]), "total": total}
-        _SHARE_CHUNKS.pop(uid, None)
+        uploads.pop(key, None)
         full_b64 = "".join(st["parts"][i] for i in range(total))
 
     try:
@@ -393,10 +431,19 @@ def save_share_chunk(
     if len(full) > max_bytes:
         return {"ok": False, "message": "Файл больше 25 МБ."}
 
-    if len(list_shared_files()) >= MAX_SHARE_FILES:
+    if len(list_shared_files(skip_links=bool(mobile_scope))) >= MAX_SHARE_FILES:
         return {"ok": False, "message": f"Лимит папки обмена ({MAX_SHARE_FILES} файлов)."}
     target = _share_dir() / clean_name
-    target.write_bytes(full)
+    if mobile_scope:
+        try:
+            with target.open("xb") as stream:
+                stream.write(full)
+        except FileExistsError:
+            return {"ok": False, "message": "Файл с таким именем уже существует."}
+        except OSError:
+            return {"ok": False, "message": "Не удалось сохранить файл."}
+    else:
+        target.write_bytes(full)
     return {
         "ok": True,
         "partial": False,
@@ -447,6 +494,7 @@ def _extract_artifacts(output_text: str) -> list[dict[str, Any]]:
 
 def _run_heavy_target(kind: str, prompt: str, params: dict[str, Any], confirmed: bool) -> str:
     from noah.actions import REGISTRY, effective_risk, execute
+    from noah.actions.registry import ActionFailure
 
     k = str(kind or "").strip().lower()
     p = dict(params or {})
@@ -454,8 +502,8 @@ def _run_heavy_target(kind: str, prompt: str, params: dict[str, Any], confirmed:
 
     def _call(_action_name: str, /, **kw) -> str:
         if _action_name not in REGISTRY:
-            return f"Действие «{_action_name}» не зарегистрировано."
-        return str(execute(_action_name, kw, confirmed=confirmed is True))
+            return ActionFailure(f"Действие «{_action_name}» не зарегистрировано.", "error")
+        return execute(_action_name, kw, confirmed=confirmed is True)
 
     if k == "studio":
         mode = str(p.get("mode") or "book").strip().lower()
@@ -514,6 +562,8 @@ def _run_heavy_target(kind: str, prompt: str, params: dict[str, Any], confirmed:
             if mode == "ingest":
                 doc_path = str(p.get("path") or txt).strip()
                 res = layer.ingest_document(doc_path, source="remote", topic=p.get("topic"))
+                if res.get("status") != "ok":
+                    return ActionFailure("Документ не добавлен: нет доступного текста для индексации.")
                 return f"RAG индексация: {res}"
             q = txt or str(p.get("query") or "")
             res = layer.retrieve(q, top_k=int(p.get("top_k") or 6))
@@ -568,28 +618,30 @@ def _run_heavy_target(kind: str, prompt: str, params: dict[str, Any], confirmed:
 
     if k == "screenshot":
         res = capture_pc_screenshot()
+        if res.get("ok") is not True:
+            return ActionFailure(str(res.get("message") or "Не удалось сделать снимок экрана."))
         return str(res.get("path") or res.get("message") or "")
 
     if k == "action":
         aname = str(p.get("name") or txt).strip()
         aargs = p.get("args") if isinstance(p.get("args"), dict) else {}
         if aname not in REGISTRY:
-            return f"Неизвестное действие: {aname}"
+            return ActionFailure(f"Неизвестное действие: {aname}", "error")
         try:
             from noah.config import load as load_config
             policy_cfg = load_config(strict_policy=True)
             if not isinstance(policy_cfg, dict):
                 raise ValueError("Invalid action permissions")
         except Exception:
-            return "Политика разрешений недоступна; действие не запущено."
+            return ActionFailure("Политика разрешений недоступна; действие не запущено.", "error")
         risk = effective_risk(aname, aargs, policy_cfg)
         if risk == "deny":
-            return f"Действие «{aname}» запрещено настройками разрешений пользователя."
+            return ActionFailure(f"Действие «{aname}» запрещено настройками разрешений пользователя.", "denied")
         if risk == "confirm" and not confirmed:
-            return f"Действие «{aname}» требует подтверждения (confirmed=True)."
-        return str(execute(aname, aargs, confirmed=confirmed is True))
+            return ActionFailure(f"Действие «{aname}» требует подтверждения (confirmed=True).", "confirmation_required")
+        return execute(aname, aargs, confirmed=confirmed is True)
 
-    return f"Неизвестная тяжёлая операция: {k}"
+    return ActionFailure(f"Неизвестная тяжёлая операция: {k}", "error")
 
 
 def start_heavy_job(
@@ -599,44 +651,96 @@ def start_heavy_job(
     params: dict[str, Any] | None = None,
     confirmed: bool = False,
     sync_wait_s: float = 0.0,
+    request_id: str | None = None,
+    request_scope: object = None,
 ) -> dict[str, Any]:
-    """Запустить тяжёлую фичу ПК асинхронно и вернуть метаданные задачи."""
-    job_id = f"job_{uuid.uuid4().hex[:10]}"
-    ev = threading.Event()
-    job: dict[str, Any] = {
-        "job_id": job_id,
-        "kind": str(kind or "").lower(),
-        "prompt": str(prompt or "")[:160],
-        "status": "running",
-        "created_ts": round(time.time(), 2),
-        "finished_ts": 0.0,
-        "elapsed_s": 0.0,
-        "summary": "",
-        "error": "",
-        "artifacts": [],
-        "_done": ev,
-    }
+    """Reserve a job before starting work; retries reuse its existing handle."""
+    key = signature = None
+    kind = str(kind or "").strip().lower()
+    prompt = str(prompt or "")
+    params = params or {}
+    confirmed = confirmed is True
+    if request_id is not None:
+        if not isinstance(request_id, str) or not _HEAVY_REQUEST_ID.fullmatch(request_id):
+            raise HeavyJobRequestError(400, "Некорректный request_id тяжёлой задачи.")
+        key = (request_scope, request_id)
+        try:
+            wire = json.dumps([kind, prompt, params, confirmed], ensure_ascii=True,
+                              sort_keys=True, separators=(",", ":"), allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise HeavyJobRequestError(400, "Некорректные параметры тяжёлой задачи.") from exc
+        signature = hashlib.sha256(wire.encode("utf-8")).digest()
+        params = json.loads(wire)[2]
+    existing = None
     with _HEAVY_LOCK:
-        _HEAVY_JOBS[job_id] = job
-        if len(_HEAVY_JOBS) > _MAX_HEAVY_HISTORY:
-            oldest = sorted(_HEAVY_JOBS.items(), key=lambda kv: kv[1]["created_ts"])[0][0]
-            _HEAVY_JOBS.pop(oldest, None)
+        now = time.monotonic()
+        if key is not None:
+            existing = next((j for j in _HEAVY_JOBS.values()
+                             if j.get("_request_key") == key and
+                             (j["status"] == "running" or j.get("_retry_until", 0) > now)), None)
+            if existing is not None and existing["_signature"] != signature:
+                raise HeavyJobRequestError(409, "Этот request_id уже использован с другими параметрами.")
+        if existing is None:
+            if len(_HEAVY_JOBS) >= _MAX_HEAVY_HISTORY:
+                evictable = [j for j in _HEAVY_JOBS.values()
+                             if j["status"] != "running" and j.get("_retry_until", 0) <= now]
+                if not evictable:
+                    raise HeavyJobRequestError(429, "Очередь задач занята; попробуйте позже.")
+                oldest = min(evictable, key=lambda j: j["created_ts"])
+                _HEAVY_JOBS.pop(oldest["job_id"])
+            job_id = f"job_{uuid.uuid4().hex[:10]}"
+            ev = threading.Event()
+            job: dict[str, Any] = {
+                "job_id": job_id,
+                "kind": kind,
+                "prompt": prompt[:160],
+                "status": "running",
+                "created_ts": round(time.time(), 2),
+                "finished_ts": 0.0,
+                "elapsed_s": 0.0,
+                "summary": "",
+                "error": "",
+                "artifacts": [],
+                "_done": ev,
+                "_request_key": key,
+                "_signature": signature,
+            }
+            _HEAVY_JOBS[job_id] = job
+    if existing is not None:
+        if sync_wait_s > 0:
+            existing["_done"].wait(timeout=float(sync_wait_s))
+        with _HEAVY_LOCK:
+            return _public_job(existing)
 
     def _worker() -> None:
         t0 = time.time()
         try:
             out = _run_heavy_target(job["kind"], prompt, params or {}, confirmed)
-            arts = _extract_artifacts(out)
+            from noah.actions.registry import ActionFailure
+            status = out.status if isinstance(out, ActionFailure) else "done"
+            if status == "done" and isinstance(out, str) and out.lstrip().startswith("{"):
+                try:
+                    payload = json.loads(out)
+                except ValueError:
+                    payload = None
+                if isinstance(payload, dict) and payload.get("ok") is False:
+                    status = "error"
+            arts = _extract_artifacts(out) if status == "done" else []
             with _HEAVY_LOCK:
-                job["status"] = "done"
-                job["summary"] = str(out)[:8000]
+                job["status"] = status
+                job["summary"] = str(out)[:8000] if status == "done" else ""
+                job["error"] = str(out)[:8000] if status != "done" else ""
                 job["artifacts"] = arts
+                if key is not None:
+                    job["_retry_until"] = time.monotonic() + _HEAVY_RETRY_SECONDS
                 job["finished_ts"] = round(time.time(), 2)
                 job["elapsed_s"] = round(time.time() - t0, 2)
         except Exception as exc:
             with _HEAVY_LOCK:
                 job["status"] = "error"
                 job["error"] = f"{type(exc).__name__}: {exc}"
+                if key is not None:
+                    job["_retry_until"] = time.monotonic() + _HEAVY_RETRY_SECONDS
                 job["finished_ts"] = round(time.time(), 2)
                 job["elapsed_s"] = round(time.time() - t0, 2)
         finally:
@@ -647,10 +751,20 @@ def start_heavy_job(
             except Exception:
                 pass
 
-    threading.Thread(target=_worker, daemon=True, name=f"noah-heavy-{job_id}").start()
+    try:
+        threading.Thread(target=_worker, daemon=True, name=f"noah-heavy-{job_id}").start()
+    except RuntimeError:
+        with _HEAVY_LOCK:
+            job["status"] = "error"
+            job["error"] = "Не удалось запустить обработчик задачи."
+            job["finished_ts"] = round(time.time(), 2)
+            if key is not None:
+                job["_retry_until"] = time.monotonic() + _HEAVY_RETRY_SECONDS
+        ev.set()
     if sync_wait_s > 0:
         ev.wait(timeout=float(sync_wait_s))
-    return get_heavy_job(job_id) or {}
+    with _HEAVY_LOCK:
+        return _public_job(job)
 
 
 def _public_job(job: dict[str, Any]) -> dict[str, Any]:

@@ -113,6 +113,15 @@ def get_tools_schema() -> list[dict]:
     ]
 
 
+class ActionFailure(str):
+    """Text-compatible gateway failure with a machine-readable outcome."""
+
+    def __new__(cls, message: str, status: str = "error"):
+        value = super().__new__(cls, message)
+        value.status = status
+        return value
+
+
 def execute(
     name: str,
     args: dict,
@@ -127,10 +136,10 @@ def execute(
     """
     action = REGISTRY.get(name)
     if action is None:
-        return f"Неизвестное действие: {name}"
+        return ActionFailure(f"Неизвестное действие: {name}")
     action_args = args or {}
     if not isinstance(action_args, dict):
-        return f"Неверные параметры для «{name}»: ожидался объект аргументов."
+        return ActionFailure(f"Неверные параметры для «{name}»: ожидался объект аргументов.")
 
     if action.enforce_authorization:
         try:
@@ -139,15 +148,15 @@ def execute(
             if not isinstance(policy_cfg, dict):
                 raise ValueError("Invalid action permissions")
         except Exception:
-            return "Политика разрешений недоступна; действие не запущено."
+            return ActionFailure("Политика разрешений недоступна; действие не запущено.")
         try:
             risk = effective_risk(name, action_args, policy_cfg)
         except Exception:
             risk = "confirm"
         if risk == "deny":
-            return f"Действие «{name}» запрещено настройками разрешений пользователя."
+            return ActionFailure(f"Действие «{name}» запрещено настройками разрешений пользователя.", "denied")
         if risk == "confirm" and confirmed is not True:
-            return f"Действие «{name}» не выполнено: требуется отдельное подтверждение пользователя."
+            return ActionFailure(f"Действие «{name}» не выполнено: требуется отдельное подтверждение пользователя.", "confirmation_required")
 
         if (policy_cfg.get("supervisor") or {}).get("isolated_worker") is True:
             try:
@@ -159,7 +168,7 @@ def execute(
             except Exception:
                 responding = False
             if not responding:
-                return "Изолированный Надзиратель не отвечает; защищённое действие не запущено."
+                return ActionFailure("Изолированный Надзиратель не отвечает; защищённое действие не запущено.")
 
     call_args = dict(action_args)
     if action.enforce_authorization:
@@ -175,7 +184,10 @@ def execute(
             clear_thread_whitelist_block()
         except Exception:
             pass
-        out = str(action.func(**call_args))
+        result = action.func(**call_args)
+        if isinstance(result, ActionFailure):
+            return result
+        out = str(result)
         try:
             from noah.supervisor import pop_recent_whitelist_block, format_whitelist_blocked_message
             low = out.lower()
@@ -183,24 +195,24 @@ def execute(
                 blk = pop_recent_whitelist_block(max_age_s=6.0, clear=False, thread_only=True)
                 if blk and any(m in low for m in ("ошибка", "недоступ", "сбой", "не удалось", "таймаут")):
                     pop_recent_whitelist_block(max_age_s=6.0, clear=True, thread_only=True)
-                    return format_whitelist_blocked_message(
+                    return ActionFailure(format_whitelist_blocked_message(
                         str(blk.get("service") or blk.get("host") or ""),
                         url=str(blk.get("url") or ""),
                         reason=str(blk.get("reason") or ""),
-                    )
+                    ), "denied")
         except Exception:
             pass
         return out
     except TypeError as e:
-        return f"Неверные параметры для «{name}»: {e}"
+        return ActionFailure(f"Неверные параметры для «{name}»: {e}")
     except Exception as e:
         try:
             from noah.supervisor import find_whitelist_block_in_exception
             blk = find_whitelist_block_in_exception(e)
             if blk is not None:
-                return str(blk)
+                return ActionFailure(str(blk), "denied")
         except Exception:
             pass
-        return f"Ошибка выполнения «{name}»: {e}"
+        return ActionFailure(f"Ошибка выполнения «{name}»: {e}")
     finally:
         _AUTHORIZED_ACTION.reset(auth_context)

@@ -1215,6 +1215,11 @@ def test_aurora_tool_categories_combine_with_search_and_keep_back_context(panel)
     p._aurora_section_back.click()
     assert p._aurora_tools_categories.checkedId() == category
     assert search.text() == p._aurora_tool_buttons[p.PAGE_FILES].text()
+    result = p._aurora_tool_buttons[p.PAGE_FILES]
+    assert result.hasFocus()
+    QTest.keyClick(result, Qt.Key_Escape)
+    assert search.hasFocus() and p._aurora_tools_categories.checkedId() == category
+    assert search.text() == result.text()
     QTest.keyClick(search, Qt.Key_Escape)
     assert p._aurora_tools_categories.checkedId() == 0 and not search.text()
 
@@ -2707,3 +2712,148 @@ def test_aurora_pinned_welcome_wraps_at_normal_and_large_ui_scales(panel, monkey
         natural.setFont(greeting.font())
         natural.setWordWrap(True)
         assert greeting.minimumHeight() <= natural.heightForWidth(greeting.width()) + 2
+
+
+def test_aurora_sections_return_to_origin_and_toggle_pins_without_leaving(panel, monkeypatch, tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from noah.ui import panel_shell_controls_mixin as shell
+
+    p, app = panel
+    monkeypatch.setattr(shell, "app_data_dir", lambda: tmp_path)
+    p._restore_aurora_pins()
+    p.show()
+    p._focus_aurora_start()
+    p.input.setText("Черновик на старте")
+    p._focus_aurora_tools()
+    p._reset_aurora_tools_search()
+    app.processEvents()
+    files = p._aurora_tool_buttons[p.PAGE_FILES]
+    search = p._aurora_tools_search
+    search.setText(files.text())
+    QTest.keyClick(search, Qt.Key_Down)
+    assert files.hasFocus()
+    QTest.keyClick(files, Qt.Key_Return)
+    assert p.stack.currentIndex() == p.PAGE_FILES
+    assert p._aurora_section_pin.text() == p._aurora_text("aurora.pin_tool")
+    p._aurora_section_pin.click()
+    assert p.stack.currentIndex() == p.PAGE_FILES
+    assert p._aurora_section_pin.text() == p._aurora_text("aurora.unpin_tool")
+    p._aurora_section_back.click()
+    assert p.stack.currentIndex() == p.PAGE_AURORA_TOOLS
+    assert search.text() == files.text() and files.hasFocus()
+
+    p._focus_aurora_start()
+    _, buttons = p._aurora_pinned_welcome
+    buttons[0].click()
+    assert p.stack.currentIndex() == p.PAGE_FILES
+    assert p._aurora_section_back.text() == p._aurora_text("aurora.start")
+    p._aurora_section_back.click()
+    assert p.stack.currentIndex() == p.PAGE_CHAT and p._aurora_welcome
+    assert buttons[0].hasFocus() and p.input.text() == "Черновик на старте"
+
+    buttons[0].click()
+    p._aurora_section_pin.click()
+    p._aurora_section_back.click()
+    assert p._aurora_welcome and p.input.hasFocus()
+    assert not p._aurora_pinned_pages and p.input.text() == "Черновик на старте"
+    assert not p._aurora_section_pin.isVisible()
+    for page in (p.PAGE_PROJECTS, p.PAGE_MEMORY, p.PAGE_REMIND, p.PAGE_STUDIO):
+        assert p._set_aurora_tool_pinned(page, True)
+    p._switch_page(p.PAGE_FILES)
+    assert p._aurora_section_pin.isVisible() and not p._aurora_section_pin.isEnabled()
+    p._switch_page(p.PAGE_PROJECTS)
+    assert p._aurora_section_pin.isEnabled()  # unpin still works at capacity
+
+
+def test_aurora_pinned_filter_search_and_empty_state(panel, monkeypatch, tmp_path):
+    from noah.ui import panel_shell_controls_mixin as shell
+
+    p, app = panel
+    monkeypatch.setattr(shell, "app_data_dir", lambda: tmp_path)
+    p._restore_aurora_pins()
+    p.show()
+    p._focus_aurora_tools()
+    p._reset_aurora_tools_search()
+    p._aurora_pinned_filter.click()
+    app.processEvents()
+    assert p._aurora_tools_empty.text() == p._aurora_text("aurora.pins_empty")
+    assert p._aurora_tools_reset.text() == p._aurora_text("aurora.manage_pins")
+    assert p._aurora_tools_count.text().startswith("0 /")
+    assert p._set_aurora_tool_pinned(p.PAGE_FILES, True)
+    assert p._set_aurora_tool_pinned(p.PAGE_MEMORY, True)
+    assert p._aurora_tools_count.text().startswith("2 /")
+    assert p._aurora_pinned_tools[0].isHidden()  # no duplicate card above the filter results
+    search = p._aurora_tools_search
+    search.setText(p._aurora_tool_buttons[p.PAGE_FILES].text())
+    assert p._matching_aurora_tools() == [p._aurora_tool_buttons[p.PAGE_FILES]]
+    p._open_single_aurora_tool()
+    assert p.stack.currentIndex() == p.PAGE_FILES
+    p._aurora_section_pin.click()
+    p._aurora_section_back.click()
+    assert search.hasFocus() and search.text() and p._aurora_pinned_filter.isChecked()
+    assert p._aurora_tools_reset.text() == p._aurora_text("aurora.tools_reset")
+    search.clear()
+    assert p._matching_aurora_tools() == [p._aurora_tool_buttons[p.PAGE_MEMORY]]
+    p._aurora_tools_categories.button(0).click()
+    assert len(p._matching_aurora_tools()) == 20
+
+
+def test_aurora_profile_pin_storage_moves_and_clears(panel, monkeypatch, tmp_path):
+    from noah.ui import panel_shell_controls_mixin as shell
+
+    p, _app = panel
+    monkeypatch.setattr(shell, "app_data_dir", lambda: tmp_path)
+    settings, old = p._aurora_pin_storage("Ирина")
+    _, new = p._aurora_pin_storage("Ира")
+    _, neighbor = p._aurora_pin_storage("Другой")
+    settings.setValue(old, ["nav.files"])
+    settings.setValue(neighbor, ["nav.memory"])
+    settings.sync()
+    p._update_aurora_pin_profile("Ирина", "Ира")
+    settings.sync()
+    assert not settings.contains(old)
+    assert settings.value(new) == ["nav.files"]
+    p._update_aurora_pin_profile("Ира")
+    settings.sync()
+    assert not settings.contains(new)
+    assert settings.value(neighbor) == ["nav.memory"]
+
+
+def test_search_agents_discards_other_profiles_delayed_rag_result(panel):
+    p, _app = panel
+    p._set_profile("alice")
+    p._handle_bus_search_agents_result({"profile": "alice", "message": "first"}, "search_agents.result")
+    assert p.search_agents_out.toPlainText() == "first"
+    p._set_profile("bob")
+    assert not p.search_agents_out.toPlainText()
+    p._handle_bus_search_agents_result({"profile": "alice", "message": "stale"}, "search_agents.result")
+    assert not p.search_agents_out.toPlainText()
+    p._handle_bus_search_agents_result({"profile": "bob", "message": "second"}, "search_agents.result")
+    assert p.search_agents_out.toPlainText() == "second"
+
+
+def test_mobile_qr_dialog_renders_a_real_qr_pixmap(panel, monkeypatch):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QDialog, QLabel
+
+    p, app = panel
+    pytest.importorskip("qrcode")
+    monkeypatch.setattr(p, "_mobile_pairing_request", lambda action: {
+        "ok": True, "uri": "noah://connect?pair=" + "a" * 43 + "&lan=192.168.1.2%3A8800",
+        "expires_in": 120,
+    })
+    observed = []
+
+    def inspect_modal():
+        modal = app.activeModalWidget()
+        if isinstance(modal, QDialog):
+            for label in modal.findChildren(QLabel):
+                if label.accessibleName() == "Одноразовый QR подключения к Ною":
+                    pixmap = label.pixmap()
+                    observed.append((pixmap.width(), pixmap.height()))
+            modal.accept()
+
+    QTimer.singleShot(40, inspect_modal)
+    p._show_mobile_pairing_qr()
+    assert observed and observed[0][0] == observed[0][1] >= 180

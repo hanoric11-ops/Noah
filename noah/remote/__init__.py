@@ -33,9 +33,11 @@ from noah.actions import REGISTRY
 from noah.bus import BusClient
 from noah.paths import app_data_dir
 from noah.remote.adaptive import UsageTracker, device_profile
+from noah.remote.pairing import MobilePairing, mobile_route_allowed
 from noah.remote.sync import (  # noqa: F401
     backups_list,
     capture_pc_screenshot,
+    capture_mobile_screen,
     collect_full_sync,
     create_pc_backup,
     delete_chat_session,
@@ -54,6 +56,7 @@ from noah.remote.sync import (  # noqa: F401
     resolve_screenshot_file,
     save_share_chunk,
     start_heavy_job,
+    HeavyJobRequestError,
     switch_profile_local,
 )
 
@@ -73,9 +76,9 @@ from noah.remote_share import (
 )
 
 
-def list_shared_files() -> list[dict]:
+def list_shared_files(*, skip_links: bool = False) -> list[dict]:
     """Список файлов; использует путь фасада для сохранения monkeypatch-контракта."""
-    return _list_shared_files(share_dir=_share_dir())
+    return _list_shared_files(share_dir=_share_dir(), skip_links=skip_links)
 
 
 def _strict_bool(val: object, default: bool = False) -> bool:
@@ -472,6 +475,7 @@ def configure_relay(
         trusted_devices=list(trusted_devices or []),
         require_trusted_device=require_trusted_device,
         client_key=client_key,
+        mobile_pairing=srv.state.mobile_pairing if srv is not None and srv.port == port else None,
     )
     client.start()
     with _STATE_LOCK:
@@ -511,6 +515,10 @@ class _RemoteState:
         self._lock = threading.Lock()
         self._ready = threading.Event()
         self._token = token
+        self.heavy_request_scope = object()
+        self.mobile_pairing = MobilePairing()
+        from noah.remote.screen_rtc import ScreenRTC
+        self.screen_rtc = ScreenRTC()
         self.usage = UsageTracker(mind=None)
         self._profile = device_profile()
 
@@ -744,8 +752,9 @@ def _inject_ptok_into_app_html(raw_html: str, ptok: str) -> str:
     return re.sub(r"""\b(href|src)\s*=\s*(["'])([^"']+)\2""", _repl, raw_html, flags=re.IGNORECASE)
 
 
-def _html_page(token: str) -> str:
+def _html_page(token: str, *, paired: bool = False, transport: dict | None = None) -> str:
     """Полностью автономный мобильный клиент (работает по LAN, через VPS и внутри NoahMobile.apk)."""
+    transport_json = json.dumps(transport or {}, ensure_ascii=True).replace("<", "\\u003c")
     return f"""<!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -921,10 +930,31 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
 <div id="sync-tab" class="hidden">
   <div class="card">
     <div style="display:flex;justify-content:space-between;align-items:center">
-      <b>🖥 Монитор и профили ПК</b>
+      <b>🖥 {"Состояние ПК" if paired else "Монитор и профили ПК"}</b>
       <button class="pill" onclick="loadSyncSnapshot()">↻ Синхронизировать</button>
     </div>
     <div class="grid2" id="monGrid"></div>
+    <div id="mobileScreen" class="hidden">
+      <button class="pill acc" onclick="startMobileVideo()">▶ Прямой эфир</button>
+      <button class="pill" onclick="stopMobileVideo()">■ Остановить</button>
+      <video id="mobileLiveVideo" tabindex="0" aria-label="Экран ПК" class="hidden" autoplay muted playsinline style="width:100%;aspect-ratio:16/9;background:#000"></video>
+      <div id="mobileControl" class="hidden">
+        <div class="row"><input id="mobileInputText" type="text" maxlength="32" aria-label="Текст для ПК" placeholder="Текст для ПК">
+          <button class="pill" onclick="sendMobileText()">Ввести на ПК</button></div>
+        <div class="row">
+          <button class="pill" onclick="sendMobileInput({{kind:'key',key:'enter'}})">Enter</button>
+          <button class="pill" onclick="sendMobileInput({{kind:'key',key:'backspace'}})">⌫</button>
+          <button class="pill" onclick="sendMobileInput({{kind:'key',key:'tab'}})">Tab</button>
+          <button class="pill" onclick="sendMobileInput({{kind:'key',key:'esc'}})">Esc</button>
+          <button class="pill" onclick="mobileRightClick()">Правая кнопка</button>
+          <button class="pill" onclick="sendMobileInput({{kind:'scroll',steps:3}})">Прокрутить вверх</button>
+          <button class="pill" onclick="sendMobileInput({{kind:'scroll',steps:-3}})">Прокрутить вниз</button>
+          <button class="pill" onclick="sendMobileInput({{kind:'shortcut',name:'copy'}})">Копировать</button>
+          <button class="pill" onclick="sendMobileInput({{kind:'shortcut',name:'paste'}})">Вставить</button>
+        </div>
+      </div>
+      <div id="mobileScreenNote" aria-live="polite"></div>
+    </div>
     <div class="row">
       <span>Профиль:</span>
       <select id="profSel"></select>
@@ -1099,11 +1129,13 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
 
 <script>
 const TOKEN = {json.dumps(token)};
-const APP_TOKEN = {json.dumps(_derive_app_preview_token(token))};
+const APP_TOKEN = {json.dumps("" if paired else _derive_app_preview_token(token))};
+const PAIRED = {json.dumps(paired)};
 const _qs = new URLSearchParams(location.search);
-const RELAY_KEY = _qs.get('relay_key') || '';
-const NODE_ID = _qs.get('node') || '';
-const DEVICE_ID = _qs.get('device_id') || '';
+const _transport = {transport_json};
+const RELAY_KEY = _transport.relayKey || _qs.get('relay_key') || '';
+const NODE_ID = _transport.node || _qs.get('node') || '';
+const DEVICE_ID = _transport.device || _qs.get('device_id') || '';
 const _authHdr = () => {{
   const h = {{'X-Noah-Token': TOKEN}};
   if (RELAY_KEY) h['X-Relay-Key'] = RELAY_KEY;
@@ -1117,6 +1149,7 @@ let _curSession = '';
 let _lastEvTs = 0;
 
 function showTab(tabId, btn) {{
+  if (tabId !== 'sync-tab' && _liveVideo) stopMobileVideo();
   ['chat-tab', 'deck-tab', 'heavy-tab', 'sync-tab', 'guard-tab', 'office-tab', 'apps-tab', 'share-tab', 'actions-tab'].forEach(id => {{
     const el = document.getElementById(id);
     if (el) el.classList.toggle('hidden', id !== tabId);
@@ -1295,6 +1328,182 @@ function renderConfirms(items) {{
 }}
 
 // ---------- Полная синхронизация ПК ----------
+let _liveVideo = null;
+let _mobileInputAllowed = false;
+let _lastPointer = null;
+let _lastMoveAt = 0;
+let _dragTimer = null;
+function sendMobileInput(event) {{
+  const channel = _liveVideo?.input;
+  if (!channel || channel.readyState !== 'open' || !_liveVideo.inputReady) return false;
+  if (['move','keep_drag','scroll'].includes(event.kind) && channel.bufferedAmount > 4096) return false;
+  try {{ channel.send(JSON.stringify(event)); return true; }} catch (e) {{ return false; }}
+}}
+function sendMobileText() {{
+  const field = document.getElementById('mobileInputText');
+  if (field.value && sendMobileInput({{kind:'text',text:field.value}})) field.value = '';
+}}
+function mobileRightClick() {{
+  if (_lastPointer) sendMobileInput({{..._lastPointer,kind:'right_click'}});
+}}
+const _controlVideo = document.getElementById('mobileLiveVideo');
+function mobilePointer(event, kind) {{
+  if (!_liveVideo?.inputReady || event.isPrimary === false) return;
+  const bounds = _controlVideo.getBoundingClientRect();
+  const x = Math.min(.99999, Math.max(0, (event.clientX-bounds.left)/bounds.width));
+  const y = Math.min(.99999, Math.max(0, (event.clientY-bounds.top)/bounds.height));
+  _lastPointer = {{x,y}};
+  if (kind === 'move' && performance.now() - _lastMoveAt < 30) return;
+  _lastMoveAt = performance.now();
+  sendMobileInput({{kind,x,y}});
+}}
+_controlVideo.addEventListener('pointerdown', event => {{
+  if (!_liveVideo?.inputReady || !event.isPrimary || event.button !== 0) return;
+  event.preventDefault();
+  _controlVideo.focus({{preventScroll:true}});
+  _controlVideo.setPointerCapture(event.pointerId);
+  mobilePointer(event, 'down');
+  clearInterval(_dragTimer);
+  _dragTimer = setInterval(() => sendMobileInput({{kind:'keep_drag'}}), 500);
+}});
+_controlVideo.addEventListener('pointermove', event => mobilePointer(event, 'move'));
+function releaseMobilePointer() {{
+  clearInterval(_dragTimer);
+  _dragTimer = null;
+  sendMobileInput({{kind:'up'}});
+}}
+for (const event of ['pointerup','pointercancel','lostpointercapture']) {{
+  _controlVideo.addEventListener(event, e => {{ if (e.isPrimary) releaseMobilePointer(); }});
+}}
+_controlVideo.addEventListener('blur', releaseMobilePointer);
+_controlVideo.addEventListener('wheel', event => {{
+  if (!_liveVideo?.inputReady || !event.deltaY) return;
+  event.preventDefault();
+  sendMobileInput({{kind:'scroll',steps:event.deltaY < 0 ? 2 : -2}});
+}}, {{passive:false}});
+_controlVideo.addEventListener('keydown', event => {{
+  if (!_liveVideo?.inputReady || event.isComposing) return;
+  const key = event.key.toLowerCase();
+  const names = {{escape:'esc',arrowleft:'left',arrowright:'right',arrowup:'up',arrowdown:'down'}};
+  const shortcuts = {{a:'select_all',c:'copy',v:'paste',x:'cut',z:'undo'}};
+  let message = null;
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && Object.hasOwn(shortcuts,key)) {{
+    message = {{kind:'shortcut',name:shortcuts[key]}};
+  }} else if (!event.ctrlKey && !event.metaKey && !event.altKey) {{
+    if (Object.hasOwn(names,key)) message = {{kind:'key',key:names[key]}};
+    else if (['enter','backspace','delete','home','end'].includes(key)) message = {{kind:'key',key}};
+    else if ([...event.key].length === 1) message = {{kind:'text',text:event.key}};
+  }}
+  if (message && sendMobileInput(message)) event.preventDefault();
+}});
+_controlVideo.addEventListener('contextmenu', e => {{
+  if (_liveVideo?.inputReady) {{ e.preventDefault(); mobilePointer(e, 'right_click'); }}
+}});
+
+function stopMobileVideo(message = 'Просмотр остановлен.') {{
+  const active = _liveVideo;
+  releaseMobilePointer();
+  _liveVideo = null;
+  if (active) {{
+    active.abort.abort();
+    active.pc?.close();
+    const video = document.getElementById('mobileLiveVideo');
+    video.pause();
+    video.srcObject = null;
+    video.classList.add('hidden');
+    video.style.touchAction = '';
+    document.getElementById('mobileControl').classList.add('hidden');
+    _lastPointer = null;
+  }}
+  document.getElementById('mobileScreenNote').textContent = message;
+}}
+async function startMobileVideo() {{
+  if (_liveVideo) return;
+  const note = document.getElementById('mobileScreenNote');
+  if (!window.RTCPeerConnection) {{
+    note.textContent = 'Этот WebView не поддерживает WebRTC.';
+    return;
+  }}
+  const video = document.getElementById('mobileLiveVideo');
+  const abort = new AbortController();
+  const active = {{pc:null, abort}};
+  _liveVideo = active;
+  const timer = setTimeout(() => {{
+    if (_liveVideo === active && active.pc?.connectionState !== 'connected') stopMobileVideo('Не удалось подключить экран ПК.');
+  }}, 18000);
+  abort.signal.addEventListener('abort', () => clearTimeout(timer), {{once:true}});
+  let ice;
+  try {{
+    const reply = await fetch('/api/mobile-screen/ice', {{headers:_authHdr(), cache:'no-store', signal:abort.signal}});
+    ice = await reply.json();
+    if (_liveVideo !== active) return;
+    if (!reply.ok) {{ stopMobileVideo(ice.message || 'Доступ к экрану недоступен.'); return; }}
+    active.pc = new RTCPeerConnection({{iceServers:ice.iceServers, iceTransportPolicy:ice.iceTransportPolicy, bundlePolicy:'max-bundle'}});
+  }} catch (e) {{
+    if (_liveVideo === active) stopMobileVideo('Не удалось подготовить соединение с экраном.');
+    return;
+  }}
+  const pc = active.pc;
+  pc.ontrack = (event) => {{
+    if (_liveVideo !== active) return;
+    video.srcObject = new MediaStream([event.track]);
+    video.classList.remove('hidden');
+    video.play().catch(() => {{}});
+  }};
+  pc.onconnectionstatechange = () => {{
+    if (_liveVideo !== active) return;
+    if (pc.connectionState === 'connected') note.textContent = ice.iceTransportPolicy === 'relay' ? 'Через TURN · без звука' : 'Прямое подключение · без звука';
+    if (['disconnected', 'failed', 'closed'].includes(pc.connectionState)) stopMobileVideo('Связь с экраном прервалась.');
+  }};
+  try {{
+    note.textContent = 'Устанавливаю прямое соединение с ПК…';
+    pc.addTransceiver('video', {{direction: 'recvonly'}});
+    if (_mobileInputAllowed) {{
+      active.input = pc.createDataChannel('noah-screen-input');
+      active.input.onmessage = event => {{
+        if (_liveVideo !== active || event.data !== 'ready') return;
+        active.inputReady = true;
+        video.style.touchAction = 'none';
+        document.getElementById('mobileControl').classList.remove('hidden');
+      }};
+      active.input.onclose = () => {{
+        if (_liveVideo !== active) return;
+        releaseMobilePointer();
+        active.inputReady = false;
+        video.style.touchAction = '';
+        document.getElementById('mobileControl').classList.add('hidden');
+      }};
+    }}
+    await pc.setLocalDescription(await pc.createOffer());
+    await new Promise(resolve => {{
+      const ready = () => {{
+        if (pc.iceGatheringState !== 'complete' && !abort.signal.aborted) return;
+        pc.removeEventListener('icegatheringstatechange', ready);
+        abort.signal.removeEventListener('abort', ready);
+        resolve();
+      }};
+      pc.addEventListener('icegatheringstatechange', ready);
+      abort.signal.addEventListener('abort', ready);
+      ready();
+    }});
+    if (abort.signal.aborted) return;
+    const r = await fetch('/api/mobile-screen/offer', {{method:'POST',
+      headers: {{'Content-Type':'application/json', ..._authHdr()}},
+      body: JSON.stringify({{sdp: pc.localDescription.sdp, control: Boolean(active.input)}}), signal:abort.signal}});
+    if (!r.ok) {{
+      const error = await r.json().catch(() => ({{}}));
+      if (_liveVideo === active) stopMobileVideo(error.message || 'Прямое соединение недоступно.');
+      return;
+    }}
+    await pc.setRemoteDescription(await r.json());
+  }} catch (e) {{
+    if (_liveVideo === active) stopMobileVideo('Прямое соединение недоступно.');
+  }}
+}}
+document.addEventListener('visibilitychange', () => {{
+  if (document.hidden && _liveVideo) stopMobileVideo();
+}});
+
 async function loadSyncSnapshot() {{
   try {{
     const d = await apiGet('/api/sync?session=' + encodeURIComponent(_curSession || ''));
@@ -1331,7 +1540,7 @@ async function loadSyncSnapshot() {{
       ['Диск свободно', (mon.disk_free_gb ?? '?') + ' ГБ'],
       ['Мозг', mon.local_model || 'auto'],
       ['VPS-релей', rel.connected ? '🟢 онлайн' : (rel.configured ? '🟡 ждёт' : '⚪ выкл')],
-      ['Профиль', (d.profile && d.profile.active) || 'default'],
+      ...(PAIRED ? [] : [['Профиль', (d.profile && d.profile.active) || 'default']]),
     ].forEach(([k, v]) => {{
       const b = document.createElement('div');
       b.className = 'statbox';
@@ -1340,6 +1549,13 @@ async function loadSyncSnapshot() {{
       b.querySelector('b').textContent = String(v);
       mg.appendChild(b);
     }});
+
+    if (PAIRED) {{
+      _mobileInputAllowed = d.control_allowed === true;
+      document.getElementById('mobileScreen').classList.toggle('hidden', !d.screen_allowed);
+      if (!d.screen_allowed && _liveVideo) stopMobileVideo();
+      return;
+    }}
 
     // Профили
     const pSel = document.getElementById('profSel');
@@ -1430,18 +1646,52 @@ async function createBackup() {{
 }}
 
 // ---------- Тяжёлые фичи ПК ----------
+let heavyPending = null;
+let heavySending = false;
 async function runHeavyTask() {{
+  const note = document.getElementById('heavyNote');
+  if (heavySending) return;
   const raw = document.getElementById('heavyKind').value || 'studio:book';
   const [kind, mode] = raw.split(':');
   const prompt = (document.getElementById('heavyPrompt').value || '').trim();
-  document.getElementById('heavyNote').textContent = 'Отправка задачи на ПК…';
-  const r = await api('/api/heavy', {{
-    kind, prompt, params: {{mode}}, confirmed: true, sync_wait_s: 2.0
-  }});
-  document.getElementById('heavyNote').textContent =
-    'Задача ' + (r.job_id || '') + ' (' + (r.status || 'запущена') + ')';
-  loadHeavyJobs();
-  setTimeout(loadHeavyJobs, 2500);
+  if (heavyPending && Date.now() - heavyPending.created > 14 * 60 * 1000) {{
+    note.textContent = 'Время безопасного повтора истекло. Проверьте список задач и обновите страницу перед новым запуском.';
+    return;
+  }}
+  if (heavyPending && (heavyPending.body.kind !== kind || heavyPending.body.prompt !== prompt ||
+      heavyPending.body.params.mode !== mode)) {{
+    note.textContent = 'Статус прошлой отправки неизвестен. Восстановите прежний запрос для повтора или сначала проверьте список задач.';
+    return;
+  }}
+  if (!heavyPending) {{
+    const bytes = new Uint8Array(16);
+    window.crypto.getRandomValues(bytes);
+    const request_id = Array.from(bytes, x => x.toString(16).padStart(2, '0')).join('');
+    heavyPending = {{created: Date.now(), body: {{kind, prompt, params: {{mode}},
+        confirmed: true, sync_wait_s: 2.0, request_id}}}};
+  }}
+  heavySending = true;
+  note.textContent = 'Отправка задачи на ПК…';
+  try {{
+    const r = await api('/api/heavy', heavyPending.body);
+    heavyPending = null;
+    if (!r.ok || !r.job_id) {{
+      note.textContent = r.error || 'ПК не подтвердил приём задачи.';
+      return;
+    }}
+    note.textContent = 'Задача ' + r.job_id + ' (' + heavyStatusLabel(r.status) + ')';
+    loadHeavyJobs();
+    setTimeout(loadHeavyJobs, 2500);
+  }} catch (_) {{
+    note.textContent = 'Ответ ПК не получен. Проверьте список задач; при обрыве связи можно повторить тот же запрос этой кнопкой. После перезапуска ПК повтор может запустить новую задачу.';
+  }} finally {{
+    heavySending = false;
+  }}
+}}
+
+function heavyStatusLabel(status) {{
+  return ({{ running: 'выполняется', done: 'завершено', error: 'ошибка',
+             denied: 'отказано', confirmation_required: 'нужно подтверждение' }})[status] || status || '';
 }}
 
 async function loadHeavyJobs() {{
@@ -1456,7 +1706,7 @@ async function loadHeavyJobs() {{
     const hdr = document.createElement('div');
     hdr.innerHTML = '<b></b> <span style="opacity:.7;font-size:12px"></span>';
     hdr.querySelector('b').textContent = '[' + j.kind + '] ' + (j.prompt || j.job_id);
-    hdr.querySelector('span').textContent = ' · ' + j.status + (j.elapsed_s ? ' (' + j.elapsed_s + 'с)' : '');
+    hdr.querySelector('span').textContent = ' · ' + heavyStatusLabel(j.status) + (j.elapsed_s ? ' (' + j.elapsed_s + 'с)' : '');
     const sm = document.createElement('div');
     sm.style.cssText = 'font-size:12.5px;opacity:.9;white-space:pre-wrap;margin-top:4px';
     sm.textContent = j.summary || j.error || '';
@@ -1628,7 +1878,7 @@ function officeCreate() {{
   document.getElementById('offSheetWrap').classList.toggle('hidden', !isSheet);
   document.getElementById('offDoc').classList.toggle('hidden', isSheet);
   if (isSheet) {{ _offRows = [['Колонка A', 'Колонка B', 'Сумма'], ['10', '20', '=SUM(A2:B2)']]; _renderGrid(); }}
-  else {{ document.getElementById('offDoc').value = '# ' + nm + '\n\n'; }}
+  else {{ document.getElementById('offDoc').value = '# ' + nm + '\\n\\n'; }}
   document.getElementById('offNote').textContent = 'Новый файл: ' + nm + ' (нажмите Сохранить)';
 }}
 function officeAddRow() {{ _offRows.push(new Array(_offRows[0]?.length || 4).fill('')); _renderGrid(); }}
@@ -1727,7 +1977,8 @@ async function loadSharedFiles() {{
     del.textContent = 'Удалить';
     del.className = 'danger';
     del.onclick = async () => {{ await api('/api/share/delete', {{name: f.name}}); loadSharedFiles(); }};
-    btns.appendChild(dl); btns.appendChild(tg); btns.appendChild(del);
+    btns.appendChild(dl);
+    if (!PAIRED) {{ btns.appendChild(tg); btns.appendChild(del); }}
     row.appendChild(meta); row.appendChild(btns);
     box.appendChild(row);
   }});
@@ -1750,7 +2001,7 @@ async function uploadSharedFile() {{
       if (r.ok) {{ inp.value = ''; loadSharedFiles(); }}
       return;
     }}
-    const uid = 'u_' + Date.now();
+    const uid = rid();
     const total = Math.ceil(b64.length / CHUNK);
     for (let i = 0; i < total; i++) {{
       note.textContent = 'Передача чанка ' + (i + 1) + '/' + total + '…';
@@ -1769,6 +2020,10 @@ async function uploadSharedFile() {{
 
 // ---------- Инициализация и поллинг событий ----------
 (async function() {{
+  if (PAIRED) {{
+    document.getElementById('status').textContent = '📱 Подключено по QR';
+    return;
+  }}
   const d = await apiGet('/api/hardware?ua=' + encodeURIComponent(navigator.userAgent) + '&width=' + window.innerWidth);
   profile = d.profile || profile;
   document.getElementById('status').textContent =
@@ -1776,6 +2031,7 @@ async function uploadSharedFile() {{
 }})();
 
 (async function() {{
+  if (PAIRED) return;
   const d = await apiGet('/api/quick');
   const box = document.getElementById('quick');
   (d.quick || []).forEach(q => {{
@@ -1786,6 +2042,7 @@ async function uploadSharedFile() {{
 }})();
 
 (async function() {{
+  if (PAIRED) return;
   const d = await apiGet('/api/actions');
   const box = document.getElementById('actions');
   box.innerHTML = '';
@@ -2129,11 +2386,24 @@ async function requestRemoteProactive() {{
 
 // ---------- Устойчивый live-polling с exponential backoff ----------
 let _pollBackoffMs = 4000;
+let _pairedPollFailures = 0;
 async function pollEventsLoop() {{
   try {{
-    const c = await apiGet('/api/confirms');
-    renderConfirms(c.items || []);
-    const ev = await apiGet('/api/events?since=' + _lastEvTs);
+    if (!PAIRED) {{
+      const c = await apiGet('/api/confirms');
+      renderConfirms(c.items || []);
+    }}
+    const response = await fetch('/api/events?since=' + _lastEvTs, {{headers: _authHdr()}});
+    if (!response.ok) {{
+      if (response.status < 500) {{
+        _pairedPollFailures = 0;
+        _pollBackoffMs = 16000;
+        return;
+      }}
+      throw new Error('poll failed: ' + response.status);
+    }}
+    const ev = await response.json();
+    _pairedPollFailures = 0;
     (ev.events || []).forEach(it => {{
       _lastEvTs = Math.max(_lastEvTs, Number(it.ts || 0));
       if (it.type === 'notify.show') addLog('🔔 ' + it.title + ': ' + it.text, 'sys');
@@ -2146,8 +2416,13 @@ async function pollEventsLoop() {{
     _pollBackoffMs = Math.min(16000, _pollBackoffMs * 2);
     const dot = document.querySelector('.dot');
     if (dot) dot.style.background = 'var(--warn)';
+    if (PAIRED && ++_pairedPollFailures === 2 && window.NoahAndroid
+        && typeof window.NoahAndroid.reconnectPairedTransport === 'function') {{
+      window.NoahAndroid.reconnectPairedTransport();
+    }}
+  }} finally {{
+    setTimeout(pollEventsLoop, _pollBackoffMs);
   }}
-  setTimeout(pollEventsLoop, _pollBackoffMs);
 }}
 setTimeout(pollEventsLoop, 2500);
 </script>
@@ -2163,6 +2438,13 @@ class _Handler(BaseHTTPRequestHandler):
     def _token_ok(self, parsed, *, allow_app_cookie: bool = False, allow_app_ptok: bool = False) -> bool:
         import hmac
         tok = self.headers.get("X-Noah-Token") or ""
+        q = parse_qs(parsed.query)
+        mobile_token = tok or (q.get("token", [""])[0] if parsed.path == "/" else "")
+        if mobile_token and self.state.mobile_pairing.accepts(mobile_token):
+            if not mobile_route_allowed(self.command, parsed.path):
+                return False
+            self._paired_mobile_token = mobile_token
+            return True
         if tok:
             return hmac.compare_digest(tok, self.state._token)
         auth = str(self.headers.get("Authorization") or "").strip()
@@ -2309,6 +2591,8 @@ class _Handler(BaseHTTPRequestHandler):
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        if self.path.startswith(("/api/mobile-pairing/", "/api/mobile-screen/")):
+            self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -2320,6 +2604,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -2380,7 +2665,19 @@ class _Handler(BaseHTTPRequestHandler):
             if not self._token_ok(parsed):
                 self._json(401, {"error": "токен обязателен"})
                 return
-            self._html(200, _html_page(self.state._token))
+            mobile = getattr(self, "_paired_mobile_token", "")
+            transport = None
+            if mobile and self.headers.get("X-Noah-Via") == "relay":
+                transport = {"relayKey": self.headers.get("X-Relay-Key", ""),
+                             "node": self.headers.get("X-Noah-Node", ""),
+                             "device": self.headers.get("X-Noah-Device-Id", "")}
+            page = _html_page(mobile or self.state._token, paired=bool(mobile), transport=transport)
+            if mobile:
+                page = page.replace("</head>", "<style>"
+                    ".tabs button:not(#tab-btn-chat):not(#tab-btn-sync):not(#tab-btn-share),"
+                    "#sync-tab .card:not(:first-child),#sync-tab .card:first-child > .row"
+                    "{display:none}</style></head>", 1)
+            self._html(200, page)
             return
         if parsed.path == "/office":
             if not self._token_ok(parsed):
@@ -2414,6 +2711,9 @@ class _Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/status":
             if not self._token_ok(parsed):
                 self._json(401, {"error": "токен"})
+                return
+            if getattr(self, "_paired_mobile_token", ""):
+                self._json(200, {"ok": True, "core": self.state.bus.connected})
                 return
             q = parse_qs(parsed.query)
             probe = q.get("probe", ["0"])[0].strip().lower() in ("1", "true", "yes", "on")
@@ -2481,6 +2781,26 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             q = parse_qs(parsed.query)
             sid = q.get("session", [""])[0]
+            if getattr(self, "_paired_mobile_token", ""):
+                from noah.remote_live import collect_pc_monitor
+
+                sessions = list_chat_sessions(limit=25)
+                cur = sid or (sessions[0]["session"] if sessions else "")
+                monitor = collect_pc_monitor()
+                relay = get_relay_status()
+                self._json(200, {
+                    "ok": True,
+                    "sessions": sessions,
+                    "active_session": cur,
+                    "history": get_session_messages(cur, limit=120) if cur else [],
+                    "screen_allowed": self.state.mobile_pairing.screen_allowed(self._paired_mobile_token),
+                    "control_allowed": self.state.mobile_pairing.screen_allowed(self._paired_mobile_token, control=True),
+                    "monitor": {key: monitor[key] for key in (
+                        "cpu_pct", "ram_used_gb", "ram_total_gb", "disk_free_gb", "local_model"
+                    ) if key in monitor},
+                    "relay": {key: bool(relay.get(key)) for key in ("configured", "connected")},
+                })
+                return
             self._json(200, collect_full_sync(
                 pending_confirms=self.state.list_confirms(),
                 relay_status=get_relay_status(),
@@ -2549,7 +2869,57 @@ class _Handler(BaseHTTPRequestHandler):
                 since = float(q.get("since", ["0"])[0] or 0.0)
             except ValueError:
                 since = 0.0
-            self._json(200, {"ok": True, "events": self.state.events_since(since)})
+            events = [] if getattr(self, "_paired_mobile_token", "") else self.state.events_since(since)
+            self._json(200, {"ok": True, "events": events})
+            return
+        if parsed.path == "/api/mobile-screen/ice":
+            if not self._token_ok(parsed):
+                self._json(401, {"ok": False})
+                return
+            if not self.state.mobile_pairing.screen_allowed(getattr(self, "_paired_mobile_token", "")):
+                self._json(403, {"ok": False, "message": "Требуется QR с разрешением на экран."})
+                return
+            if self.headers.get("X-Noah-Via") != "relay":
+                self._json(200, {"ok": True, "iceServers": [], "iceTransportPolicy": "all"})
+                return
+            from noah.remote.screen_turn import screen_turn_from_env
+            turn = screen_turn_from_env() if self.client_address[0] == "127.0.0.1" else None
+            identity = self.state.mobile_pairing.screen_turn_identity(self._paired_mobile_token)
+            if turn is None or identity is None:
+                self._json(409, {"ok": False, "message": "Для экрана вне локальной сети укажите TURN-сервер в настройках запуска Ноя на ПК."})
+                return
+            self._json(200, {"ok": True, "iceServers": [turn.ice_server(identity)], "iceTransportPolicy": "relay"})
+            return
+        if parsed.path == "/api/mobile-screen":
+            if not self._token_ok(parsed):
+                self._json(401, {"ok": False})
+                return
+            mobile = getattr(self, "_paired_mobile_token", "")
+            pairing = self.state.mobile_pairing
+            if not pairing.screen_allowed(mobile):
+                self._json(403, {"ok": False})
+                return
+            if parsed.query:
+                self._json(400, {"ok": False})
+                return
+            if not pairing.screen_allowed(mobile, capture=True):
+                self._json(429 if pairing.screen_allowed(mobile) else 403, {"ok": False})
+                return
+            try:
+                payload = capture_mobile_screen()
+            except Exception:
+                self._json(503, {"ok": False, "message": "Экран ПК недоступен."})
+                return
+            if not pairing.screen_allowed(mobile):
+                self._json(403, {"ok": False})
+                return
+            self.send_response(200)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
             return
         if parsed.path == "/api/screenshot":
             if not self._token_ok(parsed):
@@ -2801,7 +3171,7 @@ class _Handler(BaseHTTPRequestHandler):
             if not self._token_ok(parsed):
                 self._json(401, {"error": "токен"})
                 return
-            self._json(200, {"ok": True, "files": list_shared_files()})
+            self._json(200, {"ok": True, "files": list_shared_files(skip_links=bool(getattr(self, "_paired_mobile_token", "")))})
             return
         if parsed.path.startswith("/api/share/"):
             if not self._token_ok(parsed):
@@ -2813,15 +3183,38 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(404, {"error": err or "файл не найден"})
                 return
             target = _share_dir() / clean_name
-            if not target.is_file():
+            if not target.is_file() or (getattr(self, "_paired_mobile_token", "") and (target.is_symlink() or target.resolve().parent != target.parent.resolve())):
                 self._json(404, {"error": "файл не найден"})
                 return
             self._send_file_bytes(target)
             return
         self._json(404, {"error": "нет такого пути"})
 
+    def _exchange_mobile_pairing(self) -> None:
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+            if not 1 <= n <= 512:
+                raise ValueError("invalid body size")
+            body = json.loads(self.rfile.read(n).decode("utf-8"))
+            if not isinstance(body, dict):
+                raise ValueError("invalid body")
+        except (ValueError, OSError):
+            self._json(400, {"ok": False, "error": "Неверный запрос подключения."})
+            return
+        token = self.state.mobile_pairing.exchange(body.get("code"))
+        if token is None:
+            self._json(403, {"ok": False, "error": "Код недействителен. Создайте новый QR на ПК."})
+            return
+        self._json(200, {"ok": True, "token": token})
+
     def do_POST(self):  # noqa: N802
         parsed = urlparse(self.path)
+        if parsed.path == "/api/mobile-pairing/exchange":
+            if self.headers.get("X-Noah-Via"):
+                self._json(403, {"ok": False, "error": "Первичное подключение доступно только в LAN."})
+                return
+            self._exchange_mobile_pairing()
+            return
         if not self._token_ok(parsed):
             if parsed.path.startswith("/v1/"):
                 self._openai_error(401, "Invalid Noah API key", error_type="authentication_error",
@@ -2844,6 +3237,10 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "отрицательный Content-Length"})
             return
         max_body = MAX_OPENAI_REQUEST_BYTES if parsed.path == "/v1/chat/completions" else 40 * 1024 * 1024
+        if getattr(self, "_paired_mobile_token", "") and parsed.path in ("/api/share/upload", "/api/share/chunk"):
+            max_body = 512 * 1024
+        if parsed.path == "/api/mobile-screen/offer":
+            max_body = 16 * 1024
         if n > max_body:
             if parsed.path.startswith("/v1/"):
                 self._openai_error(413, "Request body is too large",
@@ -2861,6 +3258,83 @@ class _Handler(BaseHTTPRequestHandler):
                 self._openai_error(400, "Request body must be valid UTF-8 JSON")
             else:
                 self._json(400, {"error": "плохой JSON"})
+            return
+
+        if parsed.path == "/api/mobile-screen/offer":
+            turn = None
+            if self.headers.get("X-Noah-Via"):
+                from noah.remote.screen_turn import screen_turn_from_env
+                if self.headers.get("X-Noah-Via") == "relay" and self.client_address[0] == "127.0.0.1":
+                    turn = screen_turn_from_env()
+                if turn is None:
+                    self._json(409, {"ok": False, "message": "Для экрана вне локальной сети укажите TURN-сервер в настройках запуска Ноя на ПК."})
+                    return
+            token = getattr(self, "_paired_mobile_token", "")
+            pairing = self.state.mobile_pairing
+            if not pairing.screen_allowed(token):
+                self._json(403, {"ok": False, "message": "Требуется QR с разрешением на просмотр экрана."})
+                return
+            if not isinstance(body, dict) or not isinstance(body.get("sdp"), str):
+                self._json(400, {"ok": False, "message": "Некорректный запрос WebRTC."})
+                return
+            control = body.get("control") is True
+            if control and not pairing.screen_allowed(token, control=True):
+                self._json(403, {"ok": False, "message": "Требуется отдельный QR для управления ПК."})
+                return
+            try:
+                answer = self.state.screen_rtc.answer(body["sdp"], self.client_address[0],
+                                                      lambda: pairing.screen_allowed(token),
+                                                      (lambda: pairing.screen_allowed(token, control=True)) if control else None,
+                                                      turn=turn)
+            except Exception:
+                self._json(409, {"ok": False, "message": "Не удалось согласовать прямое подключение WebRTC."})
+                return
+            self._json(200, answer)
+            return
+
+        if parsed.path in ("/api/mobile-pairing/issue", "/api/mobile-pairing/revoke", "/api/mobile-pairing/revoke-screen"):
+            import hmac
+            if (self.client_address[0] != "127.0.0.1"
+                    or self.headers.get("X-Noah-Via")
+                    or not hmac.compare_digest(self.headers.get("X-Noah-Token", ""), self.state._token)):
+                self._json(403, {"ok": False, "error": "Требуется доступ с ПК Ноя."})
+                return
+            if parsed.path.endswith("/revoke-screen"):
+                self.state.mobile_pairing.revoke_screen()
+                self._json(200, {"ok": True})
+                return
+            if parsed.path.endswith("/revoke"):
+                self.state.mobile_pairing.revoke_all()
+                self._json(200, {"ok": True})
+                return
+            from ipaddress import IPv4Address, IPv4Network
+            networks = tuple(IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+            hosts = [host for host in lan_ip_candidates() if ":" not in host
+                     and any(IPv4Address(host) in network for network in networks)]
+            if not hosts:
+                self._json(409, {"ok": False, "error": "Не найден LAN-адрес ПК. Подключитесь к Wi-Fi или Ethernet."})
+                return
+            screen = isinstance(body, dict) and body.get("screen") is True
+            control = isinstance(body, dict) and body.get("control") is True
+            screen = screen or control
+            code, seconds = self.state.mobile_pairing.issue(screen=screen, control=control)
+            fields = {"pair": code, "lan": f"{hosts[0]}:{self.server.server_port}"}
+            from noah.remote.relay_client import external_api_relay_base
+            with _STATE_LOCK:
+                relay = _ACTIVE_RELAY
+            if (relay is not None and relay.mobile_pairing is self.state.mobile_pairing
+                    and not relay.require_trusted_device and not relay.trusted_devices):
+                base = external_api_relay_base(relay.raw_url)
+                # The mobile web UI uses origin-relative API paths.
+                if (base and not urlparse(base).path and len(relay.node_id) <= 128
+                        and all(33 <= ord(c) <= 126 for c in relay.client_key)):
+                    candidate = {**fields, "relay": base, "node": relay.node_id}
+                    if relay.client_key:
+                        candidate["rk"] = relay.client_key
+                    if len(urlencode(candidate)) <= 900:
+                        fields = candidate
+            uri = "noah://connect?" + urlencode(fields)
+            self._json(200, {"ok": True, "uri": uri, "expires_in": seconds, "via_relay": "relay" in fields, "screen": screen, "control": control})
             return
 
         if parsed.path == "/api/keys":
@@ -2945,6 +3419,9 @@ class _Handler(BaseHTTPRequestHandler):
                     self.state.bus.send({"type": "chat.open_session", "session": sid, "switch": True})
                 self._json(200, {"ok": True, "session": sid, "messages": get_session_messages(sid)})
                 return
+            if act == "delete" and getattr(self, "_paired_mobile_token", ""):
+                self._json(403, {"ok": False, "error": "Удаление доступно на ПК."})
+                return
             if act == "delete" and sid:
                 n_del = delete_chat_session(sid)
                 if self.state.bus.connected:
@@ -3005,13 +3482,19 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             if sync_wait_s != sync_wait_s:  # NaN
                 sync_wait_s = 0.0
-            job = start_heavy_job(
-                kind=kind,
-                prompt=str(body.get("prompt") or ""),
-                params=body.get("params") if isinstance(body.get("params"), dict) else {},
-                confirmed=_strict_bool(body.get("confirmed"), default=False),
-                sync_wait_s=max(0.0, min(25.0, sync_wait_s)),
-            )
+            try:
+                job = start_heavy_job(
+                    kind=kind,
+                    prompt=str(body.get("prompt") or ""),
+                    params=body.get("params") if isinstance(body.get("params"), dict) else {},
+                    confirmed=_strict_bool(body.get("confirmed"), default=False),
+                    sync_wait_s=max(0.0, min(25.0, sync_wait_s)),
+                    request_id=body.get("request_id"),
+                    request_scope=self.state.heavy_request_scope,
+                )
+            except HeavyJobRequestError as exc:
+                self._json(exc.status, {"ok": False, "error": str(exc)})
+                return
             self._json(200, {"ok": True, **job})
             return
         if parsed.path == "/api/action":
@@ -3337,7 +3820,7 @@ class _Handler(BaseHTTPRequestHandler):
             if not ok_name:
                 self._json(400, {"ok": False, "message": err})
                 return
-            if len(list_shared_files()) >= MAX_SHARE_FILES:
+            if len(list_shared_files(skip_links=bool(getattr(self, "_paired_mobile_token", "")))) >= MAX_SHARE_FILES:
                 self._json(400, {"ok": False, "message": f"Лимит папки обмена ({MAX_SHARE_FILES} файлов)."})
                 return
             if "content_b64" in body and body.get("content_b64") is not None:
@@ -3355,7 +3838,21 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(413, {"ok": False, "message": "Файл больше 25 МБ."})
                 return
             target = _share_dir() / clean_name
-            target.write_bytes(raw)
+            if getattr(self, "_paired_mobile_token", ""):
+                if len(raw) > 360 * 1024:
+                    self._json(413, {"ok": False, "message": "Лимит QR-сессии: 360 КБ на файл."})
+                    return
+                try:
+                    with target.open("xb") as stream:
+                        stream.write(raw)
+                except FileExistsError:
+                    self._json(409, {"ok": False, "message": "Файл с таким именем уже существует."})
+                    return
+                except OSError:
+                    self._json(500, {"ok": False, "message": "Не удалось сохранить файл."})
+                    return
+            else:
+                target.write_bytes(raw)
             self._json(200, {
                 "ok": True,
                 "name": clean_name,
@@ -3370,6 +3867,7 @@ class _Handler(BaseHTTPRequestHandler):
             except (ValueError, TypeError):
                 self._json(400, {"ok": False, "message": "Некорректные значения seq/total."})
                 return
+            mobile = getattr(self, "_paired_mobile_token", "")
             res = save_share_chunk(
                 upload_id=str(body.get("upload_id") or ""),
                 name=str(body.get("name") or ""),
@@ -3377,6 +3875,7 @@ class _Handler(BaseHTTPRequestHandler):
                 total=total,
                 data_b64=str(body.get("data_b64") or ""),
                 max_bytes=MAX_SHARE_BYTES,
+                **({"mobile_scope": hashlib.sha256(mobile.encode("ascii")).hexdigest()} if mobile else {}),
             )
             self._json(200 if res.get("ok") else 400, res)
             return
@@ -3537,6 +4036,8 @@ class RemoteServer:
             self._http.shutdown()
             self._http.server_close()
             self._http = None
+        self.state.mobile_pairing.revoke_all()
+        self.state.screen_rtc.stop()
         self.state.stop()
 
 

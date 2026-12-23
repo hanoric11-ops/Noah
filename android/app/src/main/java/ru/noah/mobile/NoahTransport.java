@@ -248,6 +248,112 @@ final class NoahTransport {
         return sb.toString();
     }
 
+    static final class PairingQr {
+        final String host;
+        final String code;
+        final String relay, node, relayKey;
+
+        PairingQr(String host, String code, String relay, String node, String relayKey) {
+            this.host = host;
+            this.code = code;
+            this.relay = relay;
+            this.node = node;
+            this.relayKey = relayKey;
+        }
+    }
+
+    static boolean sameOrigin(String expected, String target) {
+        try {
+            URI a = new URI(expected), b = new URI(target);
+            String scheme = a.getScheme();
+            if (!("https".equals(scheme) || "http".equals(scheme))
+                    || !scheme.equalsIgnoreCase(b.getScheme()) || a.getHost() == null
+                    || !a.getHost().equalsIgnoreCase(b.getHost()) || b.getUserInfo() != null) return false;
+            int defaultPort = "https".equals(scheme) ? 443 : 80;
+            return (a.getPort() == -1 ? defaultPort : a.getPort())
+                    == (b.getPort() == -1 ? defaultPort : b.getPort());
+        } catch (java.net.URISyntaxException e) {
+            return false;
+        }
+    }
+
+    static PairingQr parsePairingQr(String raw) {
+        if (raw == null || raw.length() > 1024) return null;
+        try {
+            URI uri = new URI(raw.trim());
+            if (!"noah".equals(uri.getScheme()) || !"connect".equals(uri.getAuthority())
+                    || !"".equals(uri.getPath()) || uri.getFragment() != null || uri.getRawQuery() == null) return null;
+            String code = null, host = null, relay = null, node = null, relayKey = null;
+            for (String param : uri.getRawQuery().split("&")) {
+                String[] parts = param.split("=", 2);
+                if (parts.length != 2) return null;
+                if ("pair".equals(parts[0]) && code == null) code = parts[1];
+                else if ("lan".equals(parts[0]) && host == null) host = URLDecoder.decode(parts[1], "UTF-8");
+                else if ("relay".equals(parts[0]) && relay == null) relay = URLDecoder.decode(parts[1], "UTF-8");
+                else if ("node".equals(parts[0]) && node == null) node = URLDecoder.decode(parts[1], "UTF-8");
+                else if ("rk".equals(parts[0]) && relayKey == null) relayKey = URLDecoder.decode(parts[1], "UTF-8");
+                else return null;
+            }
+            if (relay != null) {
+                URI endpoint = new URI(relay);
+                if (!"https".equals(endpoint.getScheme()) || endpoint.getHost() == null
+                        || endpoint.getPort() == 0 || endpoint.getPort() > 65535
+                        || endpoint.getUserInfo() != null || endpoint.getFragment() != null
+                        || endpoint.getQuery() != null || !"".equals(endpoint.getPath())
+                        || node == null || node.isEmpty() || node.length() > 128) return null;
+                if (relayKey != null && relayKey.chars().anyMatch(c -> c < 33 || c > 126)) return null;
+            } else if (node != null || relayKey != null) return null;
+            if (code == null || !code.matches("[A-Za-z0-9_-]{43}") || host == null
+                    || !host.matches("(?:[0-9]{1,3}\\.){3}[0-9]{1,3}:[0-9]{1,5}")) return null;
+            String[] address = host.split(":");
+            String[] octets = address[0].split("\\.");
+            int[] ip = new int[4];
+            for (int i = 0; i < 4; i++) {
+                ip[i] = Integer.parseInt(octets[i]);
+                if (ip[i] > 255 || !Integer.toString(ip[i]).equals(octets[i])) return null;
+            }
+            int port = Integer.parseInt(address[1]);
+            if (port < 1 || port > 65535 || !(ip[0] == 10 || (ip[0] == 172 && ip[1] >= 16 && ip[1] <= 31)
+                    || (ip[0] == 192 && ip[1] == 168))) return null;
+            return new PairingQr(address[0] + ":" + port, code, relay == null ? "" : relay,
+                    node == null ? "default" : node, relayKey == null ? "" : relayKey);
+        } catch (Exception invalid) {
+            return null;
+        }
+    }
+
+    static String exchangePairingQr(PairingQr qr) throws Exception {
+        HttpURLConnection connection = (HttpURLConnection) new URL("http://" + qr.host
+                + "/api/mobile-pairing/exchange").openConnection(java.net.Proxy.NO_PROXY);
+        try {
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(5000);
+            connection.setReadTimeout(5000);
+            connection.setRequestMethod("POST");
+            connection.setRequestProperty("Content-Type", "application/json");
+            connection.setDoOutput(true);
+            byte[] body = new JSONObject().put("code", qr.code).toString().getBytes(StandardCharsets.UTF_8);
+            connection.setFixedLengthStreamingMode(body.length);
+            try (java.io.OutputStream out = connection.getOutputStream()) { out.write(body); }
+            if (connection.getResponseCode() != 200) throw new java.io.IOException("Код не принят ПК.");
+            try (InputStream in = connection.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[512];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    if (out.size() + n > 2048) throw new java.io.IOException("Неверный ответ ПК.");
+                    out.write(buf, 0, n);
+                }
+                JSONObject result = new JSONObject(out.toString("UTF-8"));
+                String token = result.optString("token", "");
+                if (!result.optBoolean("ok") || !token.matches("nm_[A-Za-z0-9_-]{43}"))
+                    throw new java.io.IOException("Неверный ответ ПК.");
+                return token;
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
     static ConnectConfig parseConnectConfig(String rawText) {
         if (rawText == null) {
             return null;
@@ -296,7 +402,7 @@ final class NoahTransport {
                         case "tg_chat_id" -> "tg_chat";
                         default -> k;
                     };
-                    if (!seen.add(field)) {
+                    if ("pair".equals(field) || !seen.add(field)) {
                         return null;
                     }
                     switch (field) {

@@ -84,6 +84,9 @@
 - **faster-whisper**, **CTranslate2** — MIT License (в сборках `Noah.exe` модуль PyAV / GPL-FFmpeg `av` явно исключён флагом `--exclude-module av`, используется только собственный WAV/PCM декодер Ноя)
 - **sounddevice**, **mss**, **python-docx**, **openpyxl**, **python-pptx**, **pycaw**, **comtypes** — MIT License (`LICENSES/MIT.txt`)
 - **Pillow** — Historical Permission Notice and Disclaimer (HPND / MIT-CMU)
+- **PyAV** — BSD-3-Clause; видеокадры и кодеки для прямого эфира через FFmpeg. Нативные библиотеки в колёсах PyAV имеют отдельные лицензии; см. уведомления поставки [PyAV](https://github.com/PyAV-Org/PyAV).
+- **aiortc** — BSD-3-Clause; прямой транспорт WebRTC. Источник: [aiortc](https://github.com/aiortc/aiortc).
+- **pynput** — LGPL-3.0; ввод мыши и клавиатуры при явно разрешённом управлении ПК. Источник: [pynput](https://github.com/moses-palmer/pynput).
 - **NumPy** — BSD-3-Clause (и совместимые компоненты 0BSD/MIT/Zlib/CC0) (`LICENSES/BSD-3-Clause.txt`)
 - **websockets**, **psutil**, **send2trash**, **pypdf**, **idna**, **lxml**, **Jinja2**, **MarkupSafe** — BSD-3-Clause (`LICENSES/BSD-3-Clause.txt`)
 - **Pygments**, **xlsxwriter** — BSD-2-Clause
@@ -95,7 +98,8 @@
 
 ## 4. Компоненты Android (`android/`)
 
-- Приложение `NoahMobile` (`android/app/`) написано на стандартном Android SDK без включения сторонних бинарных SDK-зависимостей в APK.
+- **ZXing Android Embedded 4.3.0** и зависимость **ZXing Core** — Apache-2.0; локальное сканирование QR в NoahMobile, без сервиса распознавания. Источники: [journeyapps/zxing-android-embedded](https://github.com/journeyapps/zxing-android-embedded), [zxing/zxing](https://github.com/zxing/zxing). Для пакета проверить и включить notices всех фактически упакованных зависимостей.
+- **python-qrcode 8.x** — BSD-3-Clause; формирование QR в настольной панели. Источник: [lincolnloop/python-qrcode](https://github.com/lincolnloop/python-qrcode).
 - **JSON-java (`org.json`)** (только unit-тесты) — Public Domain / JSON License
 - **JUnit 4** (только unit-тесты) — Eclipse Public License 1.0
 

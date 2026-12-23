@@ -101,6 +101,13 @@ class _PanelBusCoreStateHandlersMixin:
         QTimer.singleShot(600, self._maybe_offer_wizard)
 
     def _handle_bus_profile_changed(self, msg: dict, mtype: str) -> None:
+        if msg.get("busy"):
+            if hasattr(self, "cb_profile"):
+                previous = self.cb_profile.blockSignals(True)
+                self.cb_profile.setCurrentText(self._profile_v)
+                self.cb_profile.blockSignals(previous)
+            self._toast(APP_NAME, str(msg.get("message") or ""), 5000)
+            return
         previous_profile = self._profile_v
         self.cfg = cfgmod.load()   # v0.9.18: конфиг пишется ядром — перечитываем
         self._set_profile(msg.get("profile"), msg.get("known"),
@@ -243,6 +250,7 @@ class _PanelBusCoreStateHandlersMixin:
     def _handle_bus_profiles_edited(self, msg: dict, mtype: str) -> None:
         ok = bool(msg.get("ok"))
         if ok:
+            self._update_aurora_pin_profile(str(msg.get("old") or ""), str(msg.get("new") or ""))
             self.cfg = cfgmod.load()
             if msg.get("known"):
                 self._profiles_known = [str(k) for k in msg["known"]]
@@ -268,6 +276,8 @@ class _PanelBusCoreStateHandlersMixin:
 
     def _handle_bus_profiles_deleted(self, msg: dict, mtype: str) -> None:
         ok = bool(msg.get("ok"))
+        if ok:
+            self._update_aurora_pin_profile(str(msg.get("name") or ""))
         self.cfg = cfgmod.load()
         if msg.get("known"):
             self._profiles_known = [str(k) for k in msg["known"]]
