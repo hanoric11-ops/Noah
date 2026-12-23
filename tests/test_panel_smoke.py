@@ -2990,9 +2990,14 @@ def test_mobile_qr_control_from_settings_redeems_and_revokes_live_server(panel, 
             token = json.loads(response.content)["token"]
             assert post(path, {"code": code}).status_code == 403
             assert server.state.mobile_pairing.screen_allowed(token, control=True)
+            def permissions():
+                return client.get(base + "/api/events", headers={"X-Noah-Token": token}, timeout=3).json()
+
+            assert permissions() == {"ok": True, "events": [], "screen_allowed": True, "control_allowed": True}
             assert post("/api/share/upload", {"name": "sandbox.txt", "text": "fixture"}, token).status_code == 200
             buttons["Остановить экран и управление"].click()
             assert not server.state.mobile_pairing.screen_allowed(token)
+            assert permissions() == {"ok": True, "events": [], "screen_allowed": False, "control_allowed": False}
             assert post("/api/chat", {"text": "sandbox"}, token).status_code == 200
             file = client.get(base + "/api/share/sandbox.txt", headers={"X-Noah-Token": token}, timeout=3)
             assert file.status_code == 200 and file.text == "fixture"

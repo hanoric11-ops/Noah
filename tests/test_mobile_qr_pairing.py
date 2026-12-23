@@ -88,7 +88,9 @@ def test_mobile_qr_loopback_has_no_owner_token_and_only_mobile_routes(monkeypatc
         }
         assert json.loads(request("/api/sync", token="fixture-owner-token")[1])["memory"] == "owner-only"
         server.state.push_event({"type": "notify.show", "text": "owner-only"})
-        assert json.loads(request("/api/events", token=token)[1])["events"] == []
+        assert json.loads(request("/api/events", token=token)[1]) == {
+            "ok": True, "events": [], "screen_allowed": False, "control_allowed": False,
+        }
         assert "owner-only" in request("/api/events", token="fixture-owner-token")[1]
         assert request("/api/chat", token=token, body={"text": "fixture"})[0] == 200
         for path in ("/api/keys", "/api/pairing", "/v1/models", "/api/screenshot", "/api/monitor"):
@@ -181,6 +183,8 @@ const assert = require('node:assert/strict');
 const PAIRED = true;
 const _authHdr = () => ({});
 const document = {querySelector: () => null};
+let _mobileAccessRequested = 0, accessUpdates = 0;
+function applyMobileScreenAccess(_ev, request) { assert.equal(request, _mobileAccessRequested); accessUpdates++; }
 let _lastEvTs = 0, reconnects = 0, scheduled = 0, result = 200;
 const window = {NoahAndroid: {reconnectPairedTransport: () => reconnects++}};
 function setTimeout(_fn, _delay) { scheduled++; }
@@ -207,6 +211,7 @@ let _pollBackoffMs = 4000;
   await pollEventsLoop();
   assert.equal(reconnects, 1);
   assert.equal(scheduled, 7);
+  assert.equal(accessUpdates, 1);
 })().catch(e => { console.error(e); process.exitCode = 1; });
 '''
     subprocess.run([node, "-e", harness], check=True, capture_output=True, text=True)

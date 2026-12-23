@@ -1520,7 +1520,27 @@ document.addEventListener('visibilitychange', () => {{
   if (document.hidden && _liveVideo) stopMobileVideo();
 }});
 
+let _mobileAccessRequested = 0;
+let _mobileAccessApplied = 0;
+function applyMobileScreenAccess(d, request) {{
+  if (!PAIRED || typeof d.screen_allowed !== 'boolean' || request < _mobileAccessApplied) return;
+  _mobileAccessApplied = request;
+  _mobileInputAllowed = d.control_allowed === true;
+  const screen = document.getElementById('mobileScreen');
+  const revoked = document.getElementById('mobileScreenRevoked');
+  const allowed = d.screen_allowed === true;
+  if (allowed) {{
+    revoked.classList.add('hidden');
+    document.getElementById('mobileScreenScope').textContent = _mobileInputAllowed ? 'Экран и управление' : 'Только просмотр';
+  }} else if (!screen.classList.contains('hidden')) {{
+    revoked.classList.remove('hidden');
+    if (_liveVideo) stopMobileVideo();
+  }}
+  screen.classList.toggle('hidden', !allowed);
+}}
+
 async function loadSyncSnapshot() {{
+  const accessRequest = ++_mobileAccessRequested;
   try {{
     const d = await apiGet('/api/sync?session=' + encodeURIComponent(_curSession || ''));
     if (!d.ok) return;
@@ -1567,18 +1587,7 @@ async function loadSyncSnapshot() {{
     }});
 
     if (PAIRED) {{
-      _mobileInputAllowed = d.control_allowed === true;
-      const screen = document.getElementById('mobileScreen');
-      const revoked = document.getElementById('mobileScreenRevoked');
-      const allowed = d.screen_allowed === true;
-      if (allowed) {{
-        revoked.classList.add('hidden');
-        document.getElementById('mobileScreenScope').textContent = _mobileInputAllowed ? 'Экран и управление' : 'Только просмотр';
-      }} else if (!screen.classList.contains('hidden')) {{
-        revoked.classList.remove('hidden');
-        if (_liveVideo) stopMobileVideo();
-      }}
-      screen.classList.toggle('hidden', !allowed);
+      applyMobileScreenAccess(d, accessRequest);
       return;
     }}
 
@@ -2418,7 +2427,8 @@ async function pollEventsLoop() {{
       const c = await apiGet('/api/confirms');
       renderConfirms(c.items || []);
     }}
-    const response = await fetch('/api/events?since=' + _lastEvTs, {{headers: _authHdr()}});
+    const accessRequest = ++_mobileAccessRequested;
+    const response = await fetch('/api/events?since=' + _lastEvTs, {{headers: _authHdr(), cache: 'no-store'}});
     if (!response.ok) {{
       if (response.status < 500) {{
         _pairedPollFailures = 0;
@@ -2428,6 +2438,7 @@ async function pollEventsLoop() {{
       throw new Error('poll failed: ' + response.status);
     }}
     const ev = await response.json();
+    applyMobileScreenAccess(ev, accessRequest);
     _pairedPollFailures = 0;
     (ev.events || []).forEach(it => {{
       _lastEvTs = Math.max(_lastEvTs, Number(it.ts || 0));
@@ -2895,8 +2906,14 @@ class _Handler(BaseHTTPRequestHandler):
                 since = float(q.get("since", ["0"])[0] or 0.0)
             except ValueError:
                 since = 0.0
-            events = [] if getattr(self, "_paired_mobile_token", "") else self.state.events_since(since)
-            self._json(200, {"ok": True, "events": events})
+            mobile = getattr(self, "_paired_mobile_token", "")
+            if mobile:
+                pairing = self.state.mobile_pairing
+                self._json(200, {"ok": True, "events": [],
+                                 "screen_allowed": pairing.screen_allowed(mobile),
+                                 "control_allowed": pairing.screen_allowed(mobile, control=True)})
+            else:
+                self._json(200, {"ok": True, "events": self.state.events_since(since)})
             return
         if parsed.path == "/api/mobile-screen/ice":
             if not self._token_ok(parsed):
