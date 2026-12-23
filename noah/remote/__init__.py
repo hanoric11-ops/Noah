@@ -800,6 +800,12 @@ input[type=text]:focus,textarea:focus,select:focus{{outline:none;border-color:va
 #quick{{display:flex;flex-wrap:wrap;gap:7px}}
 #quick button,.pill{{padding:7px 13px;border:1px solid var(--border);border-radius:18px;background:rgba(15,23,42,.92);color:var(--fg);cursor:pointer;font-size:12.5px;font-weight:500;transition:.14s}}
 #quick button:hover,.pill:hover{{border-color:rgba(56,189,248,.52);background:rgba(23,34,53,.95)}}
+#mobileScreen{{margin-top:14px;padding-top:12px;border-top:1px solid var(--border)}}
+#mobileScreenNote,#mobileScreenRevoked{{color:var(--muted);font-size:12.5px;line-height:1.45;margin-top:8px}}
+#mobileLiveVideo{{display:block;margin:10px 0 0;border-radius:12px}}
+#mobileLiveVideo.hidden{{display:none}}
+#mobileInputText{{min-width:0;flex:1}}
+#mobileScreen button:disabled{{opacity:.5;cursor:default}}
 .pill.acc{{background:linear-gradient(135deg,var(--acc),#4f46e5);color:#ffffff;border-color:rgba(103,232,249,.55);font-weight:700}}
 .pill.ok{{background:var(--ok);color:#06231a;border-color:var(--ok);font-weight:700}}
 .pill.danger{{background:#dc2626;color:#fff;border-color:#ef4444;font-weight:600}}
@@ -934,9 +940,16 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
       <button class="pill" onclick="loadSyncSnapshot()">↻ Синхронизировать</button>
     </div>
     <div class="grid2" id="monGrid"></div>
+    <div id="mobileScreenRevoked" class="hidden" role="status">Доступ к экрану завершён. Чат и файлы остаются доступны.</div>
     <div id="mobileScreen" class="hidden">
-      <button class="pill acc" onclick="startMobileVideo()">▶ Прямой эфир</button>
-      <button class="pill" onclick="stopMobileVideo()">■ Остановить</button>
+      <div class="row" style="justify-content:space-between;margin-top:0">
+        <b>Экран ПК</b><span id="mobileScreenScope" class="tag base"></span>
+      </div>
+      <div class="row">
+        <button id="mobileScreenStart" class="pill acc" onclick="startMobileVideo()">▶ Прямой эфир</button>
+        <button id="mobileScreenStop" class="pill" onclick="stopMobileVideo()" disabled>■ Остановить</button>
+      </div>
+      <div id="mobileScreenNote" role="status"></div>
       <video id="mobileLiveVideo" tabindex="0" aria-label="Экран ПК" class="hidden" autoplay muted playsinline style="width:100%;aspect-ratio:16/9;background:#000"></video>
       <div id="mobileControl" class="hidden">
         <div class="row"><input id="mobileInputText" type="text" maxlength="32" aria-label="Текст для ПК" placeholder="Текст для ПК">
@@ -953,7 +966,6 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
           <button class="pill" onclick="sendMobileInput({{kind:'shortcut',name:'paste'}})">Вставить</button>
         </div>
       </div>
-      <div id="mobileScreenNote" aria-live="polite"></div>
     </div>
     <div class="row">
       <span>Профиль:</span>
@@ -1415,6 +1427,8 @@ function stopMobileVideo(message = 'Просмотр остановлен.') {{
     document.getElementById('mobileControl').classList.add('hidden');
     _lastPointer = null;
   }}
+  document.getElementById('mobileScreenStart').disabled = false;
+  document.getElementById('mobileScreenStop').disabled = true;
   document.getElementById('mobileScreenNote').textContent = message;
 }}
 async function startMobileVideo() {{
@@ -1428,6 +1442,8 @@ async function startMobileVideo() {{
   const abort = new AbortController();
   const active = {{pc:null, abort}};
   _liveVideo = active;
+  document.getElementById('mobileScreenStart').disabled = true;
+  document.getElementById('mobileScreenStop').disabled = false;
   const timer = setTimeout(() => {{
     if (_liveVideo === active && active.pc?.connectionState !== 'connected') stopMobileVideo('Не удалось подключить экран ПК.');
   }}, 18000);
@@ -1552,8 +1568,17 @@ async function loadSyncSnapshot() {{
 
     if (PAIRED) {{
       _mobileInputAllowed = d.control_allowed === true;
-      document.getElementById('mobileScreen').classList.toggle('hidden', !d.screen_allowed);
-      if (!d.screen_allowed && _liveVideo) stopMobileVideo();
+      const screen = document.getElementById('mobileScreen');
+      const revoked = document.getElementById('mobileScreenRevoked');
+      const allowed = d.screen_allowed === true;
+      if (allowed) {{
+        revoked.classList.add('hidden');
+        document.getElementById('mobileScreenScope').textContent = _mobileInputAllowed ? 'Экран и управление' : 'Только просмотр';
+      }} else if (!screen.classList.contains('hidden')) {{
+        revoked.classList.remove('hidden');
+        if (_liveVideo) stopMobileVideo();
+      }}
+      screen.classList.toggle('hidden', !allowed);
       return;
     }}
 

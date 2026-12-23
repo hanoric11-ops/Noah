@@ -1427,8 +1427,9 @@ def test_aurora_settings_shortcuts_and_search_keep_simple_mode(panel):
     app.processEvents()
     assert set(p._settings_starter_buttons) == {
         "aurora.settings_name", "aurora.settings_look", "aurora.settings_audio", "aurora.settings_privacy",
+        "aurora.settings_mobile",
     }
-    for name, index in (("name", 0), ("look", 1), ("audio", 2), ("privacy", 4)):
+    for name, index in (("name", 0), ("look", 1), ("audio", 2), ("privacy", 4), ("mobile", 1)):
         button = p._settings_starter_buttons[f"aurora.settings_{name}"]
         assert button.isVisible()
         button.click()
@@ -2921,3 +2922,79 @@ def test_mobile_qr_windows_without_webrtc_keeps_basic_pairing_available(panel, m
         for button, (enabled, tooltip) in zip(restricted, original):
             button.setEnabled(enabled)
             button.setToolTip(tooltip)
+
+
+def test_mobile_qr_control_from_settings_redeems_and_revokes_live_server(panel, monkeypatch, tmp_path):
+    import json
+    from urllib.parse import parse_qs, urlsplit
+
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QDialog, QLabel, QMessageBox, QPushButton
+
+    import noah.remote as remote
+    import requests
+
+    p, app = panel
+    pytest.importorskip("qrcode")
+    owner = "fixture-owner-token"
+    owner_file = tmp_path / "owner.token"
+    owner_file.write_text(owner, encoding="utf-8")
+    monkeypatch.setattr("noah.hub._token_path", lambda: owner_file)
+    monkeypatch.setattr("noah.remote_share.app_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(remote, "lan_ip_candidates", lambda: ["192.168.17.2"])
+    monkeypatch.setattr(remote._RemoteState, "start", lambda _self: None)
+    monkeypatch.setattr(remote._RemoteState, "stop", lambda _self: None)
+    monkeypatch.setattr(remote._RemoteState, "ask_chat", lambda _self, text, rid, session_id: {"ok": True, "answer": text})
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+    server = remote.RemoteServer(port=0, token=owner, relay_cfg={"enabled": False})
+    server.start()
+    try:
+        base = f"http://127.0.0.1:{server.port}"
+        monkeypatch.setattr(remote, "effective_remote_port", lambda _cfg: server.port)
+        real_request = p._mobile_pairing_request
+        issued, labels = [], []
+
+        def close_qr():
+            dialog = app.activeModalWidget()
+            if isinstance(dialog, QDialog):
+                labels.extend(label.text() for label in dialog.findChildren(QLabel))
+                dialog.accept()
+
+        def observe(action, **scope):
+            result = real_request(action, **scope)
+            if action == "issue" and result.get("ok"):
+                issued.append(result)
+                QTimer.singleShot(0, close_qr)
+            return result
+
+        monkeypatch.setattr(p, "_mobile_pairing_request", observe)
+        p._aurora_buttons["settings"].click()
+        p._settings_starter_buttons["aurora.settings_mobile"].click()
+        group = p._settings_highlight
+        assert group.objectName() == "mobilePairingSection"
+        buttons = {b.text(): b for b in group.findChildren(QPushButton)}
+        buttons["QR с управлением ПК (10 мин)"].click()
+        assert len(issued) == 1 and issued[0]["control"] is True
+        assert "Управление ПК · до 10 минут" in labels
+        assert any(text.startswith("Одноразовый код · осталось") for text in labels)
+        code = parse_qs(urlsplit(issued[0]["uri"]).query)["pair"][0]
+        with requests.Session() as client:
+            client.trust_env = False
+            def post(path, body, token=None):
+                headers = {"X-Noah-Token": token} if token else {}
+                return client.post(base + path, json=body, headers=headers, timeout=3)
+
+            path = "/api/mobile-pairing/exchange"
+            response = post(path, {"code": code})
+            assert response.status_code == 200
+            token = json.loads(response.content)["token"]
+            assert post(path, {"code": code}).status_code == 403
+            assert server.state.mobile_pairing.screen_allowed(token, control=True)
+            assert post("/api/share/upload", {"name": "sandbox.txt", "text": "fixture"}, token).status_code == 200
+            buttons["Остановить экран и управление"].click()
+            assert not server.state.mobile_pairing.screen_allowed(token)
+            assert post("/api/chat", {"text": "sandbox"}, token).status_code == 200
+            file = client.get(base + "/api/share/sandbox.txt", headers={"X-Noah-Token": token}, timeout=3)
+            assert file.status_code == 200 and file.text == "fixture"
+    finally:
+        server.stop()
