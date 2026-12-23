@@ -68,9 +68,15 @@ NOAH_TEST_TURN_MODULE="$PWD/tests/fixtures/mobile-turn/node_modules/turn-server/
 
 ## Кандидат для текущей приёмки
 
-- Исходники: [`6846c42`](https://github.com/hanoric11-ops/Noah/commit/6846c42e9b32e5aeccfb1772d347f71cce3019ca).
-- Android 1.0.1: [ZIP с debug APK](https://github.com/hanoric11-ops/Noah/actions/runs/51362593124/artifacts/17676370065), вход в GitHub обязателен. [Задача Android](https://github.com/hanoric11-ops/Noah/actions/runs/51362593124/job/158686528169) успешно проверила метаданные и подпись APK, JUnit и сопряжение в эмуляторе.
-- Windows: [установщик и ZIP](https://github.com/hanoric11-ops/Noah/actions/runs/51362593124/artifacts/17676641211), из того же SHA. [Задача Windows](https://github.com/hanoric11-ops/Noah/actions/runs/51362593124/job/158686527503) прошла запуск EXE, проверку ZIP, установку, повторную установку и удаление. Обновление поверх старой версии в этом прогоне не проверялось.
+- Исходники: [`36d38c6`](https://github.com/hanoric11-ops/Noah/commit/36d38c6bbe8ad569408a6f1c31c68123945e4d88).
+- Android 1.0.1: [ZIP с debug APK](https://github.com/hanoric11-ops/Noah/actions/runs/51382137705/artifacts/17681794714), вход в GitHub обязателен. [Задача Android](https://github.com/hanoric11-ops/Noah/actions/runs/51382137705/job/158754451020) успешно проверила метаданные и подпись APK, JUnit и сопряжение в эмуляторе.
+- Windows: [установщик и ZIP](https://github.com/hanoric11-ops/Noah/actions/runs/51382137705/artifacts/17684129643), из того же SHA. [Задача Windows](https://github.com/hanoric11-ops/Noah/actions/runs/51382137705/job/158754450426) прошла запуск EXE, проверку ZIP, установку, повторную установку и удаление. Обновление поверх старой версии в этом прогоне не проверялось.
+
+В Windows-артефакте `dist/Noah-Setup-v1.0.exe` — установщик, а
+`dist/Noah-win64.zip` — готовая переносимая сборка. Архив
+`data/release/Noah-v1.0-portable.zip`, несмотря на название, содержит исходники.
+Для базового QR-теста на ПК используйте один из первых двух файлов. Для теста
+эфира и управления используйте исходники указанного SHA, как описано выше.
 
 После распаковки можно сверить APK с манифестом из того же ZIP. Выполните из
 checkout указанного SHA, подставив пути к распакованным файлам:
