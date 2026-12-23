@@ -132,7 +132,7 @@ jobs:
           NOAH_REQUIRE_QT_SMOKE: "1"
         run: |
           report="$RUNNER_TEMP/noah-windows-ui-smoke.xml"
-          if python -m pytest -q tests/test_panel_smoke.py -k 'aurora or all_settings_tabs_persist' --junitxml="$report"; then
+          if python -m pytest -q tests/test_panel_smoke.py -k 'aurora or all_settings_tabs_persist or mobile_qr' --junitxml="$report"; then
             exit 0
           else
             status=$?

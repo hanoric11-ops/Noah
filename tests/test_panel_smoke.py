@@ -2833,17 +2833,35 @@ def test_search_agents_discards_other_profiles_delayed_rag_result(panel):
     assert p.search_agents_out.toPlainText() == "second"
 
 
-def test_mobile_qr_dialog_renders_a_real_qr_pixmap(panel, monkeypatch):
+@pytest.mark.parametrize(("caption", "grant", "approve"), [
+    ("Подключить телефон по QR", {}, None),
+    ("QR с прямым эфиром (10 мин)", {"screen": True}, None),
+    ("QR с управлением ПК (10 мин)", {"control": True}, False),
+    ("QR с управлением ПК (10 мин)", {"control": True}, True),
+])
+def test_mobile_qr_dialog_renders_a_real_qr_pixmap(panel, monkeypatch, caption, grant, approve):
     from PySide6.QtCore import QTimer
-    from PySide6.QtWidgets import QDialog, QLabel
+    from PySide6.QtWidgets import QDialog, QLabel, QMessageBox, QPushButton
 
     p, app = panel
     pytest.importorskip("qrcode")
-    monkeypatch.setattr(p, "_mobile_pairing_request", lambda action: {
-        "ok": True, "uri": "noah://connect?pair=" + "a" * 43 + "&lan=192.168.1.2%3A8800",
-        "expires_in": 120,
-    })
-    observed = []
+    requests, prompts, observed = [], [], []
+    order = []
+
+    def pairing_request(action, **scope):
+        requests.append((action, scope))
+        order.append("request")
+        if action == "issue":
+            QTimer.singleShot(0, inspect_modal)
+        return {
+            "ok": True, "uri": "noah://connect?pair=" + "a" * 43 + "&lan=192.168.1.2%3A8800",
+            "expires_in": 120, **scope,
+        }
+
+    def question(*args):
+        prompts.append(args)
+        order.append("prompt")
+        return QMessageBox.StandardButton.Yes if approve else QMessageBox.StandardButton.No
 
     def inspect_modal():
         modal = app.activeModalWidget()
@@ -2854,6 +2872,26 @@ def test_mobile_qr_dialog_renders_a_real_qr_pixmap(panel, monkeypatch):
                     observed.append((pixmap.width(), pixmap.height()))
             modal.accept()
 
-    QTimer.singleShot(40, inspect_modal)
-    p._show_mobile_pairing_qr()
+    monkeypatch.setattr(p, "_mobile_pairing_request", pairing_request)
+    monkeypatch.setattr(QMessageBox, "question", question)
+    p._aurora_buttons["settings"].click()
+    p._settings_tabs.setCurrentIndex(1)
+
+    def click(text):
+        button = next(b for b in p._settings_tabs.currentWidget().findChildren(QPushButton) if b.text() == text)
+        assert button.isVisibleTo(p) and button.isEnabled()
+        button.click()
+
+    click(caption)
+    if approve is not None:
+        assert len(prompts) == 1 and prompts[0][-1] == QMessageBox.StandardButton.No
+    else:
+        assert not prompts
+    if approve is False:
+        assert order == ["prompt"] and not requests and not observed
+        return
+    assert order == (["prompt", "request"] if approve else ["request"])
+    assert requests == [("issue", grant)]
     assert observed and observed[0][0] == observed[0][1] >= 180
+    click("Остановить экран и управление")
+    assert requests[-1] == ("revoke-screen", {})
