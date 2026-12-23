@@ -31,7 +31,9 @@ Windows and Linux run the desktop app; Android is a companion remote. Offline us
   </a>
 </p>
 
-> **Downloads above are from the published v1.0 release.** Changes in this branch are not part of those installers.
+> **Published v1.0:** the buttons above link to the Windows installer, source ZIP (named Portable ZIP in the release), and Android APK. [SHA256SUMS.txt](https://github.com/hanoric11-ops/Noah/releases/download/v1.0/SHA256SUMS.txt). These files do not contain the changes in this branch.
+>
+> **Android 1.0.1 test build:** [Download ZIP with debug APK](https://github.com/hanoric11-ops/Noah/actions/runs/51333183183/artifacts/17662633382) · [CI run](https://github.com/hanoric11-ops/Noah/actions/runs/51333183183). Sign in to GitHub and extract `NoahMobile.apk`. This artifact expires on 23 March 2027 and is not a public release.
 
 
 </div>
@@ -247,9 +249,13 @@ For an installer, install Inno Setup 6 and add `--require-installer`. See [the r
 <details>
 <summary><b>📱 Android + Remote Access from Anywhere (VPS Relay)</b></summary>
 
-1. Install [`NoahMobile.apk`](https://github.com/hanoric11-ops/Noah/releases/download/v1.0/NoahMobile.apk) on your phone (Android 7.0+).
-2. On your PC, open **Settings → Mobile Remote** (port `8800`) and scan the QR code or enter your PC address and access token in the app.
-3. To reach your home PC over cellular networks without a static IP, deploy `relay/noah_relay.py` on any minimal VPS following [`relay/README.md`](relay/README.md) (or use the built-in Telegram bridge).
+**Published v1.0 (Android 7.0+):** install the [release APK](https://github.com/hanoric11-ops/Noah/releases/download/v1.0/NoahMobile.apk) and follow the connection instructions in that version. It does not include the new one-time QR flow or live control described below.
+
+**Testing Android 1.0.1 (Android 7.0+):**
+
+1. [Download the debug APK ZIP](https://github.com/hanoric11-ops/Noah/actions/runs/51333183183/artifacts/17662633382) and extract `NoahMobile.apk`. It may not install over an APK signed with a different key. Do not uninstall your existing app without first checking how to preserve its settings.
+2. Run Noah on your PC from [the matching candidate commit](https://github.com/hanoric11-ops/Noah/commit/c65a99f1c4b094ddb99cbd70e4acdb9786f0774b), not the published v1.0 installer. Put both devices on the same local network. In the PC mobile remote settings, select **Connect phone via QR**, then scan and confirm in NoahMobile. No address or token is entered manually.
+3. Live viewing and control use separate, temporary permissions granted on the PC. Cellular access requires a compatible HTTPS relay; live video and input outside the LAN also require TURN. See the [relay setup](relay/README.md) and [physical-device acceptance checklist](docs/ANDROID_PC_ACCEPTANCE.md). The emulator passed QR pairing; physical camera, desktop input, and cellular access are not yet verified.
 
 </details>
 
