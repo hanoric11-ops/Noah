@@ -67,9 +67,9 @@ NOAH_TEST_TURN_MODULE="$PWD/tests/fixtures/mobile-turn/node_modules/turn-server/
 
 ## Кандидат для текущей приёмки
 
-- Исходники: [`88ebaa4`](https://github.com/hanoric11-ops/Noah/commit/88ebaa46bbf8a8979f6231d068365f737b230298).
-- Android 1.0.1: [ZIP с debug APK](https://github.com/hanoric11-ops/Noah/actions/runs/51348539536/artifacts/17670150369), вход в GitHub обязателен. [Задача Android](https://github.com/hanoric11-ops/Noah/actions/runs/51348539536/job/158637846794) успешно проверила метаданные и подпись APK, JUnit и сопряжение в эмуляторе.
-- Windows: статус установщика смотрите отдельно в [задаче Windows](https://github.com/hanoric11-ops/Noah/actions/runs/51348539536/job/158637845869). Успех Android не подтверждает Windows. Для теста из исходников используйте указанный SHA; опубликованный установщик Windows v1.0 не содержит этого сценария QR.
+- Исходники: [`6846c42`](https://github.com/hanoric11-ops/Noah/commit/6846c42e9b32e5aeccfb1772d347f71cce3019ca).
+- Android 1.0.1: [ZIP с debug APK](https://github.com/hanoric11-ops/Noah/actions/runs/51362593124/artifacts/17676370065), вход в GitHub обязателен. [Задача Android](https://github.com/hanoric11-ops/Noah/actions/runs/51362593124/job/158686528169) успешно проверила метаданные и подпись APK, JUnit и сопряжение в эмуляторе.
+- Windows: [установщик и ZIP](https://github.com/hanoric11-ops/Noah/actions/runs/51362593124/artifacts/17676641211), из того же SHA. [Задача Windows](https://github.com/hanoric11-ops/Noah/actions/runs/51362593124/job/158686527503) прошла запуск EXE, проверку ZIP, установку, повторную установку и удаление. Обновление поверх старой версии в этом прогоне не проверялось.
 
 После распаковки можно сверить APK с манифестом из того же ZIP. Выполните из
 checkout указанного SHA, подставив пути к распакованным файлам:
