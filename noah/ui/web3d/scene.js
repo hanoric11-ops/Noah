@@ -568,7 +568,7 @@ function bindAuroraCompanion(root) {
   }
   scene.add(lighting);
   return { gaze, eyes, core, visor, blink, lighting, overhead, chestLight, glows,
-           coreWorld: new THREE.Vector3(), baseGlow: core.material.emissiveIntensity };
+           coreWorld: new THREE.Vector3(), corePulse: 0, baseGlow: core.material.emissiveIntensity };
 }
 
 function stepAuroraCompanion(nowS, dt) {
@@ -581,13 +581,17 @@ function stepAuroraCompanion(nowS, dt) {
   const speech = state.speaking ? Math.sin(nowS * 8) * state.speakLevel * 0.065 : 0;
   gaze.rotation.x += (speech - state.lookY * 0.14 - gaze.rotation.x) * ease;
   gaze.rotation.y += (state.lookX * 0.20 - gaze.rotation.y) * ease;
-  core.material.emissiveIntensity = baseGlow * (1 + state.mouth * 1.55 + state.proactivePulse * 0.6
-                                                + Math.sin(nowS * 2.5) * 0.12);
-  core.getWorldPosition(coreWorld);
-  chestLight.position.copy(coreWorld);
-  chestLight.position.x += 0.14 * Math.sin(activeRoot.rotation.y);
-  chestLight.position.z += 0.16 * Math.cos(activeRoot.rotation.y);
-  chestLight.intensity = .17 + state.mouth * .18;
+  // Filter syllable-sized peaks and carry the light with the chassis, even
+  // when a gesture pitches or rolls the chest away from the viewer.
+  const mouth = THREE.MathUtils.clamp(state.mouth, 0, 1);
+  auroraRig.corePulse += (mouth - auroraRig.corePulse) * (1 - Math.exp(-(mouth > auroraRig.corePulse ? 18 : 10) * dt));
+  const pulse = auroraRig.corePulse;
+  const resting = state.sleeping ? .56 : state.sitting ? .84 : 1;
+  core.material.emissiveIntensity = baseGlow * (resting + pulse * 1.55 + state.proactivePulse * .55
+                                                + Math.sin(nowS * (state.sleeping ? 1.6 : 2.5)) * .09);
+  coreWorld.set(0, 0, .17);
+  chestLight.position.copy(core.localToWorld(coreWorld));
+  chestLight.intensity = .17 * resting + pulse * .18;
   if (glows.length) {
     glows[0].material.opacity = .48 + .04 * Math.sin(nowS * 1.25);
     glows[1].material.opacity = .32 + .06 * state.mouth;

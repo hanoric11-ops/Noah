@@ -292,8 +292,8 @@ def build(destination):
     inset = g.material('Chest medallion amethyst', '65446e', .52, .39, coat=.49)
     edge = g.material('Polished rose titanium trim', 'bd89b1', .55, .24, coat=.5)
     core_halo = g.glow_material((255, 171, 111))
-    star = g.material('Peach star facets', 'ffd2a7', .31, .23, coat=.5, glow=('ffc092', 1.20))
-    star_dim = g.material('Rose star facets', 'e6a5bb', .38, .28, coat=.6, glow=('ed91b9', .29))
+    star = g.material('Peach star facets', 'ffcbac', .29, .27, coat=.46, glow=('ffc092', .86))
+    star_dim = g.material('Rose star facets', 'db90ae', .37, .30, coat=.56, glow=('ed91b9', .23))
     core_pulse = g.material('Warm core center', 'fff0c7', .24, .27, glow=('ffcda0', .9))
 
     root = g.node('AuroraCompanion')
@@ -440,16 +440,23 @@ def build(destination):
         ('Polished medallion rim', edge, (.149, .150, .014, .004)),
         ('Amethyst enamel inset', inset, (.137, .139, .024, .009)),
     ):
-        g.surface(label, medallion, mat, lambda v, a, dims=dims: badge(v, a, *dims), 22, 56)
+        def enamel_shade(point, normal):
+            x, y, z = point
+            r = m.hypot(x/.137, y/.139)
+            recess = max(0., (r-.53)/.47)**1.6
+            bounce = max(0., -y/.139)
+            return (.92-.32*recess+.08*bounce, .84-.29*recess, .98-.18*recess)
+        g.surface(label, medallion, mat, lambda v, a, dims=dims: badge(v, a, *dims), 18, 48,
+                  shade=enamel_shade if mat == inset else None)
     points = [(0, .115), (-.031, .038), (-.109, 0), (-.030, -.036),
               (0, -.110), (.031, -.035), (.112, 0), (.032, .037)]
     for i in range(8):
         a, b = points[i], points[(i+1)%8]
-        verts = [(0, 0, .072), (*a, .040), (*b, .040)]
+        verts = [(0, 0, .072), (*a, .033), (*b, .033)]
         n = unit(cross(sub(verts[1], verts[0]), sub(verts[2], verts[0])))
         g.mesh(f'Star facet {i+1}', medallion, verts, [n]*3, [0, 1, 2], star if i%3 else star_dim)
-    g.glow_plane('Warm star halo', medallion, core_halo, 0, 0, .049, .146)
-    g.capsule('AuroraCoreLight', medallion, core_pulse, (0, 0, .075), (.022, .023, .018), sides=32, rings=16)
+    g.glow_plane('Warm star halo', medallion, core_halo, 0, 0, .037, .131)
+    g.capsule('AuroraCoreLight', medallion, core_pulse, (0, 0, .075), (.017, .018, .012), sides=24, rings=12)
 
     # Rigid sections animate as articulated mechanical joints; no invented humanoid legs.
     def seq(axis, angles):
