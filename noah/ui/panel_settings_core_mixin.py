@@ -677,15 +677,8 @@ class _PanelSettingsCoreMixin:
         ]
         if not self._email_accounts_data and (_ecfg.get("address") or _ecfg.get("password")):
             self._email_accounts_data.append({
+                **{k: v for k, v in _ecfg.items() if k not in {"accounts", "active_account", "enabled"}},
                 "id": str(_ecfg.get("address") or _ecfg.get("preset") or "yandex"),
-                "preset": str(_ecfg.get("preset") or "yandex"),
-                "address": str(_ecfg.get("address") or ""),
-                "password": str(_ecfg.get("password") or ""),
-                "imap_host": str(_ecfg.get("imap_host") or "imap.yandex.ru"),
-                "imap_port": int(_ecfg.get("imap_port") or 993),
-                "smtp_host": str(_ecfg.get("smtp_host") or "smtp.yandex.ru"),
-                "smtp_port": int(_ecfg.get("smtp_port") or 465),
-                "use_ssl": bool(_ecfg.get("use_ssl", True)),
             })
 
         _acc_row = QHBoxLayout()
@@ -720,6 +713,19 @@ class _PanelSettingsCoreMixin:
         flin.addRow("IMAP-сервер:", self.ed_email_imap)
         flin.addRow("SMTP-сервер:", self.ed_email_smtp)
 
+        self.sp_email_imap_port = QSpinBox()
+        self.sp_email_smtp_port = QSpinBox()
+        for field, key, default in ((self.sp_email_imap_port, "imap_port", 993),
+                                    (self.sp_email_smtp_port, "smtp_port", 465)):
+            field.setRange(1, 65535)
+            field.setValue(int(_ecfg.get(key) or default))
+            _no_wheel(field)
+        self.cb_email_imap_ssl = QCheckBox("Прямой TLS (иначе STARTTLS)")
+        self.cb_email_imap_ssl.setChecked(bool(_ecfg.get("use_ssl", True)))
+        flin.addRow("Порт IMAP:", self.sp_email_imap_port)
+        flin.addRow("Защита IMAP:", self.cb_email_imap_ssl)
+        flin.addRow("Порт SMTP:", self.sp_email_smtp_port)
+
         def _refresh_mail_accounts_combo(select_idx: int = 0) -> None:
             self.cmb_email_accounts.blockSignals(True)
             self.cmb_email_accounts.clear()
@@ -745,6 +751,9 @@ class _PanelSettingsCoreMixin:
             self.ed_email_pass.setText(str(acc.get("password") or ""))
             self.ed_email_imap.setText(str(acc.get("imap_host") or "imap.yandex.ru"))
             self.ed_email_smtp.setText(str(acc.get("smtp_host") or "smtp.yandex.ru"))
+            self.sp_email_imap_port.setValue(int(acc.get("imap_port") or 993))
+            self.sp_email_smtp_port.setValue(int(acc.get("smtp_port") or 465))
+            self.cb_email_imap_ssl.setChecked(bool(acc.get("use_ssl", True)))
 
         def _on_mail_account_selected(combo_idx: int) -> None:
             data_idx = self.cmb_email_accounts.itemData(combo_idx)
@@ -754,21 +763,13 @@ class _PanelSettingsCoreMixin:
         def _add_mail_account() -> None:
             cur_addr = self.ed_email_addr.text().strip()
             cur_pass = self.ed_email_pass.text()
-            cur_preset = self.cmb_email_preset.currentText().strip() or "yandex"
             if cur_addr or cur_pass:
-                entry = {
-                    "id": cur_addr or f"acc-{len(self._email_accounts_data) + 1}",
-                    "preset": cur_preset,
-                    "address": cur_addr,
-                    "password": cur_pass,
-                    "imap_host": self.ed_email_imap.text().strip() or "imap.yandex.ru",
-                    "imap_port": 993,
-                    "smtp_host": self.ed_email_smtp.text().strip() or "smtp.yandex.ru",
-                    "smtp_port": 465,
-                    "use_ssl": True,
-                }
-                existing = next((i for i, a in enumerate(self._email_accounts_data)
-                                 if str(a.get("address") or "").lower() == cur_addr.lower() and cur_addr), None)
+                existing = self.cmb_email_accounts.currentData()
+                if not isinstance(existing, int) or not 0 <= existing < len(self._email_accounts_data):
+                    existing = next((i for i, a in enumerate(self._email_accounts_data)
+                                     if cur_addr and str(a.get("address") or "").lower() == cur_addr.lower()), None)
+                previous = self._email_accounts_data[existing] if existing is not None else {}
+                entry = self._mail_account_from_fields(previous)
                 if existing is not None:
                     self._email_accounts_data[existing] = entry
                 else:

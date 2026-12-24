@@ -487,7 +487,7 @@ def mail_send(to: str, subject: str, text: str, account: str = "") -> str:
 
     try:
         tls = ssl.create_default_context()
-        if cfg["use_ssl"] and int(cfg["smtp_port"]) == 465:
+        if int(cfg["smtp_port"]) == 465:
             with smtplib.SMTP_SSL(cfg["smtp_host"], cfg["smtp_port"], timeout=cfg["timeout"], context=tls) as srv:
                 srv.login(cfg["address"], cfg["password"])
                 srv.send_message(msg)

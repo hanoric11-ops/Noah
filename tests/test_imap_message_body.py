@@ -302,7 +302,7 @@ def test_imap_and_smtp_over_verified_tls(tmp_path, monkeypatch, implicit_tls):
         monkeypatch.setattr(email_imap.smtplib, 'SMTP_SSL',
                             lambda host, _port, **kw: smtp_ssl(host, server.server_address[1], **kw))
         settings = {'email': {'enabled': True, 'address': 'sender@example.test', 'password': 'fixture',
-                              'smtp_host': 'localhost', 'smtp_port': 465 if implicit_tls else server.server_address[1]}}
+                              'use_ssl': False, 'smtp_host': 'localhost', 'smtp_port': 465 if implicit_tls else server.server_address[1]}}
         monkeypatch.setattr('noah.config.load', lambda **_: settings)
         args = dict(action='send', to='recipient@example.test', subject='Проверка', text='Тестовое письмо')
         try:

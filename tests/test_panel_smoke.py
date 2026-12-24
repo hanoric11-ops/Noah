@@ -3182,3 +3182,29 @@ def test_kanban_qt_move_keeps_card_and_workflow_selected(panel, tmp_path, monkey
     respond(window.bus.sent[-1])
     assert window._kanban_lists['plan'].count() == 0
     assert window._active_wf_name == wf['name'] and window.wf_canvas._wf['id'] == wf['id']
+
+
+def test_mail_settings_save_preserves_custom_transport_and_account_identity(panel, monkeypatch):
+    from copy import deepcopy
+    from noah.ui import panel_bus_runtime_mixin as runtime
+
+    window, _app = panel
+    original = deepcopy(window.cfg)
+    saved = []
+    account = {'id': 'stable-fixture', 'label': 'Custom', 'enabled': False, 'address': 'old@example.test',
+               'password': 'fixture', 'timeout': 24}
+    monkeypatch.setattr(runtime.cfgmod, 'load', lambda *a, **kw: deepcopy(original))
+    monkeypatch.setattr(runtime.cfgmod, 'save', lambda cfg: saved.append(deepcopy(cfg)))
+    window._email_accounts_data[:] = [account]
+    window.cmb_email_accounts.clear()
+    window.cmb_email_accounts.addItem('Custom', 0)
+    window.ed_email_addr.setText('renamed@example.test')
+    window.sp_email_imap_port.setValue(1143)
+    window.sp_email_smtp_port.setValue(1587)
+    window.cb_email_imap_ssl.setChecked(False)
+    window._save_settings(silent=True)
+    email = saved[-1]['email']
+    selected, = email['accounts']
+    assert selected['address'] == email['active_account'] == 'renamed@example.test'
+    assert (selected['imap_port'], selected['smtp_port'], selected['use_ssl']) == (1143, 1587, False)
+    assert (selected['id'], selected['label'], selected['enabled'], selected['timeout']) == ('stable-fixture', 'Custom', False, 24)

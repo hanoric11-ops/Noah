@@ -104,6 +104,22 @@ class _PanelBusRuntimeMixin:
             _w.setVisible(not bool(checked))
         self._fit_active_settings_tab()
 
+    def _mail_account_from_fields(self, previous: dict) -> dict:
+        preset = self.cmb_email_preset.currentText().strip() or "yandex"
+        address = self.ed_email_addr.text().strip()
+        return {
+            **previous,
+            "id": previous.get("id") or address or preset,
+            "preset": preset,
+            "address": address,
+            "password": self.ed_email_pass.text(),
+            "imap_host": self.ed_email_imap.text().strip() or "imap.yandex.ru",
+            "imap_port": self.sp_email_imap_port.value(),
+            "smtp_host": self.ed_email_smtp.text().strip() or "smtp.yandex.ru",
+            "smtp_port": self.sp_email_smtp_port.value(),
+            "use_ssl": self.cb_email_imap_ssl.isChecked(),
+        }
+
     def _save_settings(self, silent: bool = False) -> None:
         # ФИКС v0.9.18: сохраняем В СВЕЖИЙ конфиг с диска — устаревшая копия
         # self.cfg затирала флаг wizard_done и прочие записи ядра (тот же
@@ -215,36 +231,17 @@ class _PanelBusRuntimeMixin:
             _usage["excluded_apps"] = []
         _em = cfg.setdefault("email", {})
         _em["enabled"] = self.cb_email_on.isChecked()
-        _em["preset"] = self.cmb_email_preset.currentText().strip() or "yandex"
-        _em["address"] = self.ed_email_addr.text().strip()
-        _em["password"] = self.ed_email_pass.text()
-        _em["imap_host"] = self.ed_email_imap.text().strip() or "imap.yandex.ru"
-        _em["smtp_host"] = self.ed_email_smtp.text().strip() or "smtp.yandex.ru"
+        fields = self._mail_account_from_fields({})
+        _em.update({k: v for k, v in fields.items() if k != "id"})
         if hasattr(self, "_email_accounts_data"):
-            cur_idx = (
-                self.cmb_email_accounts.currentData()
-                if hasattr(self, "cmb_email_accounts") else None
-            )
-            cur_entry = {
-                "id": _em["address"] or _em["preset"],
-                "preset": _em["preset"],
-                "address": _em["address"],
-                "password": _em["password"],
-                "imap_host": _em["imap_host"],
-                "imap_port": 993,
-                "smtp_host": _em["smtp_host"],
-                "smtp_port": 465,
-                "use_ssl": True,
-            }
-            if isinstance(cur_idx, int) and 0 <= cur_idx < len(self._email_accounts_data):
-                self._email_accounts_data[cur_idx] = cur_entry
-            elif _em["address"] or _em["password"]:
-                matched = next((i for i, a in enumerate(self._email_accounts_data)
-                                if str(a.get("address") or "").lower() == _em["address"].lower()), None)
-                if matched is not None:
-                    self._email_accounts_data[matched] = cur_entry
-                else:
-                    self._email_accounts_data.append(cur_entry)
+            cur_idx = self.cmb_email_accounts.currentData()
+            if not isinstance(cur_idx, int) or not 0 <= cur_idx < len(self._email_accounts_data):
+                cur_idx = next((i for i, a in enumerate(self._email_accounts_data)
+                                if fields["address"] and str(a.get("address") or "").lower() == fields["address"].lower()), None)
+            if cur_idx is not None:
+                self._email_accounts_data[cur_idx] = self._mail_account_from_fields(self._email_accounts_data[cur_idx])
+            elif fields["address"] or fields["password"]:
+                self._email_accounts_data.append(fields)
             _em["accounts"] = [dict(a) for a in self._email_accounts_data if a.get("address") or a.get("password")]
             _em["active_account"] = _em["address"]
             if hasattr(self, "cmb_email_accounts") and isinstance(cur_idx, int) and 0 <= cur_idx < len(self._email_accounts_data):
