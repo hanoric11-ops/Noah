@@ -7,6 +7,7 @@ binds to loopback and this script does not read Noah's user configuration.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import secrets
 import shutil
@@ -153,6 +154,37 @@ def _exercise(base: str, root: Path, process: subprocess.Popen) -> None:
         print("PASS: real webhook required confirmation and recorded a successful execution", flush=True)
 
 
+def _check_cli_import(executable: str, root: Path, env: dict[str, str]) -> None:
+    from noah.workflow_builder import WorkflowEngine
+
+    engine = WorkflowEngine(root / "noah")
+    title = "Ноев шаблон для импорта JSON"
+    workflow = engine.save_workflow({"name": title, "steps": [{"title": "Заглушка"}]})
+    payload = engine.export_n8n_json(workflow["id"])
+    if payload is None:
+        raise RuntimeError("Noah did not generate an import file")
+    source, readback = root / "noah-template.json", root / "cli-readback.json"
+    source.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    with (root / "cli.log").open("wb") as log:
+        for action, option in (("import:workflow", f"--input={source}"), ("export:workflow", f"--output={readback}")):
+            args = [executable, action, option]
+            if action == "export:workflow":
+                args.append("--all")
+            try:
+                result = subprocess.run(args, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=60)
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError(f"n8n {action} timed out") from exc
+            if result.returncode != 0:
+                raise RuntimeError(f"n8n {action} exited with code {result.returncode}")
+    documents = json.loads(readback.read_text(encoding="utf-8"))
+    matches = [workflow for workflow in documents if workflow.get("name") == title]
+    if (len(matches) != 1 or matches[0].get("active") is not False
+            or matches[0].get("nodes") != payload["nodes"]
+            or matches[0].get("connections") != payload["connections"]):
+        raise RuntimeError("workflow imported by n8n CLI does not match the exported JSON")
+    print("PASS: real n8n CLI imported the JSON file with Cyrillic names and kept it inactive", flush=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", default="n8n", help="path to an installed n8n CLI (no download)")
@@ -183,6 +215,11 @@ def main() -> int:
                 return 1
             finally:
                 _stop(process)
+        try:
+            _check_cli_import(executable, root, env)
+        except (RuntimeError, OSError, ValueError) as exc:
+            print(f"FAIL: {exc}", file=sys.stderr)
+            return 1
     return 0
 
 
