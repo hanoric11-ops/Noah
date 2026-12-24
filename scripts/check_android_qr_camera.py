@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 
 
 BUTTON = 'Сканировать QR с ПК'
-DENIED = 'Чтобы сканировать QR, разрешите Ною доступ к камере в настройках Android.'
+DENIED = '⚠ Чтобы сканировать QR, разрешите Ною доступ к камере в настройках Android.'
 PREVIEW = 'Наведите камеру на QR на экране Ноя'
 CANCEL = 'Отмена сканирования'
 UI_XML = '/sdcard/noah-camera-check.xml'

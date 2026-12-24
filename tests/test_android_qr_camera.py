@@ -3,11 +3,12 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from scripts.check_android_qr_camera import BUTTON, find_node
+from scripts.check_android_qr_camera import BUTTON, DENIED, find_node
 
 
 @pytest.mark.parametrize('attribute,value,resource', [
     ('text', BUTTON, False),
+    ('text', DENIED, False),
     ('resource-id', 'com.android.permissioncontroller:id/permission_deny_button', True),
 ])
 def test_camera_acceptance_resolves_translated_button_or_stable_system_id(attribute, value, resource):
