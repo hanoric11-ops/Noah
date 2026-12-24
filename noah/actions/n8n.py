@@ -5,15 +5,15 @@ n8n слушает локально (обычно http://127.0.0.1:5678) и уп
 рабочими потоками через REST API (https://n8n-io-n8n.mintlify.app/api/workflows):
 
   GET  /api/v1/workflows            — список потоков (active/inactive);
-  GET  /api/v1/workflows/{id}       — один поток;
+  GET  /healthz/readiness          — готовность сервера без API-ключа;
   POST /webhook/<route>            — выполнить явно настроенный поток;
   GET  /api/v1/executions?workflowId={id}&limit=5 — последние выполнения.
 
 Безопасность:
-  • n8n — локальный сервис (localhost), трафик уходит только в локальную
-    сеть, supervisor его пропускает (127.0.0.1 в whitelist).
+  • Автозапуск и вызов webhook — только на loopback. Удалённый REST API
+    с ключом требует HTTPS и явного разрешения Надзирателя.
   • `n8n_list_workflows` — safe (только чтение);
-  • `n8n_run_workflow`    — confirm (запускает поток, который может менять
+  • `n8n_run_configured`  — confirm (запускает поток, который может менять
     данные), поэтому требует подтверждение пользователя.
 
 Если n8n не установлен/не запущен — честный пропуск с инструкцией,
@@ -21,6 +21,7 @@ n8n слушает локально (обычно http://127.0.0.1:5678) и уп
 """
 import json
 import shutil
+from threading import Lock
 
 # v0.34.0 (пункт 3/4: минимизация нагрузки на старт): requests импортируется
 # лениво через proxy — без него цепочка старта noah.core экономит ~60-90 мс.
@@ -109,11 +110,12 @@ def _api(cfg: dict, path: str, method: str = "GET", **kw) -> tuple[int, str]:
     from noah.trusted_service_http import check_service_base
 
     base = cfg["base"]
-    if path not in ("/", "/api/v1/workflows", "/api/v1/executions") or method != "GET":
+    public = path == "/healthz/readiness"
+    if path not in ("/healthz/readiness", "/api/v1/workflows", "/api/v1/executions") or method != "GET":
         return 0, "Этот маршрут n8n не поддерживается для чтения."
     clear_thread_whitelist_block()
     try:
-        if cfg["key"] and path != "/":
+        if cfg["key"] and not public:
             wl_ok, wl_msg = check_service_base(base, "n8n API")
         else:
             wl_ok, wl_msg = guard_outbound_url(base, service="n8n API")
@@ -123,13 +125,13 @@ def _api(cfg: dict, path: str, method: str = "GET", **kw) -> tuple[int, str]:
         return 0, wl_msg
     url = base + path
     try:
-        with requests.request(method, url, headers=_headers(cfg) if path != "/" else {"Accept": "application/json"},
+        with requests.request(method, url, headers=_headers(cfg) if not public else {"Accept": "application/json"},
                               json=kw.get("json"), params=kw.get("params"),
                               timeout=cfg["timeout"], allow_redirects=False, stream=True) as response:
             code = response.status_code
             if code == 0:
                 return 0, _unavailable_message(cfg)
-            if not 200 <= code < 300 or path == "/":
+            if not 200 <= code < 300:
                 return code, ""
             body = bytearray()
             for chunk in response.iter_content(chunk_size=64 * 1024):
@@ -158,9 +160,15 @@ def _api(cfg: dict, path: str, method: str = "GET", **kw) -> tuple[int, str]:
 
 
 def _ping(cfg: dict) -> bool:
-    """Проверка, что n8n жив (ответ на корневой или API-адрес)."""
-    code, _ = _api(cfg, "/")
-    return code != 0 and code < 500
+    """Check n8n readiness without sending credentials."""
+    code, text = _api({**cfg, "timeout": min(cfg["timeout"], 5)}, "/healthz/readiness")
+    if code != 200:
+        return False
+    try:
+        payload = json.loads(text)
+    except (TypeError, ValueError, RecursionError):
+        return False
+    return isinstance(payload, dict) and payload.get("status") == "ok"
 
 
 # --------------------------------------------------------------- список потоков
@@ -333,6 +341,7 @@ def executions(workflow_id: str = "", limit: int = 5) -> str:
 # --------------------------------------------------------------- локальный движок правил и мастер n8n
 
 _N8N_PROC = None
+_N8N_START_LOCK = Lock()
 
 
 def _rules_path():
@@ -394,7 +403,7 @@ def format_n8n_status(st: dict | None = None) -> str:
     rules_cnt = int(info.get("local_rules_count") or 0)
 
     lines = [
-        f"Сервер n8n ({base}): {'● ПОДКЛЮЧЁН И РАБОТАЕТ' if alive else '○ не запущен / не подключён'}",
+        f"Сервер n8n ({base}): {'● сервер готов' if alive else '○ готовность не подтверждена'}",
         f"Инструменты на ПК: n8n CLI={'есть' if has_cli else 'нет'} · "
         f"Node.js={'есть' if has_node else 'нет'} · "
         f"npx={'есть' if has_npx else 'нет'} · "
@@ -404,7 +413,9 @@ def format_n8n_status(st: dict | None = None) -> str:
     if managed and not alive:
         lines.append("⏳ Локальный процесс n8n запускается — подождите 10–20 секунд и нажмите «↻ Статус n8n».")
     elif not alive:
-        if has_cli or has_npx:
+        if _local_start_env(base) is None:
+            lines.append("Проверьте адрес и готовность внешнего сервера. Ной не запускает внешний n8n.")
+        elif has_cli or has_npx:
             lines.append("▶ Нажмите «▶ Запустить n8n» — Node.js уже есть, сервер поднимется автоматически.")
         elif has_docker:
             lines.append("💡 В системе найден Docker: можно запустить n8n контейнером "
@@ -419,15 +430,34 @@ def format_n8n_status(st: dict | None = None) -> str:
     return "\n".join(lines)
 
 
+def _local_start_env(base: str) -> dict[str, str] | None:
+    import os
+
+    try:
+        url = urlsplit(base)
+        port = url.port if url.port is not None else 80
+        if (url.scheme != "http" or url.hostname not in ("localhost", "127.0.0.1", "::1")
+                or not port or url.path not in ("", "/") or url.query or url.fragment
+                or url.username is not None or url.password is not None):
+            return None
+    except ValueError:
+        return None
+    return {**os.environ, "N8N_HOST": url.hostname, "N8N_PORT": str(port),
+            "N8N_PROTOCOL": "http", "N8N_LISTEN_ADDRESS": "::1" if url.hostname == "::1" else "127.0.0.1"}
+
+
 def setup_n8n(mode: str = "start") -> str:
     """Мастер установки и запуска локального n8n (confirm)."""
     import subprocess
     global _N8N_PROC
     m = str(mode or "start").strip().lower()
-    st = detect_n8n()
     if m == "start":
+        st = detect_n8n()
         if st["alive"]:
             return f"n8n уже запущен и отвечает на {st['base_url']}."
+        env = _local_start_env(st["base_url"])
+        if env is None:
+            return "Автозапуск доступен только для локального HTTP-адреса n8n без префикса пути. Внешний сервер запустите отдельно."
         cmd = None
         if st["has_n8n_cli"]:
             cmd = ["n8n", "start"]
@@ -440,13 +470,18 @@ def setup_n8n(mode: str = "start") -> str:
                 "встроенный движок локальных правил «Триггер → Действие» (action='add_rule')."
             )
         try:
-            _N8N_PROC = subprocess.Popen(
-                cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                shell=False,
-            )
-            return f"Запущен локальный n8n (PID {_N8N_PROC.pid}) на {st['base_url']}. Подождите 10–20 с."
+            with _N8N_START_LOCK:
+                if _N8N_PROC is not None and _N8N_PROC.poll() is None:
+                    return "Локальный n8n уже запущен Ноем. Проверьте его готовность отдельно."
+                _N8N_PROC = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    shell=False,
+                    env=env,
+                )
+                pid = _N8N_PROC.pid
+            return f"Запущен локальный процесс n8n (PID {pid}) для {st['base_url']}; готовность ещё не проверена."
         except Exception as exc:
             return f"Не удалось запустить n8n: {exc}"
     if m == "install":

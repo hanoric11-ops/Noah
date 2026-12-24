@@ -80,6 +80,8 @@ def test_n8n_rest_key_only_reaches_configured_loopback_api(monkeypatch):
             else:
                 self.send_response(200)
             self.end_headers()
+            if self.path == "/healthz/readiness":
+                self.wfile.write(b'{"status":"ok"}')
     with HTTPServer(('127.0.0.1', 0), Handler) as server:
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
@@ -88,7 +90,7 @@ def test_n8n_rest_key_only_reaches_configured_loopback_api(monkeypatch):
             assert n8n._ping(cfg)
             assert n8n._api(cfg, '/api/v1/workflows') == (307, '')
             assert n8n._api(cfg, '/other')[0] == 0
-            assert calls == [('/', None), ('/api/v1/workflows', 'fixture-key')]
+            assert calls == [('/healthz/readiness', None), ('/api/v1/workflows', 'fixture-key')]
         finally:
             server.shutdown()
             worker.join(timeout=2)
@@ -222,3 +224,42 @@ def test_n8n_api_caps_decompressed_responses(monkeypatch):
         finally:
             server.shutdown()
             worker.join(timeout=2)
+
+
+def test_status_requires_readiness_json_not_an_arbitrary_http_response(monkeypatch):
+    seen = []
+
+    def check(cfg, path):
+        seen.append((cfg['timeout'], path))
+        return reply
+
+    monkeypatch.setattr(n8n, '_api', check)
+    for reply, expected in [((404, ''), False), ((200, '<html>login</html>'), False),
+                            ((503, ''), False), ((200, '{"status":"ok"}'), True)]:
+        assert n8n._ping({'timeout': 30}) is expected
+    assert seen == [(5, '/healthz/readiness')] * 4
+
+
+def test_setup_starts_one_local_process_on_configured_port(monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+
+    calls = []
+    info = dict(alive=False, base_url='http://127.0.0.1:7001', has_n8n_cli=True, has_npx=False)
+    monkeypatch.setattr(n8n, 'detect_n8n', lambda: info)
+    monkeypatch.setattr(n8n, '_N8N_PROC', None)
+
+    def popen(command, **kwargs):
+        calls.append((command, kwargs))
+        return SimpleNamespace(pid=123, poll=lambda: None)
+
+    monkeypatch.setattr(subprocess, 'Popen', popen)
+    assert 'готовность ещё не проверена' in n8n.setup_n8n()
+    assert 'уже запущен Ноем' in n8n.setup_n8n()
+    info['base_url'] = 'https://remote.example.test'
+    assert 'Внешний сервер' in n8n.setup_n8n()
+    assert len(calls) == 1
+    cmd, kwargs = calls[0]
+    assert cmd == ['n8n', 'start'] and not kwargs['shell']
+    assert kwargs['env']['N8N_PORT'] == '7001'
+    assert kwargs['env']['N8N_LISTEN_ADDRESS'] == '127.0.0.1'
