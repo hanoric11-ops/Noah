@@ -84,3 +84,140 @@ def test_n8n_template_falls_back_to_manual_for_local_triggers_and_unsupported_in
         assert node['type'] == 'n8n-nodes-base.manualTrigger'
         assert node['parameters'] == {} and node['notesInFlow']
         assert '/fixture/private' not in json.dumps(result)
+
+
+def test_workflow_views_share_current_definitions_and_kanban_state(tmp_path):
+    desktop, mobile = WorkflowEngine(tmp_path), WorkflowEngine(tmp_path)
+    one = desktop.save_workflow({'name': 'Desktop workflow'})
+    card = mobile.kanban_add('Mobile card')['card']
+    two = mobile.save_workflow({'name': 'Mobile workflow'})
+    assert desktop.add_step(one['id'], title='Desktop step') is not None
+    assert [item['id'] for item in mobile.list_workflows()] == [one['id'], two['id']]
+    assert mobile.get_workflow(one['id'])['steps'][0]['title'] == 'Desktop step'
+    assert desktop.kanban_board()['cards'][0]['id'] == card['id']
+
+
+def test_running_workflow_is_exclusive_and_does_not_overwrite_later_edits(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from noah.actions.registry import Action, REGISTRY
+    from noah.remote.pwa import execute_remote_deck_action
+
+    entered, release = Event(), Event()
+
+    def work():
+        entered.set()
+        if not release.wait(4):
+            raise TimeoutError
+        return 'done'
+
+    action = 'fixture_workflow_slow'
+    monkeypatch.setitem(REGISTRY, action, Action(action, '', {}, 'safe', work))
+    desktop, other = WorkflowEngine(tmp_path), WorkflowEngine(tmp_path)
+    original = desktop.save_workflow({'name': 'Desktop workflow', 'steps': [{'action_name': action}]})
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(desktop.run_workflow, original['id'], safe_only=True)
+        try:
+            assert entered.wait(3)
+            status, result = execute_remote_deck_action('/api/workflows/run', {'id': original['id']}, data_dir=tmp_path)
+            assert status == 409 and result['status'] == 'busy'
+            assert other.add_step(original['id'], title='Added while running') is not None
+            other.kanban_add('Added while running')
+        finally:
+            release.set()
+        assert future.result(timeout=5)['ok']
+    assert len(other.get_workflow(original['id'])['steps']) == 2
+    assert other.kanban_board()['total'] == 1
+    assert len(other.history()) == 1 and other.history()[0]['steps_done'] == 1
+    # Saving a stale form must not wind back execution metadata or its schedule.
+    assert other.save_workflow(original)['last_run_ts'] > 0
+
+
+def test_workflow_stops_on_action_failure_and_pwa_does_not_run_confirm_actions(tmp_path, monkeypatch):
+    from noah.actions.registry import Action, ActionFailure, REGISTRY
+    from noah.remote.pwa import execute_remote_deck_action
+
+    monkeypatch.setitem(REGISTRY, 'fixture_workflow_failure', Action('fixture_workflow_failure', '', {}, 'safe',
+                                                                   lambda: ActionFailure('fixture failure')))
+    monkeypatch.setitem(REGISTRY, 'fixture_workflow_confirm', Action('fixture_workflow_confirm', '', {}, 'confirm',
+                                                                   lambda: pytest.fail('needs separate confirmation')))
+    engine = WorkflowEngine(tmp_path)
+    wf = engine.save_workflow({'name': 'Fail', 'steps': [
+        {'action_name': 'fixture_workflow_failure'}, {'kind': 'notify', 'args': {'message': 'must not run'}},
+    ]})
+    result = engine.run_workflow(wf['id'], safe_only=True)
+    assert not result['ok'] and result['steps_done'] == 1
+    assert result['step_results'][0]['output'] == 'fixture failure'
+    assert not engine.history()[0]['ok']
+    wf = engine.save_workflow({'name': 'Confirm', 'steps': [{'action_name': 'fixture_workflow_confirm'}]})
+    status, blocked = execute_remote_deck_action('/api/workflows/run', {'id': wf['id']}, data_dir=tmp_path)
+    assert status == 200 and not blocked['ok']
+    assert 'требует подтверждения' in blocked['step_results'][0]['output']
+
+
+def test_poll_without_file_changes_does_not_write_workflow_store(tmp_path, monkeypatch):
+    engine = WorkflowEngine(tmp_path)
+    engine.save_workflow({'name': 'Manual workflow'})
+    monkeypatch.setattr(engine, '_save', lambda: pytest.fail('unchanged scheduler tick wrote workflows.json'))
+    assert engine.poll_triggers() == []
+
+
+def test_legacy_workflow_ids_are_stable_after_refresh(tmp_path):
+    (tmp_path / 'workflows.json').write_text(json.dumps({'workflows': [
+        {'name': 'Legacy', 'steps': [{'kind': 'notify', 'title': 'Notice'}]},
+    ]}), encoding='utf-8')
+    first, second = WorkflowEngine(tmp_path), WorkflowEngine(tmp_path)
+    old = first.list_workflows()[0]
+    assert second.get_workflow(old['id'])['steps'][0]['id'] == old['steps'][0]['id']
+    assert first.run_workflow(old['id'])['step_results'][0]['id'] == old['steps'][0]['id']
+
+
+def test_scheduled_attempt_is_not_immediately_replayed_when_history_save_fails(tmp_path, monkeypatch):
+    engine = WorkflowEngine(tmp_path)
+    wf = engine.save_workflow({'name': 'Scheduled', 'trigger_type': 'schedule',
+                               'trigger_config': {'interval_min': 5}, 'steps': [{'kind': 'notify'}]})
+    save = engine._save
+    calls = 0
+
+    def save_with_failure():
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError('history save failed')
+        save()
+
+    monkeypatch.setattr(engine, '_save', save_with_failure)
+    result, = engine.poll_triggers(now_ts=1000)
+    assert result['history_saved'] is False and result['step_results'][0]['ok']
+    restarted = WorkflowEngine(tmp_path)
+    assert restarted.get_workflow(wf['id'])['last_run_ts'] == 1000
+    assert restarted.poll_triggers(now_ts=1001) == []
+    assert restarted.poll_triggers(now_ts=1300)[0]['ok']
+
+
+def test_failed_durable_start_does_not_run_workflow_steps(tmp_path, monkeypatch):
+    engine = WorkflowEngine(tmp_path)
+    wf = engine.save_workflow({'name': 'Not started', 'steps': [{'kind': 'notify'}]})
+
+    def reject_start():
+        raise OSError('disk unavailable')
+
+    monkeypatch.setattr(engine, '_save', reject_start)
+    monkeypatch.setattr(engine, '_run_step', lambda *_: pytest.fail('workflow ran without its start record'))
+    result = engine.run_workflow(wf['id'])
+    assert result['status'] == 'store_unavailable'
+    assert engine.get_workflow(wf['id'])['last_run_ts'] == 0
+
+
+def test_mobile_workflow_catalog_does_not_serialize_desktop_action_arguments(tmp_path):
+    from noah.remote.pwa import build_remote_deck_snapshot
+
+    engine = WorkflowEngine(tmp_path)
+    wf = engine.save_workflow({'name': 'Local file report', 'trigger_type': 'file_changed',
+                               'trigger_config': {'path': '/fixture/private-report'},
+                               'steps': [{'action_name': 'unused', 'args': {'api_key': 'fixture-secret'}}]})
+    public = build_remote_deck_snapshot(tmp_path)['workflows']
+    assert public == [{'id': wf['id'], 'name': wf['name'], 'trigger_type': 'file_changed',
+                       'enabled': True, 'step_count': 1}]
+    assert 'fixture-secret' not in json.dumps(public)

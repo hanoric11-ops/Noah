@@ -225,7 +225,15 @@ class _PanelBusFeatureResultHandlersMixin:
             self.automation_out.setPlainText(text)
         if action == "wf_export_n8n":
             return  # Exporting does not change the selected workflow or canvas.
-        if msg.get("active_workflow") is not None or msg.get("action", "").startswith("wf_"):
+        if action == "wf_trigger":
+            run = msg.get("last_run") or {}
+            workflows = msg.get("workflows") or []
+            selected = getattr(self, "_active_wf_name", "")
+            updated = next((wf for wf in workflows if wf.get("id") == run.get("wf_id")
+                            and wf.get("name") == selected), None)
+            if updated is not None and getattr(self, "wf_canvas", None) is not None:
+                self.wf_canvas.set_workflow(updated, run)
+        elif msg.get("active_workflow") is not None or action.startswith("wf_"):
             awf = msg.get("active_workflow")
             if awf is None and isinstance(msg.get("workflows"), list) and msg["workflows"]:
                 awf = msg["workflows"][0]

@@ -146,3 +146,20 @@ def test_workflow_export_saves_json_without_resetting_canvas(tmp_path, monkeypat
     finally:
         panel.deleteLater()
         qt_app.processEvents()
+
+
+def test_automatic_run_does_not_replace_selected_workflow_or_paint_other_results():
+    pytest.importorskip('PySide6')
+    from noah.ui.panel_bus_feature_result_handlers_mixin import _PanelBusFeatureResultHandlersMixin
+
+    graphs, banners = [], []
+    panel = SimpleNamespace(_active_wf_name='Selected', wf_canvas=SimpleNamespace(set_workflow=lambda *x: graphs.append(x)),
+                            _show_banner=lambda *x: banners.append(x))
+    first = {'id': 'other', 'name': 'Other'}
+    selected = {'id': 'picked', 'name': 'Selected'}
+    details = {'action': 'wf_trigger', 'workflows': [first, selected], 'message': 'Finished'}
+    handle = _PanelBusFeatureResultHandlersMixin._handle_bus_automation_result
+    handle(panel, {**details, 'last_run': {'wf_id': 'other'}}, 'automation.result')
+    assert not graphs and len(banners) == 1 and panel._active_wf_name == 'Selected'
+    handle(panel, {**details, 'last_run': {'wf_id': 'picked'}}, 'automation.result')
+    assert graphs == [(selected, {'wf_id': 'picked'})] and len(banners) == 2

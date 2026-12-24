@@ -48,10 +48,11 @@ def handle_automation(
                 )
             elif act == "wf_run":
                 res = eng.run_workflow(wf_name, safe_only=True)
+                ok = bool(res.get("ok"))
                 auto_extra["workflows"] = eng.list_workflows()
                 auto_extra["active_workflow"] = eng.get_workflow(wf_name)
                 auto_extra["last_run"] = res
-                msg_out = json.dumps(res, ensure_ascii=False, indent=2)
+                msg_out = str(res.get("summary") or res.get("error") or "Не удалось запустить сценарий.")
             elif act == "wf_export_n8n":
                 exp = eng.export_n8n_json(wf_name)
                 ok = exp is not None
