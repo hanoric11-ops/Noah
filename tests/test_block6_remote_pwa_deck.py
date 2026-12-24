@@ -134,3 +134,52 @@ def test_remote_server_pwa_endpoints_http():
             assert "media" in data and "home" in data and "workflows" in data
     finally:
         srv.stop()
+
+
+def test_workflow_round_trip_from_desktop_to_mobile_http_and_back(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import noah
+    from noah.core_handlers.automation import handle_automation
+    from noah.remote import pwa
+
+    monkeypatch.setattr(noah, 'DATA_DIR', tmp_path)
+    monkeypatch.setattr(pwa, 'app_data_dir', lambda: tmp_path)
+    messages = []
+    bus = SimpleNamespace(send=messages.append)
+
+    def desktop(action, **payload):
+        handle_automation(None, bus, {'action': action, **payload}, 'automation.action')
+        assert messages[-1]['type'] == 'automation.result'
+        return messages[-1]
+
+    wf = WorkflowEngine(tmp_path).save_workflow({
+        'name': 'Мобильная проверка', 'trigger_type': 'schedule',
+        'trigger_config': {'interval_min': 60},
+        'steps': [{'kind': 'notify', 'args': {'message': 'fixture-local-only'}}],
+    })
+    assert desktop('wf_list')['active_workflow']['id'] == wf['id']
+    server = RemoteServer(port=0, bus_url='ws://127.0.0.1:65499', token='workflow-fixture', relay_cfg={})
+    server.start()
+    try:
+        base = f'http://127.0.0.1:{server.port}'
+        headers = {'X-Noah-Token': 'workflow-fixture', 'Content-Type': 'application/json'}
+
+        def mobile(path, body=None):
+            data = json.dumps(body).encode() if body is not None else None
+            with urllib.request.urlopen(urllib.request.Request(base + path, data=data, headers=headers), timeout=5) as r:
+                return json.load(r)
+
+        assert mobile('/api/deck')['workflows'] == [
+            {'id': wf['id'], 'name': wf['name'], 'step_count': 1, 'trigger_type': 'schedule', 'enabled': True},
+        ]
+        assert mobile('/api/workflows/run', {'id': wf['id']})['ok']
+        history = json.loads(desktop('wf_history')['message'])
+        assert len(history) == 1 and history[0]['wf_id'] == wf['id'] and history[0]['ok']
+        restarted = WorkflowEngine(tmp_path)
+        last_attempt = restarted.get_workflow(wf['id'])['last_run_ts']
+        assert last_attempt > 0 and restarted.poll_triggers(now_ts=last_attempt + 1) == []
+        assert desktop('wf_delete', name=wf['id'])['ok']
+        assert mobile('/api/deck')['workflows'] == []
+    finally:
+        server.stop()
