@@ -131,19 +131,24 @@ jobs:
         run: |
           sudo dpkg --add-architecture i386
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends wine wine32:i386 wine64 xvfb xauth
+          sudo apt-get install -y --no-install-recommends wine wine32:i386 wine64 xvfb xauth x11-utils
           wine --version
       - name: Download and run the exact published installer
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
+          NOAH_WINE_DIAGNOSTICS: '1'
         run: |
           [[ "$RELEASE_TAG" =~ ^v([0-9]+\.[0-9]+(\.[0-9]+)?)-rc\.[1-9][0-9]*$ ]]
           installer="Noah-Setup-v${BASH_REMATCH[1]}.exe"
           artifacts=$(mktemp -d "$RUNNER_TEMP/noah-release-wine.XXXXXX")
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
             --pattern "$installer" --pattern SHA256SUMS.txt --dir "$artifacts"
-          xvfb-run -a bash scripts/smoke_windows_wine.sh "$artifacts/$installer" "$artifacts/SHA256SUMS.txt"
+          if ! xvfb-run -a bash scripts/smoke_windows_wine.sh "$artifacts/$installer" "$artifacts/SHA256SUMS.txt" 2>&1 | tee wine-smoke.log; then
+            diagnostics=$(grep -Ei -m 4 '^(Wine window:.*["].*["]|.*unimplemented function.*|.*failed to (load|execute).*|.*err:module:import_dll)' wine-smoke.log | tr '\n' ' ' || true)
+            if [ -n "$diagnostics" ]; then printf '::notice title=Wine diagnostic::%.420s\n' "$diagnostics"; fi
+            exit 1
+          fi
           printf 'Published EXE: Wine setup, installed runtime smoke and uninstall passed.\n' >> "$GITHUB_STEP_SUMMARY"
 
   release_checkup:

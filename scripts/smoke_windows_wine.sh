@@ -38,8 +38,21 @@ cleanup() {
 }
 trap cleanup EXIT
 phase=initialization
-trap 'printf "::error title=Wine installer smoke::Failed phase: %s\\n" "$phase" >&2' ERR
-wine_exec() { timeout --kill-after=10s "$@"; }
+wine_exec() {
+  local rc=0 started=$SECONDS windows
+  printf 'Wine phase started: %s\n' "$phase"
+  timeout --kill-after=10s "$@" || rc=$?
+  if (( rc != 0 )); then
+    printf '::error title=Wine installer smoke::Phase %s failed (exit %s, elapsed %ss).\n' \
+      "$phase" "$rc" "$((SECONDS - started))" >&2
+    if [[ "${NOAH_WINE_DIAGNOSTICS:-}" == 1 ]] && command -v xwininfo >/dev/null; then
+      windows=$(xwininfo -root -tree 2>/dev/null || true)
+      printf '%s\n' "$windows" | head -n 30 | sed 's/^/Wine window: /' || true
+    fi
+    return "$rc"
+  fi
+  printf 'Wine phase passed: %s (%ss)\n' "$phase" "$((SECONDS - started))"
+}
 
 wine_exec 90s wineboot -u
 phase=install
@@ -51,6 +64,9 @@ test -s "$app/unins000.exe"
 echo 'Wine: installer created Noah.exe and the uninstaller.'
 
 phase=runtime
+if [[ "${NOAH_WINE_DIAGNOSTICS:-}" == 1 ]]; then
+  export WINEDEBUG=fixme-all,err+all
+fi
 wine_exec 90s wine "$app/Noah.exe" --smoke-check --smoke-report 'C:\noah-runtime.txt'
 report="$WINEPREFIX/drive_c/noah-runtime.txt"
 test -s "$report"
