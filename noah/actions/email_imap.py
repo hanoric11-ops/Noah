@@ -287,6 +287,26 @@ def _mailbox_scope(cfg: dict, folder: str) -> str:
     return hashlib.sha256(json.dumps(fields, ensure_ascii=True).encode("ascii")).hexdigest()[:24]
 
 
+def _fetch_literals(data, wanted: set[str]) -> dict[str, bytes]:
+    """Associate response literals with UIDs, not sequence numbers or order."""
+    found: dict[str, bytes] = {}
+    for index, item in enumerate(data or []):
+        if not isinstance(item, tuple) or len(item) != 2:
+            continue
+        metadata, payload = item
+        if not isinstance(metadata, bytes) or not isinstance(payload, bytes):
+            continue
+        # imaplib exposes attributes after the literal as a separate bytes item.
+        tail = data[index + 1] if index + 1 < len(data) else None
+        if isinstance(tail, bytes):
+            metadata += b" " + tail
+        match = re.search(rb"(?:^|[ (])UID ([0-9]+)(?=[ )]|$)", metadata, re.I)
+        uid = _uid_number(match[1]) if match else None
+        if uid in wanted:
+            found.setdefault(uid, payload)
+    return found
+
+
 def mail_list(max_results: int = 10, folder: str = "INBOX", unread_only: bool = False,
               account: str = "") -> str:
     """Список последних писем из папки по IMAP (safe)."""
@@ -312,17 +332,19 @@ def mail_list(max_results: int = 10, folder: str = "INBOX", unread_only: bool = 
         typ, data = conn.uid("SEARCH", None, criteria)
         if typ != "OK" or not data or not data[0]:
             return f"Почта ({fld}): писем не найдено."
-        ids = data[0].split()[-limit:]
+        ids = sorted({uid for item in data[0].split() if (uid := _uid_number(item))},
+                     key=int, reverse=True)[:limit]
         rows: list[str] = []
         scope = _mailbox_scope(cfg, fld)
-        for msg_id in reversed(ids):
-            uid = _uid_number(msg_id)
-            if uid is None:
+        if ids:
+            st, msg_data = conn.uid("FETCH", ",".join(ids), "(UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])")
+            headers = _fetch_literals(msg_data, set(ids)) if st == "OK" else {}
+        else:
+            headers = {}
+        for uid in ids:
+            if uid not in headers:
                 continue
-            st, msg_data = conn.uid("FETCH", uid, "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])")
-            if st != "OK" or not msg_data or not isinstance(msg_data[0], tuple):
-                continue
-            hdr = email.message_from_bytes(msg_data[0][1])
+            hdr = email.message_from_bytes(headers[uid])
             subj = _decode_mime(hdr.get("Subject")) or "(без темы)"
             frm = _decode_mime(hdr.get("From"))
             date_s = str(hdr.get("Date") or "")[:32]
@@ -367,10 +389,11 @@ def mail_read(msg_id: str, folder: str = "INBOX", account: str = "") -> str:
             return f"Почта: не удалось открыть папку «{fld}»."
         if _uid_validity(conn) != validity:
             return "Почта: папка изменилась или выбрана другая папка; обновите список писем."
-        st, msg_data = conn.uid("FETCH", uid, "(BODY.PEEK[])")
-        if st != "OK" or not msg_data or not isinstance(msg_data[0], tuple):
+        st, msg_data = conn.uid("FETCH", uid, "(UID BODY.PEEK[])")
+        messages = _fetch_literals(msg_data, {uid}) if st == "OK" else {}
+        if uid not in messages:
             return f"Почта: письмо id={mid} не найдено."
-        msg = email.message_from_bytes(msg_data[0][1])
+        msg = email.message_from_bytes(messages[uid])
         subj = _decode_mime(msg.get("Subject")) or "(без темы)"
         frm = _decode_mime(msg.get("From"))
         date_s = str(msg.get("Date") or "")[:40]

@@ -33,7 +33,7 @@ def test_list_and_read_use_stable_uid_and_reject_old_generation(monkeypatch):
             calls.append(args)
             if args[0] == 'SEARCH':
                 return 'OK', [b'7 91']
-            return 'OK', [(b'body', b'Subject: Test\r\n\r\nBody')]
+            return 'OK', [(b'1 (UID 91 BODY[] {21}', b'Subject: Test\r\n\r\nBody')]
 
         def logout(self):
             calls.append('logout')
@@ -45,10 +45,10 @@ def test_list_and_read_use_stable_uid_and_reject_old_generation(monkeypatch):
     listing = email_imap.mail_list(max_results=1, unread_only=True)
     ref = re.search(r'id=([0-9a-f]{24}:42:91) ', listing)[1]
     assert calls == [('INBOX', True), ('SEARCH', None, 'UNSEEN'),
-                     ('FETCH', '91', '(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])'), 'logout']
+                     ('FETCH', '91', '(UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])'), 'logout']
     calls.clear()
     assert email_imap.mail_read(ref).endswith('Body')
-    assert calls == [('INBOX', True), ('FETCH', '91', '(BODY.PEEK[])'), 'logout']
+    assert calls == [('INBOX', True), ('FETCH', '91', '(UID BODY.PEEK[])'), 'logout']
     calls.clear()
     assert 'другому ящику или папке' in email_imap.mail_read(ref, folder='Archive')
     with monkeypatch.context() as patch:
@@ -113,7 +113,7 @@ def test_imap_uid_roundtrip_over_loopback(monkeypatch):
             server.shutdown()
             thread.join(timeout=3)
     assert [arg for verb, arg in wire if verb == b'UID'] == [
-        b'SEARCH ALL', b'FETCH 142 (BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])', b'FETCH 142 (BODY.PEEK[])',
+        b'SEARCH ALL', b'FETCH 142 (UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])', b'FETCH 142 (UID BODY.PEEK[])',
     ]
 
 
@@ -277,3 +277,34 @@ def test_imap_and_smtp_over_verified_tls(tmp_path, monkeypatch):
         finally:
             server.shutdown()
             worker.join(timeout=3)
+
+
+def test_mail_list_batches_headers_and_handles_unordered_partial_fetch(monkeypatch):
+    fetches = []
+
+    class Inbox:
+        def select(self, *_args, **_kwargs):
+            return 'OK', []
+
+        def response(self, _key):
+            return 'UIDVALIDITY', [b'3']
+
+        def uid(self, command, *args):
+            if command == 'SEARCH':
+                return 'OK', [b'2 20 11 7 20']
+            fetches.append(args)
+            return 'OK', [
+                (b'3 (UID 11 BODY[] {17}', b'Subject: older\r\n'), b')',
+                (b'1 (UID 2 BODY[] {18}', b'Subject: unrelated\r\n'), b')',
+                (b'4 (BODY[] {17}', b'Subject: newer\r\n'), b' UID 20)',
+            ]
+
+        def logout(self):
+            pass
+
+    monkeypatch.setattr(email_imap, '_cfg', lambda _: dict(enabled=True, address='fixture', password='fixture'))
+    monkeypatch.setattr(email_imap, '_imap_connect', lambda _: Inbox())
+    listing = email_imap.mail_list(max_results=3)
+    assert listing.index('newer') < listing.index('older')
+    assert 'unrelated' not in listing and ':3:7 ' not in listing
+    assert fetches == [('20,11,7', '(UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])')]
