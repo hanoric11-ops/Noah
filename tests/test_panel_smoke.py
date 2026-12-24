@@ -3208,3 +3208,33 @@ def test_mail_settings_save_preserves_custom_transport_and_account_identity(pane
     assert selected['address'] == email['active_account'] == 'renamed@example.test'
     assert (selected['imap_port'], selected['smtp_port'], selected['use_ssl']) == (1143, 1587, False)
     assert (selected['id'], selected['label'], selected['enabled'], selected['timeout']) == ('stable-fixture', 'Custom', False, 24)
+
+
+def test_mail_account_switch_keeps_edits_and_loads_active_account(monkeypatch):
+    from copy import deepcopy
+    from noah.ui import panel as panelmod
+
+    config = deepcopy(panelmod.cfgmod.load())
+    config['email'].update(address='old@example.test', active_account='custom-b', accounts=[
+        {'id': 'custom-a', 'address': 'a@example.test', 'imap_port': 1143, 'smtp_port': 1587, 'use_ssl': False},
+        {'id': 'custom-b', 'address': 'b@example.test', 'imap_port': 1993, 'smtp_port': 465, 'use_ssl': True},
+    ])
+    monkeypatch.setattr(panelmod.cfgmod, 'load', lambda *a, **kw: deepcopy(config))
+    with _open_panel(persist=True) as (window, _app):
+        saved = []
+        monkeypatch.setattr(panelmod.cfgmod, 'save', lambda obj: saved.append(deepcopy(obj)))
+        assert window.cmb_email_accounts.currentData() == 1
+        assert window.ed_email_addr.text() == 'b@example.test'
+        window.sp_email_smtp_port.setValue(2587)
+        window.cmb_email_accounts.setCurrentIndex(0)
+        assert window.ed_email_addr.text() == 'a@example.test'
+        assert window.sp_email_imap_port.value() == 1143 and not window.cb_email_imap_ssl.isChecked()
+        window.sp_email_imap_port.setValue(2143)
+        window.cmb_email_accounts.setCurrentIndex(1)
+        assert window.sp_email_smtp_port.value() == 2587
+        window._save_settings(silent=True)
+        email = saved[-1]['email']
+        assert email['active_account'] == 'b@example.test'
+        assert [(a['id'], a['imap_port'], a['smtp_port']) for a in email['accounts']] == [
+            ('custom-a', 2143, 1587), ('custom-b', 1993, 2587),
+        ]

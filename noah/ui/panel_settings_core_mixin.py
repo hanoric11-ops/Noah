@@ -740,7 +740,11 @@ class _PanelSettingsCoreMixin:
                     self.cmb_email_accounts.setCurrentIndex(select_idx)
             self.cmb_email_accounts.blockSignals(False)
 
+        loaded_mail_idx = -1
+
         def _load_mail_account_fields(idx: int) -> None:
+            nonlocal loaded_mail_idx
+            loaded_mail_idx = idx
             if not (0 <= idx < len(self._email_accounts_data)):
                 return
             acc = self._email_accounts_data[idx]
@@ -757,8 +761,13 @@ class _PanelSettingsCoreMixin:
 
         def _on_mail_account_selected(combo_idx: int) -> None:
             data_idx = self.cmb_email_accounts.itemData(combo_idx)
-            if isinstance(data_idx, int) and data_idx >= 0:
-                _load_mail_account_fields(data_idx)
+            if not isinstance(data_idx, int) or data_idx == loaded_mail_idx:
+                return
+            if 0 <= loaded_mail_idx < len(self._email_accounts_data):
+                old = self._mail_account_from_fields(self._email_accounts_data[loaded_mail_idx])
+                self._email_accounts_data[loaded_mail_idx] = old
+                self.cmb_email_accounts.setItemText(loaded_mail_idx, f"[{old['preset']}] {old['address'] or '(новый ящик)'}")
+            _load_mail_account_fields(data_idx)
 
         def _add_mail_account() -> None:
             cur_addr = self.ed_email_addr.text().strip()
@@ -797,11 +806,17 @@ class _PanelSettingsCoreMixin:
                 if self._email_accounts_data:
                     _load_mail_account_fields(max(0, idx - 1))
                 else:
+                    _load_mail_account_fields(-1)
                     self.ed_email_addr.clear()
                     self.ed_email_pass.clear()
                 self._save_settings(silent=True)
 
-        _refresh_mail_accounts_combo(0)
+        wanted = str(_ecfg.get("active_account") or _ecfg.get("address") or "").strip().lower()
+        active_idx = next((i for i, acc in enumerate(self._email_accounts_data) if wanted and wanted in {
+            str(acc.get("id") or "").lower(), str(acc.get("address") or "").lower(),
+        }), 0)
+        _refresh_mail_accounts_combo(active_idx)
+        _load_mail_account_fields(active_idx if self._email_accounts_data else -1)
         self.cmb_email_accounts.currentIndexChanged.connect(_on_mail_account_selected)
         _btn_acc_add.clicked.connect(_add_mail_account)
         _btn_acc_del.clicked.connect(_del_mail_account)
