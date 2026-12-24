@@ -3003,3 +3003,59 @@ def test_mobile_qr_control_from_settings_redeems_and_revokes_live_server(panel, 
             assert file.status_code == 200 and file.text == "fixture"
     finally:
         server.stop()
+
+
+def test_aurora_recovered_reminder_shows_banner_and_one_archive_row(panel, tmp_path, monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    from noah.core_reminder_runtime import poll_due_reminders
+    from noah.reminders import ReminderStore
+
+    p, app = panel
+    p._reset_reminders_for_profile()
+    p.show()
+    p._switch_page(p.PAGE_REMIND)
+    app.processEvents()
+    monkeypatch.setattr(p, 'tray', None)
+    monkeypatch.setattr(p, 'island', None)
+    monkeypatch.setattr(p, 'speaker', None)
+    monkeypatch.setitem(p.cfg['ui'], 'notify_bubble', False)
+    store = ReminderStore(tmp_path / 'reminders.db', p._profile_v)
+    core = SimpleNamespace(_reminders=store, _stats_payload=lambda: {'type': 'test.stats'})
+    shown = []
+    online = False
+    banner = p._show_banner
+
+    def record_banner(title, text):
+        shown.append(text)
+        banner(title, text)
+
+    monkeypatch.setattr(p, '_show_banner', record_banner)
+
+    def send(message, *, queue_on_failure=True):
+        if message['type'] == 'notify.show':
+            assert not queue_on_failure
+        if not online:
+            return False
+        p._on_bus(message)
+        return True
+
+    def poll():
+        poll_due_reminders(core, SimpleNamespace(send=send), journal_log=lambda *a, **kw: None)
+
+    try:
+        text = 'Проверить письмо перед встречей'
+        store.add(text, time.time() - 1)
+        poll()
+        assert not shown and store.pending_notifications()
+        online = True
+        poll()
+        poll()
+        assert shown == [text]
+        assert p._banner.isVisible() and p._banner_text.text() == text
+        p._reminder_tabs.setCurrentIndex(1)
+        assert p.notify_list.count() == 1
+        assert p._notifications_cache[0]['text'] == text
+    finally:
+        store.close()
