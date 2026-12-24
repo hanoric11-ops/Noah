@@ -76,9 +76,9 @@ NOAH_TEST_TURN_MODULE="$PWD/tests/fixtures/mobile-turn/node_modules/turn-server/
 
 ## Кандидат для текущей приёмки
 
-- Исходники: [`4edf70b`](https://github.com/hanoric11-ops/Noah/commit/4edf70b00635d4ab02628521a3d4e9a7663637e2).
-- Android 1.0.1: [ZIP с debug APK](https://github.com/hanoric11-ops/Noah/actions/runs/51497438213/artifacts/17731956942), вход в GitHub обязателен. [Задача Android](https://github.com/hanoric11-ops/Noah/actions/runs/51497438213/job/159147624627) успешно проверила метаданные и подпись APK, JUnit, сопряжение и повторное подключение по свежему QR после отзыва в эмуляторе. [Отчёт Android](https://github.com/hanoric11-ops/Noah/actions/runs/51497438213/artifacts/17732755525).
-- Windows: [установщик и ZIP](https://github.com/hanoric11-ops/Noah/actions/runs/51497438213/artifacts/17733780468), из того же SHA. [Задача Windows](https://github.com/hanoric11-ops/Noah/actions/runs/51497438213/job/159147624049) прошла запуск EXE, проверку ZIP, установку, повторную установку и удаление. Обновление поверх старой версии в этом прогоне не проверялось.
+- Исходники: [`16457c2`](https://github.com/hanoric11-ops/Noah/commit/16457c28ee90d1d6d033267c121c3197c68d83f1).
+- Android 1.0.1: [ZIP с debug APK](https://github.com/hanoric11-ops/Noah/actions/runs/51500958390/artifacts/17733278047), вход в GitHub обязателен. [Задача Android](https://github.com/hanoric11-ops/Noah/actions/runs/51500958390/job/159159173837) успешно проверила метаданные и подпись APK, JUnit, сопряжение и повторное подключение по свежему QR после отзыва в эмуляторе, а также манифест и подпись скачанного обратно APK. [Отчёт Android](https://github.com/hanoric11-ops/Noah/actions/runs/51500958390/artifacts/17733793176).
+- Windows: [установщик и ZIP](https://github.com/hanoric11-ops/Noah/actions/runs/51500958390/artifacts/17735015826), из того же SHA. [Задача Windows](https://github.com/hanoric11-ops/Noah/actions/runs/51500958390/job/159159173327) прошла запуск EXE, проверку ZIP, установку, повторную установку и удаление с проверкой сохранности тестовых пользовательских файлов. Обновление поверх старой версии в этом прогоне не проверялось.
 
 В Windows-артефакте `dist/Noah-Setup-v1.0.exe` — установщик, а
 `dist/Noah-win64.zip` — готовая переносимая сборка. Архив
