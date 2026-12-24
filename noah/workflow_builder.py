@@ -488,40 +488,60 @@ class WorkflowEngine:
             return list(reversed(self._data["executions"][-max(1, int(limit)):]))
 
     def export_n8n_json(self, wf_id_or_name: str) -> dict[str, Any] | None:
-        """Сформировать совместимый с n8n граф узлов для импорта."""
+        """Export an inactive template, not an executable copy of Noah actions."""
         wf = self.get_workflow(wf_id_or_name)
         if not wf:
             return None
-        trig_name = f"Trigger ({wf['trigger_type']})"
-        nodes: list[dict[str, Any]] = [
-            {
-                "id": "trigger",
-                "name": trig_name,
-                "type": "n8n-nodes-base.manualTrigger"
-                if wf["trigger_type"] == "manual"
-                else "n8n-nodes-base.scheduleTrigger",
-                "position": [180, 260],
-                "parameters": wf.get("trigger_config") or {},
-            }
-        ]
+        trigger_type = wf["trigger_type"]
+        trig_name = f"Trigger ({trigger_type})"
+        node_type = "n8n-nodes-base.manualTrigger"
+        parameters: dict[str, Any] = {}
+        notes = "Шаблон: замените заглушки действиями n8n перед активацией."
+        if trigger_type == "schedule":
+            raw = (wf.get("trigger_config") or {}).get("interval_min", 60)
+            try:
+                minutes = max(1, round(float(raw))) if not isinstance(raw, bool) else 60
+            except (TypeError, ValueError, OverflowError):
+                minutes = 60
+            rule = None
+            if minutes < 60:
+                rule = {"field": "minutes", "minutesInterval": minutes}
+            elif minutes % 60 == 0 and minutes < 24 * 60:
+                rule = {"field": "hours", "hoursInterval": minutes // 60}
+            if rule is not None:
+                node_type = "n8n-nodes-base.scheduleTrigger"
+                parameters = {"rule": {"interval": [rule]}}
+                notes += " Проверьте время и часовой пояс расписания после импорта."
+            else:
+                notes += " Интервал Ноя не перенесён: настройте расписание вручную."
+        elif trigger_type != "manual":
+            notes += " Локальный триггер Ноя не переносится: выберите триггер в n8n."
+        nodes: list[dict[str, Any]] = [{
+            "id": "trigger",
+            "name": trig_name,
+            "type": node_type,
+            "typeVersion": 1,
+            "position": [180, 260],
+            "parameters": parameters,
+            "notes": notes,
+            "notesInFlow": True,
+        }]
         connections: dict[str, Any] = {}
         prev_name = trig_name
         for idx, st in enumerate(wf.get("steps") or []):
             nname = f"{idx + 1}. {st.get('title') or st.get('action_name') or 'Шаг'}"
             nodes.append({
-                "id": st.get("id") or f"step_{idx}",
+                "id": f"step_{idx + 1}",
                 "name": nname,
                 "type": "n8n-nodes-base.noOp",
+                "typeVersion": 1,
                 "position": [420 + idx * 240, 260],
-                "parameters": {
-                    "noah_kind": st.get("kind"),
-                    "noah_action": st.get("action_name"),
-                    "args": st.get("args") or {},
-                },
+                "parameters": {},
+                "notes": "Заглушка Ноя: добавьте нужное действие и его настройки вручную.",
             })
             connections[prev_name] = {"main": [[{"node": nname, "type": "main", "index": 0}]]}
             prev_name = nname
-        return {"name": wf["name"], "nodes": nodes, "connections": connections, "active": False}
+        return {"name": wf["name"], "nodes": nodes, "connections": connections, "settings": {}, "active": False}
 
     # ── Kanban-доска идей и сценариев (Идея / План / В работе / Готово) ──
     def _kanban_snapshot_unlocked(self) -> dict[str, Any]:

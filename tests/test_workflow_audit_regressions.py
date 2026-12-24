@@ -50,3 +50,37 @@ def test_n8n_placeholder_export_is_inactive(tmp_path):
     export = engine.export_n8n_json(wf['id'])
     assert export['active'] is False
     assert export['nodes'][1]['type'] == 'n8n-nodes-base.noOp'
+
+
+def test_n8n_template_exports_supported_schedule_and_omits_action_arguments(tmp_path):
+    import json
+
+    engine = WorkflowEngine(tmp_path)
+    wf = engine.save_workflow({
+        'name': 'Hourly report', 'trigger_type': 'schedule', 'trigger_config': {'interval_min': 180},
+        'steps': [{'id': 'same', 'title': 'Send report', 'args': {'api_key': 'fixture-secret'}},
+                  {'id': 'same', 'title': 'Archive report', 'args': {'path': '/fixture/private'}}],
+    })
+    result = engine.export_n8n_json(wf['id'])
+    trigger, first, second = result['nodes']
+    assert trigger['type'] == 'n8n-nodes-base.scheduleTrigger' and trigger['typeVersion'] == 1
+    assert trigger['parameters'] == {'rule': {'interval': [{'field': 'hours', 'hoursInterval': 3}]}}
+    assert len({node['id'] for node in result['nodes']}) == 3
+    assert first['parameters'] == second['parameters'] == {}
+    assert result['connections'][first['name']]['main'][0][0]['node'] == second['name']
+    exported = json.dumps(result)
+    assert 'fixture-secret' not in exported and '/fixture/private' not in exported
+
+
+def test_n8n_template_falls_back_to_manual_for_local_triggers_and_unsupported_intervals(tmp_path):
+    import json
+
+    engine = WorkflowEngine(tmp_path)
+    for trigger, config in [('file_changed', {'path': '/fixture/private'}), ('schedule', {'interval_min': 90})]:
+        wf = engine.save_workflow({'name': trigger, 'trigger_type': trigger, 'trigger_config': config})
+        result = engine.export_n8n_json(wf['id'])
+        node = result['nodes'][0]
+        assert result['active'] is False
+        assert node['type'] == 'n8n-nodes-base.manualTrigger'
+        assert node['parameters'] == {} and node['notesInFlow']
+        assert '/fixture/private' not in json.dumps(result)
