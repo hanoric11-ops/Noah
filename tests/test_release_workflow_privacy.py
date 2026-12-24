@@ -145,7 +145,7 @@ def test_tag_only_mode_excludes_all_build_and_publish_jobs():
     assert workflow['permissions'] == {'contents': 'read'}
     assert workflow['on']['workflow_dispatch']['inputs']['tag_preflight_only']['default'] == 'false'
     jobs = workflow['jobs']
-    assert jobs['preflight']['if'] == 'inputs.tag_preflight_only'
+    assert 'inputs.tag_preflight_only && !inputs.audit_release_only' in jobs['preflight']['if']
     assert 'permissions' not in jobs['preflight']
     assert 'scripts/check_release_tag.py' in jobs['preflight']['steps'][-1]['run']
     for name in ('build', 'build_apk', 'release_checkup', 'verify_windows_download', 'publish_release'):
@@ -182,3 +182,18 @@ def test_checkup_discovers_smoke_coverage_and_does_not_accept_no_checks():
     swarm = next(step for step in steps if 'Swarm passes' in step.get('name', ''))
     assert 'scripts/swarm_pass[0-9]*_*.py' in swarm['run'] and 'No Swarm checks discovered' in swarm['run']
     assert 'exit "$failed"' in swarm['run']
+
+
+def test_public_release_audit_is_read_only_and_does_not_trigger_builds():
+    workflow = yaml.load((ROOT / 'build_exe.yml').read_text(encoding='utf-8'), Loader=yaml.BaseLoader)
+    assert workflow['permissions'] == {'contents': 'read'}
+    assert workflow['on']['workflow_dispatch']['inputs']['audit_release_only']['default'] == 'false'
+    jobs = workflow['jobs']
+    job = jobs['audit_published_release']
+    assert job['if'] == 'inputs.audit_release_only' and 'permissions' not in job
+    assert 'scripts/audit_published_release.py' in job['steps'][-1]['run']
+    for name in ('build', 'build_apk', 'release_checkup', 'verify_windows_download', 'publish_release'):
+        assert '!inputs.audit_release_only' in jobs[name]['if']
+    publish = jobs['publish_release']['steps'][-1]['run']
+    assert publish.index('gh release create') < publish.index('scripts/audit_published_release.py')
+    assert '--sums flat_assets/SHA256SUMS.txt --expected-commit' in publish

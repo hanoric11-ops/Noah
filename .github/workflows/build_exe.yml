@@ -5,6 +5,10 @@ name: Build Noah.exe (Windows)
 on:
   workflow_dispatch:
     inputs:
+      audit_release_only:
+        description: 'Проверить уже опубликованный предрелиз, ничего не изменяя'
+        type: boolean
+        default: false
       tag_preflight_only:
         description: 'Только проверка тега без сборки и без черновика'
         type: boolean
@@ -57,7 +61,7 @@ permissions:
 
 jobs:
   preflight:
-    if: inputs.tag_preflight_only
+    if: ${{ inputs.tag_preflight_only && !inputs.audit_release_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -81,12 +85,36 @@ jobs:
           python3 scripts/check_release_tag.py "$PLATFORM" "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY"
           printf 'Tag check passed for the selected checkout and objects visible to this read-only job. Nothing was created.\n' >> "$GITHUB_STEP_SUMMARY"
 
+  audit_published_release:
+    if: inputs.audit_release_only
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout audit code
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git init -q
+          auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\r\n')
+          printf '::add-mask::%s\n' "$auth"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git fetch --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
+      - name: Audit published prerelease without modifying it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          python3 scripts/audit_published_release.py "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY"
+          printf 'Published prerelease: resolved tag and all hosted asset digests verified.\n' >> "$GITHUB_STEP_SUMMARY"
+
   release_checkup:
-    if: ${{ !inputs.tag_preflight_only && (inputs.upload_artifacts || inputs.publish_release || inputs.publish_prerelease) }}
+    if: ${{ !inputs.tag_preflight_only && !inputs.audit_release_only && (inputs.upload_artifacts || inputs.publish_release || inputs.publish_prerelease) }}
     uses: ./.github/workflows/checkup.yml
 
   build:
-    if: ${{ !inputs.tag_preflight_only }}
+    if: ${{ !inputs.tag_preflight_only && !inputs.audit_release_only }}
     runs-on: ${{ fromJSON(inputs.windows_runner == 'self-hosted-windows' && '["self-hosted","Windows","X64"]' || '"windows-latest"') }}
     timeout-minutes: 45
     env:
@@ -339,7 +367,7 @@ jobs:
           if-no-files-found: error
 
   build_apk:
-    if: ${{ !inputs.tag_preflight_only && (inputs.include_apk || inputs.publish_prerelease) }}
+    if: ${{ !inputs.tag_preflight_only && !inputs.audit_release_only && (inputs.include_apk || inputs.publish_prerelease) }}
     uses: ./.github/workflows/build_apk_candidate.yml
     with:
       run_emulator_test: true
@@ -349,7 +377,7 @@ jobs:
     name: Verify downloads and stage release payload without publishing
     needs: [build, build_apk, release_checkup]
     if: >-
-      ${{ !cancelled() && !inputs.tag_preflight_only && needs.build.result == 'success' && needs.release_checkup.result == 'success' &&
+      ${{ !cancelled() && !inputs.tag_preflight_only && !inputs.audit_release_only && needs.build.result == 'success' && needs.release_checkup.result == 'success' &&
       (needs.build_apk.result == 'success' || needs.build_apk.result == 'skipped') &&
       (inputs.publish_release || inputs.publish_prerelease || inputs.upload_artifacts) }}
     runs-on: ubuntu-latest
@@ -405,7 +433,7 @@ jobs:
 
   publish_release:
     needs: [build, build_apk, verify_windows_download, release_checkup]
-    if: always() && !inputs.tag_preflight_only && needs.build.result == 'success' && needs.verify_windows_download.result == 'success' && (needs.build_apk.result == 'success' || needs.build_apk.result == 'skipped') && needs.release_checkup.result == 'success' && (inputs.publish_release || (inputs.publish_prerelease && needs.build_apk.result == 'success'))
+    if: always() && !inputs.tag_preflight_only && !inputs.audit_release_only && needs.build.result == 'success' && needs.verify_windows_download.result == 'success' && (needs.build_apk.result == 'success' || needs.build_apk.result == 'skipped') && needs.release_checkup.result == 'success' && (inputs.publish_release || (inputs.publish_prerelease && needs.build_apk.result == 'success'))
     runs-on: windows-latest
     permissions:
       contents: write
@@ -513,3 +541,9 @@ jobs:
           fi
           gh release create "$REL_TAG" flat_assets/* "${flags[@]}" \
             --target "$GITHUB_SHA" --title "$REL_TAG" --notes "$notes"
+
+          if [[ "$PUBLIC_PREVIEW" == true ]]; then
+            python scripts/audit_published_release.py "$REL_TAG" --repo "$GITHUB_REPOSITORY" \
+              --sums flat_assets/SHA256SUMS.txt --expected-commit "$GITHUB_SHA"
+            printf 'The published prerelease tag and hosted files match the staged release.\n' >> "$GITHUB_STEP_SUMMARY"
+          fi
