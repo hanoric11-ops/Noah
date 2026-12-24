@@ -5,6 +5,15 @@ name: Build Noah.exe (Windows)
 on:
   workflow_dispatch:
     inputs:
+      tag_preflight_only:
+        description: 'Только проверка тега без сборки и без черновика'
+        type: boolean
+        default: false
+      tag_platform:
+        description: 'Платформа для проверки тега (совместная сборка: windows)'
+        type: choice
+        options: [windows, android]
+        default: windows
       windows_runner:
         description: 'Windows runner (hosted by default)'
         type: choice
@@ -42,7 +51,33 @@ permissions:
   contents: read
 
 jobs:
+  preflight:
+    if: inputs.tag_preflight_only
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout verified revision
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git init -q
+          auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\r\n')
+          printf '::add-mask::%s\n' "$auth"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git fetch --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
+      - name: Check tag syntax, version and collisions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLATFORM: ${{ inputs.tag_platform }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          python3 scripts/check_release_tag.py "$PLATFORM" "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY"
+          printf 'Tag check passed for the selected checkout and objects visible to this read-only job. Nothing was created.\n' >> "$GITHUB_STEP_SUMMARY"
+
   build:
+    if: ${{ !inputs.tag_preflight_only }}
     runs-on: ${{ fromJSON(inputs.windows_runner == 'self-hosted-windows' && '["self-hosted","Windows","X64"]' || '"windows-latest"') }}
     timeout-minutes: 45
     env:
@@ -295,7 +330,7 @@ jobs:
           if-no-files-found: error
 
   build_apk:
-    if: inputs.include_apk
+    if: ${{ !inputs.tag_preflight_only && inputs.include_apk }}
     uses: ./.github/workflows/build_apk_candidate.yml
     with:
       run_emulator_test: true
@@ -305,7 +340,7 @@ jobs:
     name: Verify downloads and stage release payload without publishing
     needs: [build, build_apk]
     if: >-
-      ${{ !cancelled() && needs.build.result == 'success' &&
+      ${{ !cancelled() && !inputs.tag_preflight_only && needs.build.result == 'success' &&
       (needs.build_apk.result == 'success' || needs.build_apk.result == 'skipped') &&
       (inputs.publish_release || inputs.upload_artifacts) }}
     runs-on: ubuntu-latest
@@ -361,7 +396,7 @@ jobs:
 
   publish_release:
     needs: [build, build_apk, verify_windows_download]
-    if: always() && needs.build.result == 'success' && needs.verify_windows_download.result == 'success' && (needs.build_apk.result == 'success' || needs.build_apk.result == 'skipped') && (inputs.publish_release)
+    if: always() && !inputs.tag_preflight_only && needs.build.result == 'success' && needs.verify_windows_download.result == 'success' && (needs.build_apk.result == 'success' || needs.build_apk.result == 'skipped') && (inputs.publish_release)
     runs-on: windows-latest
     permissions:
       contents: write
@@ -452,24 +487,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REL_TAG: ${{ inputs.release_tag }}
         run: |
-          if [[ ! "$REL_TAG" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?(-[a-zA-Z0-9.-]+)?$ ]]; then
-            echo 'Invalid release tag; expected vMAJOR.MINOR[.PATCH][-PRERELEASE].' >&2
-            exit 1
-          fi
-          version=$(tr -d '\r\n' < VERSION.txt)
-          [[ "${REL_TAG%%-*}" == "v$version" ]] || { echo 'Release tag does not match VERSION.txt.' >&2; exit 1; }
-          if gh release view "$REL_TAG" >/dev/null 2>&1; then
-            echo 'Refusing to overwrite an existing draft or release.' >&2
-            exit 1
-          fi
-          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\r\n')
-          printf '::add-mask::%s\n' "$auth"
-          existing_tag=$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
-            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git ls-remote --tags origin "refs/tags/$REL_TAG")
-          if [[ -n "$existing_tag" ]]; then
-            echo 'Refusing to attach a candidate to a pre-existing tag.' >&2
-            exit 1
-          fi
+          python scripts/check_release_tag.py windows "$REL_TAG" --repo "$GITHUB_REPOSITORY"
           gh release create "$REL_TAG" flat_assets/* --draft \
             --target "$GITHUB_SHA" --title "$REL_TAG" \
             --notes "Кандидат из ${GITHUB_SHA}. Не публиковать до прохождения docs/RELEASE_CHECKLIST.md."

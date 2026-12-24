@@ -65,7 +65,7 @@ def test_windows_and_android_drafts_verify_downloaded_manifest_before_gh_release
     for text in (windows, android):
         assert text.index('release_candidate_manifest.py verify') < text.index('gh release create')
         assert 'ls-remote --exit-code' not in text
-        assert 'existing_tag=$(GIT_CONFIG_COUNT=1' in text
+        assert text.index('scripts/check_release_tag.py') < text.index('gh release create')
     assert 'stage_release_candidate.py' in windows
 
 
@@ -138,3 +138,15 @@ def test_windows_bundle_download_is_a_read_only_draft_gate():
                       if 'stage_release_candidate.py' in step.get('run', ''))
     assert 'stage_release_candidate.py' in staging and 'gh release' not in staging
     assert 'sha256sum --strict --check SHA256SUMS.txt' in staging and 'sha256sum --strict --check SHA256SUMS.txt' in draft_step['run']
+
+
+def test_tag_only_mode_excludes_all_build_and_publish_jobs():
+    workflow = yaml.load((ROOT / 'build_exe.yml').read_text(encoding='utf-8'), Loader=yaml.BaseLoader)
+    assert workflow['permissions'] == {'contents': 'read'}
+    assert workflow['on']['workflow_dispatch']['inputs']['tag_preflight_only']['default'] == 'false'
+    jobs = workflow['jobs']
+    assert jobs['preflight']['if'] == 'inputs.tag_preflight_only'
+    assert 'permissions' not in jobs['preflight']
+    assert 'scripts/check_release_tag.py' in jobs['preflight']['steps'][-1]['run']
+    for name in ('build', 'build_apk', 'verify_windows_download', 'publish_release'):
+        assert '!inputs.tag_preflight_only' in jobs[name]['if']

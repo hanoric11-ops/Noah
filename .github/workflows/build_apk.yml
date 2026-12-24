@@ -67,18 +67,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           REL_TAG: ${{ inputs.release_tag }}
         run: |
-          [[ "$REL_TAG" =~ ^android-v[0-9]+\.[0-9]+(\.[0-9]+)?(-[a-zA-Z0-9.-]+)?$ ]]
-          version=$(tr -d '\r\n' < android/VERSION.txt)
-          android_tag=${REL_TAG#android-v}
-          [[ "${android_tag%%-*}" == "$version" ]] || { echo 'Release tag does not match android/VERSION.txt.' >&2; exit 1; }
-          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\r\n')
-          printf '::add-mask::%s\n' "$auth"
-          existing_tag=$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
-            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git ls-remote --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "refs/tags/$REL_TAG")
-          if [[ -n "$existing_tag" ]] || gh release view "$REL_TAG" >/dev/null 2>&1; then
-            echo 'Refusing to overwrite or mix artifacts with an existing release or tag.' >&2
-            exit 1
-          fi
+          python3 scripts/check_release_tag.py android "$REL_TAG" --repo "$GITHUB_REPOSITORY"
           python3 scripts/release_candidate_manifest.py verify android release_assets/android-candidate.json release_assets/NoahMobile.apk
           (cd release_assets && sha256sum NoahMobile.apk android-candidate.json > SHA256SUMS.txt)
           gh release create "$REL_TAG" release_assets/NoahMobile.apk release_assets/android-candidate.json release_assets/SHA256SUMS.txt \
