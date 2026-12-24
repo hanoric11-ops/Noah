@@ -104,7 +104,11 @@ class _PanelAvatarPersonaMixin:
         dlg.finished.connect(timer.stop)
         btn_test.clicked.connect(_save_and_test)
         btn_close.clicked.connect(dlg.reject)
-        dlg.exec()
+        try:
+            dlg.exec()
+        finally:
+            timer.stop()
+            dlg.deleteLater()
 
     def _speaker_started(self) -> None:
         try:

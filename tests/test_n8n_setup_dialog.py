@@ -6,24 +6,33 @@ from types import SimpleNamespace
 import pytest
 
 
-def test_setup_dialog_stays_responsive_and_saves_only_verified_settings(monkeypatch):
+@pytest.fixture(scope="module")
+def qt_app():
     os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
     pytest.importorskip('PySide6')
-    from PySide6.QtCore import QTimer
-    from PySide6.QtWidgets import QApplication, QDialog, QLabel, QLineEdit, QPushButton, QWidget
+    from PySide6.QtWidgets import QApplication
+
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.mark.parametrize('cancel', [False, True], ids=['retry-and-save', 'close-while-pending'])
+def test_setup_dialog_stays_responsive_and_saves_only_verified_settings(monkeypatch, qt_app, cancel):
+    from PySide6.QtCore import QCoreApplication, QEvent, QTimer
+    from PySide6.QtWidgets import QDialog, QLabel, QLineEdit, QPushButton, QWidget
 
     from noah.actions import n8n
     from noah.ui.panel_avatar_persona_mixin import _PanelAvatarPersonaMixin
 
-    app = QApplication.instance() or QApplication([])
+    app = qt_app
     saved, messages, errors = [], [], []
-    first_started, release = Event(), Event()
+    first_started, release, finished = Event(), Event(), Event()
 
     def probe(url, _key):
         if url.endswith('/bad'):
             first_started.set()
             release.wait(2)
-            return False, 'fixture access denied'
+            finished.set()
+            return (True, '') if cancel else (False, 'fixture access denied')
         return True, ''
 
     monkeypatch.setattr(n8n, 'probe_connection', probe)
@@ -53,7 +62,10 @@ def test_setup_dialog_stays_responsive_and_saves_only_verified_settings(monkeypa
             elif stage == 1 and first_started.is_set():
                 assert not test.isEnabled() and not saved
                 stage = 2
-                release.set()
+                if cancel:
+                    dlg.reject()
+                else:
+                    release.set()
             elif stage == 2 and test.isEnabled():
                 assert not saved
                 assert any('fixture access denied' in label.text() for label in dlg.findChildren(QLabel))
@@ -82,6 +94,14 @@ def test_setup_dialog_stays_responsive_and_saves_only_verified_settings(monkeypa
         timer.stop()
         watchdog.stop()
         release.set()
+        assert finished.wait(2)
+        panel.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        app.processEvents()
     assert not errors
+    if cancel:
+        assert stage == 2
+        assert not saved and not messages
+        return
     assert saved == [{'base_url': 'http://127.0.0.1/good', 'api_key': ''}]
     assert [message['type'] for message in messages] == ['config.updated', 'quick.run']

@@ -196,3 +196,29 @@ def test_workflow_list_stops_at_five_pages(monkeypatch):
     monkeypatch.setattr(n8n, '_api', api)
     assert 'лимит в 5 страниц' in n8n.list_workflows()
     assert calls == [None, '1', '2', '3', '4']
+
+
+def test_n8n_api_caps_decompressed_responses(monkeypatch):
+    import gzip
+
+    monkeypatch.setattr(n8n, '_MAX_API_BODY_BYTES', 256)
+    compressed = gzip.compress(b'{"data": [], "description":"' + b'x' * 4096 + b'"}')
+    assert len(compressed) < 256
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header('Content-Encoding', 'gzip')
+            self.end_headers()
+            self.wfile.write(compressed)
+
+    with HTTPServer(('127.0.0.1', 0), Handler) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            cfg = {'base': f'http://127.0.0.1:{server.server_port}', 'key': '', 'timeout': 2}
+            status, reason = n8n._api(cfg, '/api/v1/workflows')
+            assert status == 0 and 'слишком большой' in reason
+        finally:
+            server.shutdown()
+            worker.join(timeout=2)

@@ -50,6 +50,7 @@ import re
 from urllib.parse import urlsplit
 
 DEFAULT_BASE = "http://127.0.0.1:5678"
+_MAX_API_BODY_BYTES = 4 * 1024 * 1024
 
 
 def _cfg() -> dict:
@@ -122,12 +123,20 @@ def _api(cfg: dict, path: str, method: str = "GET", **kw) -> tuple[int, str]:
         return 0, wl_msg
     url = base + path
     try:
-        r = requests.request(method, url, headers=_headers(cfg) if path != "/" else {"Accept": "application/json"},
-                             json=kw.get("json"), params=kw.get("params"),
-                             timeout=cfg["timeout"], allow_redirects=False)
-        if r.status_code == 0:
-            return 0, _unavailable_message(cfg)
-        return r.status_code, r.text if 200 <= r.status_code < 300 and path != "/" else ""
+        with requests.request(method, url, headers=_headers(cfg) if path != "/" else {"Accept": "application/json"},
+                              json=kw.get("json"), params=kw.get("params"),
+                              timeout=cfg["timeout"], allow_redirects=False, stream=True) as response:
+            code = response.status_code
+            if code == 0:
+                return 0, _unavailable_message(cfg)
+            if not 200 <= code < 300 or path == "/":
+                return code, ""
+            body = bytearray()
+            for chunk in response.iter_content(chunk_size=64 * 1024):
+                if len(body) + len(chunk) > _MAX_API_BODY_BYTES:
+                    return 0, "Ответ API n8n слишком большой; список не обработан."
+                body.extend(chunk)
+            return code, body.decode("utf-8-sig", errors="replace")
     except requests.exceptions.ConnectionError as exc:
         try:
             blk = find_whitelist_block_in_exception(exc, thread_only=True)
