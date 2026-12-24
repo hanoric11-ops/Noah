@@ -76,9 +76,9 @@ NOAH_TEST_TURN_MODULE="$PWD/tests/fixtures/mobile-turn/node_modules/turn-server/
 
 ## Кандидат для текущей приёмки
 
-- Исходники: [`36d38c6`](https://github.com/hanoric11-ops/Noah/commit/36d38c6bbe8ad569408a6f1c31c68123945e4d88).
-- Android 1.0.1: [ZIP с debug APK](https://github.com/hanoric11-ops/Noah/actions/runs/51382137705/artifacts/17681794714), вход в GitHub обязателен. [Задача Android](https://github.com/hanoric11-ops/Noah/actions/runs/51382137705/job/158754451020) успешно проверила метаданные и подпись APK, JUnit и сопряжение в эмуляторе.
-- Windows: [установщик и ZIP](https://github.com/hanoric11-ops/Noah/actions/runs/51382137705/artifacts/17684129643), из того же SHA. [Задача Windows](https://github.com/hanoric11-ops/Noah/actions/runs/51382137705/job/158754450426) прошла запуск EXE, проверку ZIP, установку, повторную установку и удаление. Обновление поверх старой версии в этом прогоне не проверялось.
+- Исходники: [`faaa79f`](https://github.com/hanoric11-ops/Noah/commit/faaa79f14b297c48f78c4c07590bcec127c46e2f).
+- Android 1.0.1: [ZIP с debug APK](https://github.com/hanoric11-ops/Noah/actions/runs/51494027498/artifacts/17731086258), вход в GitHub обязателен. [Задача Android](https://github.com/hanoric11-ops/Noah/actions/runs/51494027498/job/159136528821) успешно проверила метаданные и подпись APK, JUnit, сопряжение и повторное подключение по свежему QR после отзыва в эмуляторе. [Отчёт Android](https://github.com/hanoric11-ops/Noah/actions/runs/51494027498/artifacts/17731400181).
+- Windows: [установщик и ZIP](https://github.com/hanoric11-ops/Noah/actions/runs/51494027498/artifacts/17732185326), из того же SHA. [Задача Windows](https://github.com/hanoric11-ops/Noah/actions/runs/51494027498/job/159136528508) прошла запуск EXE, проверку ZIP, установку, повторную установку и удаление. Обновление поверх старой версии в этом прогоне не проверялось.
 
 В Windows-артефакте `dist/Noah-Setup-v1.0.exe` — установщик, а
 `dist/Noah-win64.zip` — готовая переносимая сборка. Архив
@@ -100,4 +100,4 @@ python scripts/release_candidate_manifest.py verify android path/to/android-cand
 
 Отдельный [прогон Android 34](https://github.com/hanoric11-ops/Noah/actions/runs/51411844306) (`698260c`) проверил первый вход по QR, отказ при повторном использовании того же кода, отзыв с уведомлением в WebView и вход по свежему QR в том же экземпляре приложения. Тест требует как новых событий на сервере, так и возвращения надписи «Подключено по QR» на телефоне.
 
-[Debug APK этого прогона](https://github.com/hanoric11-ops/Noah/actions/runs/51411844306/artifacts/17697155437) · [Отчёт эмулятора](https://github.com/hanoric11-ops/Noah/actions/runs/51411844306/artifacts/17694944245). Это отдельная Android-сборка, не замена согласованной пары Windows/Android выше. Эмулятор не заменяет проверку камеры и реального экрана ПК.
+[Debug APK этого прогона](https://github.com/hanoric11-ops/Noah/actions/runs/51411844306/artifacts/17697155437) · [Отчёт эмулятора](https://github.com/hanoric11-ops/Noah/actions/runs/51411844306/artifacts/17694944245). Это более ранняя отдельная Android-сборка; тот же сценарий успешно прошёл и в согласованной паре выше. Эмулятор не заменяет проверку камеры и реального экрана ПК.
