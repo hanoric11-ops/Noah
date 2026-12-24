@@ -28,6 +28,7 @@ drive="$WINEPREFIX/drive_c"
 base=$(printf '%s' "$1" | sed 's#.*[/\\]##')
 printf '%s\n' "$base" >> "$WINE_FIXTURE_TRACE"
 case "$base" in
+  wineboot.exe) mkdir -p "$drive";;
   Noah-Setup-v1.0.exe)
     mkdir -p "$drive/NoahWineApp"
     printf 'installed' > "$drive/NoahWineApp/Noah.exe"
@@ -59,7 +60,7 @@ def test_harness_runs_install_runtime_and_uninstall_in_order(harness, tmp_path):
     _, _, trace, _, run = harness
     result = run()
     assert result.returncode == 0, result.stderr
-    assert trace.read_text().splitlines() == ['Noah-Setup-v1.0.exe', 'Noah.exe', 'unins000.exe']
+    assert trace.read_text().splitlines() == ['wineboot.exe', 'Noah-Setup-v1.0.exe', 'Noah.exe', 'unins000.exe']
     assert not list(tmp_path.glob('noah-wine.*'))
 
 
@@ -76,5 +77,5 @@ def test_runtime_failure_is_not_reported_as_wine_success(harness):
     env['WINE_FIXTURE_REPORT'] = 'SMOKE FAIL'
     result = run()
     assert result.returncode != 0
-    assert trace.read_text().splitlines() == ['Noah-Setup-v1.0.exe', 'Noah.exe']
+    assert trace.read_text().splitlines() == ['wineboot.exe', 'Noah-Setup-v1.0.exe', 'Noah.exe']
     assert 'uninstall removed' not in result.stdout
