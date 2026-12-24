@@ -137,9 +137,14 @@ def test_remote_server_pwa_endpoints_http():
 
 
 def test_workflow_round_trip_from_desktop_to_mobile_http_and_back(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
     from types import SimpleNamespace
 
+    import pytest
+
     import noah
+    from noah.actions.registry import Action, REGISTRY
     from noah.core_handlers.automation import handle_automation
     from noah.remote import pwa
 
@@ -153,10 +158,22 @@ def test_workflow_round_trip_from_desktop_to_mobile_http_and_back(tmp_path, monk
         assert messages[-1]['type'] == 'automation.result'
         return messages[-1]
 
+    entered, release = Event(), Event()
+    calls = []
+
+    def fixture_action(message):
+        calls.append(message)
+        entered.set()
+        if not release.wait(8):
+            raise TimeoutError('fixture action timed out')
+        return 'fixture succeeded'
+
+    action = 'fixture_mobile_workflow'
+    monkeypatch.setitem(REGISTRY, action, Action(action, '', {'message': 'str'}, 'safe', fixture_action))
     wf = WorkflowEngine(tmp_path).save_workflow({
         'name': 'Мобильная проверка', 'trigger_type': 'schedule',
         'trigger_config': {'interval_min': 60},
-        'steps': [{'kind': 'notify', 'args': {'message': 'fixture-local-only'}}],
+        'steps': [{'action_name': action, 'args': {'message': 'fixture-local-only'}}],
     })
     assert desktop('wf_list')['active_workflow']['id'] == wf['id']
     server = RemoteServer(port=0, bus_url='ws://127.0.0.1:65499', token='workflow-fixture', relay_cfg={})
@@ -173,7 +190,20 @@ def test_workflow_round_trip_from_desktop_to_mobile_http_and_back(tmp_path, monk
         assert mobile('/api/deck')['workflows'] == [
             {'id': wf['id'], 'name': wf['name'], 'step_count': 1, 'trigger_type': 'schedule', 'enabled': True},
         ]
-        assert mobile('/api/workflows/run', {'id': wf['id']})['ok']
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(mobile, '/api/workflows/run', {'id': wf['id']})
+            try:
+                assert entered.wait(4)
+                with pytest.raises(urllib.error.HTTPError) as error:
+                    mobile('/api/workflows/run', {'id': wf['id']})
+                with error.value as response:
+                    assert response.code == 409 and json.load(response)['status'] == 'busy'
+                assert not desktop('wf_run', name=wf['id'])['ok']
+                assert WorkflowEngine(tmp_path).poll_triggers(now_ts=10**10) == []
+            finally:
+                release.set()
+            assert pending.result(timeout=5)['ok']
+        assert calls == ['fixture-local-only']
         history = json.loads(desktop('wf_history')['message'])
         assert len(history) == 1 and history[0]['wf_id'] == wf['id'] and history[0]['ok']
         restarted = WorkflowEngine(tmp_path)
