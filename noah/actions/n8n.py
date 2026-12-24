@@ -22,6 +22,7 @@ n8n слушает локально (обычно http://127.0.0.1:5678) и уп
 import json
 import shutil
 from threading import Lock
+from pathlib import Path
 
 # v0.34.0 (пункт 3/4: минимизация нагрузки на старт): requests импортируется
 # лениво через proxy — без него цепочка старта noah.core экономит ~60-90 мс.
@@ -342,30 +343,36 @@ def executions(workflow_id: str = "", limit: int = 5) -> str:
 
 _N8N_PROC = None
 _N8N_START_LOCK = Lock()
+_RULES_LOCK = Lock()
 
 
 def _rules_path():
-    from pathlib import Path
     from noah.paths import app_data_dir
     d = Path(app_data_dir()) / "n8n"
     d.mkdir(parents=True, exist_ok=True)
     return d / "rules.json"
 
 
-def _load_rules() -> list[dict]:
-    p = _rules_path()
-    if not p.is_file():
-        return []
+def _load_rules(path: Path | None = None, *, strict: bool = False) -> list[dict]:
     try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        return data if isinstance(data, list) else []
-    except Exception:
+        data = json.loads((path if path is not None else _rules_path()).read_text(encoding="utf-8"))
+    except FileNotFoundError:
         return []
+    except (OSError, ValueError, RecursionError):
+        if strict:
+            raise ValueError("Хранилище правил не читается.") from None
+        return []
+    if not isinstance(data, list) or any(not isinstance(row, dict) for row in data):
+        if strict:
+            raise ValueError("Неверный формат хранилища правил.")
+        return []
+    return data
 
 
-def _save_rules(rules: list[dict]) -> None:
-    p = _rules_path()
-    p.write_text(json.dumps(rules, ensure_ascii=False, indent=2), encoding="utf-8")
+def _save_rules(rules: list[dict], path: Path) -> None:
+    from noah.atomic_io import atomic_write_json
+
+    atomic_write_json(path, rules)
 
 
 def detect_n8n() -> dict:
@@ -521,7 +528,6 @@ def add_local_rule(name: str, trigger: str = "manual", action_name: str = "brain
     act = str(action_name or "").strip()
     if not nm or not act:
         return {"ok": False, "error": "Нужны name и action_name."}
-    rules = _load_rules()
     rule = {
         "id": f"rule_{uuid.uuid4().hex[:8]}",
         "name": nm[:80],
@@ -531,61 +537,102 @@ def add_local_rule(name: str, trigger: str = "manual", action_name: str = "brain
         "enabled": bool(enabled),
         "runs": 0,
     }
-    rules.append(rule)
-    _save_rules(rules)
+    try:
+        path = _rules_path()
+        with _RULES_LOCK:
+            rules = _load_rules(path, strict=True)
+            _save_rules([*rules, rule], path)
+    except (OSError, ValueError, TypeError):
+        return {"ok": False, "error": "Не удалось сохранить правило; проверьте хранилище правил."}
     return {"ok": True, "rule": rule}
 
 
 def delete_local_rule(rule_id: str) -> dict:
     rid = str(rule_id or "").strip()
-    rules = _load_rules()
-    new_rules = [r for r in rules if r.get("id") != rid and r.get("name") != rid]
-    if len(new_rules) == len(rules):
-        return {"ok": False, "error": f"Правило «{rid}» не найдено."}
-    _save_rules(new_rules)
+    try:
+        path = _rules_path()
+        with _RULES_LOCK:
+            rules = _load_rules(path, strict=True)
+            new_rules = [r for r in rules if r.get("id") != rid and r.get("name") != rid]
+            if len(new_rules) == len(rules):
+                return {"ok": False, "error": f"Правило «{rid}» не найдено."}
+            _save_rules(new_rules, path)
+    except (OSError, ValueError):
+        return {"ok": False, "error": "Не удалось удалить правило; проверьте хранилище правил."}
     return {"ok": True, "deleted": rid}
 
 
-def trigger_local_rule(rule_id_or_trigger: str, payload: dict | None = None,
-                       allow_confirm: bool = False) -> dict:
-    """Сработать по webhook/manual/keyword триггеру для всех подходящих активных правил."""
+def trigger_local_rule(rule_id_or_trigger: str, payload: dict | None = None) -> dict:
+    """Run safe matching actions; a rule never substitutes for UI confirmation."""
+    import inspect
     from noah.actions import REGISTRY, execute
+    from noah.actions.registry import ActionFailure, effective_risk
+    from noah.config import load
+
     key = str(rule_id_or_trigger or "").strip()
-    rules = _load_rules()
-    matched = [
-        r for r in rules
-        if r.get("enabled", True) and (
-            r.get("id") == key
-            or r.get("name") == key
-            or r.get("trigger") in (key, f"webhook:{key}")
-        )
-    ]
+    try:
+        path = _rules_path()
+        with _RULES_LOCK:
+            rules = _load_rules(path, strict=True)
+    except (OSError, ValueError):
+        return {"ok": False, "error": "Не удалось прочитать хранилище правил.", "results": []}
+    matched = [r for r in rules if r.get("enabled", True) and (
+        r.get("id") == key or r.get("name") == key or r.get("trigger") in (key, f"webhook:{key}")
+    )]
     if not matched:
         return {"ok": False, "error": f"Нет активных правил для триггера «{key}».", "results": []}
 
-    results = []
-    for r in matched:
-        act_name = str(r.get("action") or "")
-        act_args = dict(r.get("args") or {})
-        if payload and isinstance(payload, dict):
-            act_args.setdefault("payload", payload)
-        act_obj = REGISTRY.get(act_name)
-        if act_obj is None:
-            results.append({"id": r["id"], "ok": False, "output": f"Действие «{act_name}» не найдено."})
+    try:
+        policy = load(strict_policy=True)
+        if not isinstance(policy, dict):
+            raise ValueError
+    except Exception:
+        return {"ok": False, "error": "Политика разрешений недоступна; правила не запущены.", "results": []}
+
+    results: list[dict] = []
+    successes: dict[str, int] = {}
+    for rule in matched:
+        act_name = str(rule.get("action") or "")
+        result = {"id": rule.get("id"), "name": rule.get("name"), "ok": False}
+        results.append(result)
+        action = REGISTRY.get(act_name)
+        if action is None:
+            result["output"] = f"Действие «{act_name}» не найдено."
             continue
-        if act_obj.risk_for(act_args) == "confirm" and not allow_confirm:
-            results.append({"id": r["id"], "ok": False, "output": f"Действие «{act_name}» требует подтверждения (confirm)."})
+        try:
+            act_args = dict(rule.get("args") or {})
+            if isinstance(payload, dict) and payload:
+                act_args.setdefault("payload", payload)
+            sig = inspect.signature(action.func)
+            if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+                act_args = {k: v for k, v in act_args.items() if k in sig.parameters}
+            if action.risk_for(act_args) != "safe" or effective_risk(act_name, act_args, policy) != "safe":
+                result["output"] = f"Действие «{act_name}» недоступно в правиле без отдельного подтверждения."
+                continue
+            output = execute(act_name, act_args)
+        except Exception as exc:
+            result["output"] = f"Не удалось выполнить действие: {type(exc).__name__}."
             continue
-        # Передаём только те ключи, которые принимает функция (кроме лишнего payload)
-        import inspect
-        sig = inspect.signature(act_obj.func)
-        if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
-            act_args = {k: v for k, v in act_args.items() if k in sig.parameters}
-        out = execute(act_name, act_args)
-        r["runs"] = int(r.get("runs") or 0) + 1
-        results.append({"id": r["id"], "name": r["name"], "ok": True, "output": out})
-    _save_rules(rules)
-    return {"ok": True, "triggered": len(results), "results": results}
+        result.update(ok=not isinstance(output, ActionFailure), output=str(output))
+        if result["ok"] and isinstance(result["id"], str):
+            successes[result["id"]] = successes.get(result["id"], 0) + 1
+
+    completed = sum(result["ok"] for result in results)
+    report = {"ok": completed == len(results), "triggered": completed, "matched": len(results), "results": results}
+    if successes:
+        try:
+            with _RULES_LOCK:
+                current = _load_rules(path, strict=True)
+                for rule in current:
+                    rid = rule.get("id")
+                    if isinstance(rid, str) and rid in successes:
+                        runs = rule.get("runs")
+                        rule["runs"] = (runs if isinstance(runs, int) and runs >= 0 else 0) + successes[rid]
+                _save_rules(current, path)
+        except (OSError, TypeError, ValueError):
+            report["ok"] = False
+            report["error"] = "Действия обработаны, но счётчики запусков не сохранены. Не повторяйте запуск автоматически."
+    return report
 
 
 # ---------------------------------------------------------------- единый фасад `n8n` (v0.34.0 + 3.7)
@@ -622,7 +669,7 @@ def n8n(action: str = "workflows", name_or_id: str = "", workflow_id: str = "",
         return json.dumps(delete_local_rule(name_or_id or workflow_id), ensure_ascii=False, indent=2)
     if a == "trigger_rule":
         return json.dumps(
-            trigger_local_rule(name_or_id or workflow_id or trigger, allow_confirm=True),
+            trigger_local_rule(name_or_id or workflow_id or trigger),
             ensure_ascii=False, indent=2,
         )
     if a in ("workflows", "list_workflows", "n8n_list_workflows"):
