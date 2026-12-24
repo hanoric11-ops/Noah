@@ -28,7 +28,7 @@ class _PanelAvatarPersonaMixin:
         info = QLabel(
             str(detail or "").strip()
             or "Локальный сервис n8n сейчас не отвечает. Укажите адрес и API-ключ, "
-               "либо запустите n8n (например: npx n8n или Docker)."
+               "либо запустите установленный n8n CLI или контейнер Docker."
         )
         info.setWordWrap(True)
         lay.addWidget(info)

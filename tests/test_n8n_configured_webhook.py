@@ -248,6 +248,7 @@ def test_setup_starts_one_local_process_on_configured_port(monkeypatch):
     info = dict(alive=False, base_url='http://127.0.0.1:7001', has_n8n_cli=True, has_npx=False)
     monkeypatch.setattr(n8n, 'detect_n8n', lambda: info)
     monkeypatch.setattr(n8n, '_N8N_PROC', None)
+    monkeypatch.setattr(n8n.shutil, 'which', lambda name: f'/fixture/{name}')
 
     def popen(command, **kwargs):
         calls.append((command, kwargs))
@@ -260,6 +261,38 @@ def test_setup_starts_one_local_process_on_configured_port(monkeypatch):
     assert 'Внешний сервер' in n8n.setup_n8n()
     assert len(calls) == 1
     cmd, kwargs = calls[0]
-    assert cmd == ['n8n', 'start'] and not kwargs['shell']
+    assert cmd == ['/fixture/n8n', 'start'] and not kwargs['shell']
     assert kwargs['env']['N8N_PORT'] == '7001'
     assert kwargs['env']['N8N_LISTEN_ADDRESS'] == '127.0.0.1'
+
+
+def test_start_without_cli_does_not_download_and_install_reports_engine_error(monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+
+    calls = []
+    monkeypatch.setattr(n8n, 'detect_n8n', lambda: {'alive': False, 'base_url': n8n.DEFAULT_BASE})
+    monkeypatch.setattr(n8n.shutil, 'which', lambda name: None if name == 'n8n' else f'/fixture/{name}')
+    monkeypatch.setattr(subprocess, 'Popen', lambda *a, **kw: calls.append((a, kw)))
+    assert 'не скачивает' in n8n.setup_n8n('start')
+    assert not calls
+
+    def npm(command, **kwargs):
+        calls.append(command)
+        return SimpleNamespace(returncode=1, stderr='EBADENGINE fixture private path', stdout='')
+
+    monkeypatch.setattr(subprocess, 'run', npm)
+    result = n8n.setup_n8n('install')
+    assert 'несовместима' in result and 'private path' not in result
+    assert calls == [['/fixture/npm', 'install', '--engine-strict', '-g', 'n8n']]
+
+
+def test_n8n_status_reports_managed_process_exit(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(n8n, '_ping', lambda _: False)
+    monkeypatch.setattr(n8n, '_load_rules', lambda: [])
+    monkeypatch.setattr(n8n, '_N8N_PROC', SimpleNamespace(poll=lambda: 7))
+    status = n8n.detect_n8n()
+    assert not status['managed_running'] and status['managed_exit_code'] == 7
+    assert 'завершился (код 7)' in n8n.format_n8n_status(status)

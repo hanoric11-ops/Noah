@@ -90,7 +90,7 @@ def _unavailable_message(cfg: dict) -> str:
         )
     return (
         f"n8n пока не подключён ({base} не отвечает). "
-        "Запустите сервер n8n (например, `npx n8n` или Docker) или укажите "
+        "Запустите сервер n8n (например, установленный n8n CLI или Docker) или укажите "
         "адрес внешнего сервера n8n и API-ключ в настройках подключения."
     )
 
@@ -376,7 +376,9 @@ def detect_n8n() -> dict:
     has_npx = bool(shutil.which("npx"))
     has_node = bool(shutil.which("node"))
     has_docker = bool(shutil.which("docker"))
-    proc_running = _N8N_PROC is not None and _N8N_PROC.poll() is None
+    with _N8N_START_LOCK:
+        exit_code = _N8N_PROC.poll() if _N8N_PROC is not None else None
+        proc_running = _N8N_PROC is not None and exit_code is None
     rules = _load_rules()
     return {
         "alive": alive,
@@ -386,6 +388,7 @@ def detect_n8n() -> dict:
         "has_node": has_node,
         "has_docker": has_docker,
         "managed_running": proc_running,
+        "managed_exit_code": exit_code,
         "local_rules_count": len(rules),
     }
 
@@ -410,16 +413,19 @@ def format_n8n_status(st: dict | None = None) -> str:
         f"Docker={'есть' if has_docker else 'нет'}",
         f"Локальный движок правил «Триггер → Действие»: правил {rules_cnt} (работает офлайн без Node.js и n8n).",
     ]
+    if not alive and isinstance(info.get("managed_exit_code"), int):
+        lines.append(f"Последний локальный процесс n8n завершился (код {info['managed_exit_code']}). "
+                     "Для диагностики запустите n8n вручную в терминале.")
     if managed and not alive:
         lines.append("⏳ Локальный процесс n8n запускается — подождите 10–20 секунд и нажмите «↻ Статус n8n».")
     elif not alive:
         if _local_start_env(base) is None:
             lines.append("Проверьте адрес и готовность внешнего сервера. Ной не запускает внешний n8n.")
-        elif has_cli or has_npx:
-            lines.append("▶ Нажмите «▶ Запустить n8n» — Node.js уже есть, сервер поднимется автоматически.")
+        elif has_cli and has_node:
+            lines.append("▶ Нажмите «▶ Запустить n8n», чтобы запустить установленный CLI.")
         elif has_docker:
             lines.append("💡 В системе найден Docker: можно запустить n8n контейнером "
-                         "`docker run -p 5678:5678 n8nio/n8n` и нажать «⚙ Настроить n8n».")
+                         "`docker run -p 127.0.0.1:5678:5678 n8nio/n8n` и нажать «⚙ Настроить n8n».")
         else:
             lines.append(
                 "💡 Чтобы использовать внешний или локальный n8n:\n"
@@ -458,17 +464,12 @@ def setup_n8n(mode: str = "start") -> str:
         env = _local_start_env(st["base_url"])
         if env is None:
             return "Автозапуск доступен только для локального HTTP-адреса n8n без префикса пути. Внешний сервер запустите отдельно."
-        cmd = None
-        if st["has_n8n_cli"]:
-            cmd = ["n8n", "start"]
-        elif st["has_npx"]:
-            cmd = ["npx", "--yes", "n8n"]
-        if cmd is None:
-            return (
-                "n8n и Node.js/npx не найдены в PATH. Установите Node.js (https://nodejs.org) "
-                "или Docker, затем вызовите n8n(action='setup', mode='install'), либо используйте "
-                "встроенный движок локальных правил «Триггер → Действие» (action='add_rule')."
-            )
+        cli = shutil.which("n8n")
+        if cli is None:
+            return "n8n CLI не установлен. Запуск не скачивает пакеты; сначала установите n8n или подключите существующий сервер."
+        if not shutil.which("node"):
+            return "Для запуска n8n CLI нужен совместимый Node.js в PATH."
+        cmd = [cli, "start"]
         try:
             with _N8N_START_LOCK:
                 if _N8N_PROC is not None and _N8N_PROC.poll() is None:
@@ -483,21 +484,27 @@ def setup_n8n(mode: str = "start") -> str:
                 pid = _N8N_PROC.pid
             return f"Запущен локальный процесс n8n (PID {pid}) для {st['base_url']}; готовность ещё не проверена."
         except Exception as exc:
-            return f"Не удалось запустить n8n: {exc}"
+            return f"Не удалось запустить n8n: {type(exc).__name__}."
     if m == "install":
         npm = shutil.which("npm")
         if not npm:
             return "Для установки n8n нужен Node.js/npm в PATH (или используйте встроенные правила Ноя)."
         try:
             proc = subprocess.run(
-                [npm, "install", "-g", "n8n"],
+                [npm, "install", "--engine-strict", "-g", "n8n"],
                 capture_output=True, text=True, timeout=300, shell=False,
             )
             if proc.returncode == 0:
-                return "n8n успешно установлен глобально (`npm install -g n8n`). Запустите через mode='start'."
-            return f"Ошибка установки n8n (код {proc.returncode}): {(proc.stderr or proc.stdout)[-300:]}"
+                if shutil.which("n8n"):
+                    return "n8n установлен глобально. Запустите через mode='start'."
+                return "npm завершил установку, но n8n не найден в PATH. Добавьте каталог глобальных команд npm и повторите запуск."
+            if "EBADENGINE" in ((proc.stderr or "") + (proc.stdout or "")):
+                return "Версия Node.js несовместима с n8n или его зависимостями. Обновите Node.js и повторите установку."
+            return f"Ошибка установки n8n (код {proc.returncode}). Для диагностики запустите npm в терминале."
+        except subprocess.TimeoutExpired:
+            return "Установка n8n не завершилась за 5 минут. Проверьте состояние npm перед повтором."
         except Exception as exc:
-            return f"Ошибка установки n8n: {exc}"
+            return f"Ошибка установки n8n: {type(exc).__name__}."
     return f"Неизвестный режим setup_n8n: {m}. Доступно: start, install."
 
 
