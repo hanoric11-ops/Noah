@@ -154,3 +154,119 @@ def test_imap_starttls_must_succeed_before_credentials_are_sent(monkeypatch):
     with pytest.raises(imap_error):
         email_imap._imap_connect(cfg)
     assert calls == ['starttls', 'shutdown']
+
+
+def test_imap_and_smtp_over_verified_tls(tmp_path, monkeypatch):
+    import shutil
+    import ssl
+    import subprocess
+    from socketserver import StreamRequestHandler, ThreadingTCPServer
+    from threading import Thread
+
+    import pytest
+
+    openssl = shutil.which('openssl')
+    if not openssl:
+        pytest.skip('openssl CLI is needed for the ephemeral TLS fixture')
+    cert, key = tmp_path / 'server.pem', tmp_path / 'server-key.pem'
+    subprocess.run([openssl, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                    '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost',
+                    '-keyout', str(key), '-out', str(cert)], check=True, capture_output=True, timeout=15)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(cert, key)
+    create_context = ssl.create_default_context
+    client_context = create_context(cafile=str(cert))
+    seen = []
+
+    class Server(ThreadingTCPServer):
+        def get_request(self):
+            sock, addr = super().get_request()
+            try:
+                sock.settimeout(3)
+                return tls.wrap_socket(sock, server_side=True), addr
+            except OSError:
+                sock.close()
+                raise
+
+    class Handler(StreamRequestHandler):
+        def handle(self):
+            self.wfile.write(b'* OK fixture\r\n')
+            while line := self.rfile.readline():
+                tag, verb, *_ = line.split()
+                seen.append(verb)
+                if verb == b'CAPABILITY':
+                    self.wfile.write(b'* CAPABILITY IMAP4rev1\r\n')
+                elif verb == b'LOGOUT':
+                    self.wfile.write(b'* BYE fixture\r\n')
+                self.wfile.write(tag + b' OK completed\r\n')
+                if verb == b'LOGOUT':
+                    break
+
+    with Server(('127.0.0.1', 0), Handler) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        monkeypatch.setattr('noah.supervisor.guard_outbound_url', lambda *_a, **_kw: (True, ''))
+        monkeypatch.setattr(ssl, 'create_default_context', lambda: client_context)
+        cfg = dict(imap_host='localhost', imap_port=server.server_address[1], timeout=3,
+                   use_ssl=True, address='fixture', password='fixture')
+        try:
+            with pytest.raises(ssl.SSLCertVerificationError):
+                email_imap._imap_connect({**cfg, 'imap_host': '127.0.0.1'})
+            assert not seen
+            client = email_imap._imap_connect(cfg)
+            client.logout()
+            assert seen == [b'CAPABILITY', b'LOGIN', b'LOGOUT']
+        finally:
+            server.shutdown()
+            worker.join(timeout=3)
+
+    from noah.actions.registry import execute
+
+    submitted = []
+
+    class Submission(StreamRequestHandler):
+        def handle(self):
+            self.wfile.write(b'220 localhost fixture\r\n')
+            while line := self.rfile.readline():
+                verb = line.split()[0].upper()
+                if verb == b'EHLO':
+                    self.wfile.write(b'250-localhost\r\n250 AUTH PLAIN\r\n')
+                elif verb == b'AUTH':
+                    self.wfile.write(b'235 authenticated\r\n')
+                elif verb in (b'MAIL', b'RCPT'):
+                    self.wfile.write(b'250 OK\r\n')
+                elif verb == b'DATA':
+                    self.wfile.write(b'354 send message\r\n')
+                    lines = []
+                    while (part := self.rfile.readline()) and part != b'.\r\n':
+                        lines.append(part)
+                    submitted.append(message_from_bytes(b''.join(lines)))
+                    self.wfile.write(b'250 accepted\r\n')
+                elif verb == b'QUIT':
+                    self.wfile.write(b'221 goodbye\r\n')
+                    return
+                else:
+                    self.wfile.write(b'502 unsupported\r\n')
+
+    with Server(('127.0.0.1', 0), Submission) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        # Route just this fixture's configured implicit-TLS port to the
+        # ephemeral listener, keeping the real smtplib protocol and TLS.
+        smtp_ssl = email_imap.smtplib.SMTP_SSL
+        monkeypatch.setattr(email_imap.smtplib, 'SMTP_SSL',
+                            lambda host, _port, **kw: smtp_ssl(host, server.server_address[1], **kw))
+        settings = {'email': {'enabled': True, 'address': 'sender@example.test', 'password': 'fixture',
+                              'smtp_host': 'localhost', 'smtp_port': 465}}
+        monkeypatch.setattr('noah.config.load', lambda **_: settings)
+        args = dict(action='send', to='recipient@example.test', subject='Проверка', text='Тестовое письмо')
+        try:
+            execute('mail', args)
+            assert not submitted
+            assert 'отправлено' in execute('mail', args, confirmed=True)
+            assert len(submitted) == 1
+            assert submitted[0]['To'] == args['to']
+            assert email_imap._decode_mime(submitted[0]['Subject']) == args['subject']
+        finally:
+            server.shutdown()
+            worker.join(timeout=3)
