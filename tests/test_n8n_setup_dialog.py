@@ -105,3 +105,44 @@ def test_setup_dialog_stays_responsive_and_saves_only_verified_settings(monkeypa
         return
     assert saved == [{'base_url': 'http://127.0.0.1/good', 'api_key': ''}]
     assert [message['type'] for message in messages] == ['config.updated', 'quick.run']
+
+
+def test_workflow_export_saves_json_without_resetting_canvas(tmp_path, monkeypatch, qt_app):
+    import json
+    from PySide6.QtWidgets import QFileDialog, QWidget
+
+    import noah
+    from noah.core_handlers.automation import handle_automation
+    from noah.ui.panel_bus_feature_result_handlers_mixin import _PanelBusFeatureResultHandlersMixin
+    from noah.workflow_builder import WorkflowEngine
+
+    monkeypatch.setattr(noah, 'DATA_DIR', tmp_path)
+    engine = WorkflowEngine(tmp_path)
+    engine.save_workflow({'name': 'Русский сценарий', 'steps': [{'title': 'Шаг'}]})
+    outgoing, notices = [], []
+    bus = SimpleNamespace(send=outgoing.append)
+    handle_automation(None, bus, {'action': 'wf_export_n8n', 'name': 'missing'}, 'automation.action')
+    assert not outgoing[-1]['ok'] and 'n8n_template' not in outgoing[-1]
+    handle_automation(None, bus, {'action': 'wf_export_n8n', 'name': 'Русский сценарий'}, 'automation.action')
+    event = outgoing[-1]
+    assert event['ok'] and event['n8n_template']['name'] == 'Русский сценарий'
+
+    class Panel(QWidget, _PanelBusFeatureResultHandlersMixin):
+        automation_out = SimpleNamespace(setPlainText=notices.append)
+        wf_canvas = SimpleNamespace(set_workflow=lambda *_: pytest.fail('export reset the canvas'))
+        _active_wf_name = 'Русский сценарий'
+
+    panel = Panel()
+    path = tmp_path / 'template.json'
+    try:
+        monkeypatch.setattr(QFileDialog, 'getSaveFileName', lambda *_: ('', ''))
+        panel._handle_bus_automation_result(event, 'automation.result')
+        assert 'отменён' in notices[-1] and not path.exists()
+        monkeypatch.setattr(QFileDialog, 'getSaveFileName', lambda *_: (str(path), ''))
+        panel._handle_bus_automation_result(event, 'automation.result')
+        assert 'Шаблон сохранён' in notices[-1]
+        assert json.loads(path.read_text(encoding='utf-8')) == event['n8n_template']
+        assert panel._active_wf_name == 'Русский сценарий'
+    finally:
+        panel.deleteLater()
+        qt_app.processEvents()

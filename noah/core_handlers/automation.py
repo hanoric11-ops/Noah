@@ -20,6 +20,7 @@ def handle_automation(
         from noah.workflow_builder import WorkflowEngine
 
         auto_extra: dict = {}
+        ok = True
         if act.startswith("wf_"):
             eng = WorkflowEngine(_data_dir)
             wf_name = str(message.get("name", "") or "").strip()
@@ -53,7 +54,12 @@ def handle_automation(
                 msg_out = json.dumps(res, ensure_ascii=False, indent=2)
             elif act == "wf_export_n8n":
                 exp = eng.export_n8n_json(wf_name)
-                msg_out = json.dumps(exp, ensure_ascii=False, indent=2) if exp else f"Сценарий «{wf_name}» не найден."
+                ok = exp is not None
+                if exp is None:
+                    msg_out = "Сценарий не найден. Выберите сценарий для экспорта."
+                else:
+                    auto_extra["n8n_template"] = exp
+                    msg_out = "Шаблон n8n готов. Он неактивен и содержит заглушки вместо действий Ноя."
             elif act == "wf_history":
                 msg_out = json.dumps(eng.history(limit=10), ensure_ascii=False, indent=2)
             elif act == "wf_delete":
@@ -130,5 +136,5 @@ def handle_automation(
                     f"Веб-офис Univer ({url}) сейчас не запущен: включите "
                     "«Удалённый пульт / Веб-офис» в Настройках и повторите."
                 )
-        bus.send({"type": "automation.result", "ok": True, "action": act, "message": msg_out, **auto_extra})
+        bus.send({"type": "automation.result", "ok": ok, "action": act, "message": msg_out, **auto_extra})
         return
