@@ -79,3 +79,19 @@ def test_folder_request_missing_path_fails_closed_and_cannot_trigger_global_smar
     reply = request('files.smart_search', scope='folder', query='notes', current_dir=str(tmp_path))
     assert not reply['smart']
     assert calls == [('scan', str(tmp_path)), ('search', 'notes', {'folder': str(tmp_path), 'limit': 50})]
+
+
+def test_reconfigure_replaces_cached_search_scope(tmp_path):
+    old, new = tmp_path / 'old', tmp_path / 'new'
+    index = FileIndex(tmp_path / 'index.db', cfg={'index_enabled': False, 'index_roots': [str(old)]})
+    try:
+        assert index._in_search_roots(str(old))
+        assert index._in_search_roots(str(old / 'report.txt'))
+        assert not index._in_search_roots(str(tmp_path / 'older' / 'report.txt'))
+        index.reconfigure({'index_enabled': False, 'index_roots': [str(new)]})
+        assert not index._in_search_roots(str(old / 'report.txt'))
+        assert index._in_search_roots(str(new / 'report.txt'))
+        assert index.folder_overlaps_search_roots(tmp_path)
+        assert not index.folder_overlaps_search_roots(old)
+    finally:
+        index.close()

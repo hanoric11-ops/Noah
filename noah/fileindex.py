@@ -20,6 +20,7 @@ v0.9.2 «Внимательный Ной» — поиск понимает хо�
   • если совсем ничего — ядро может подключить мозг (files.smart_search).
 """
 from collections import Counter
+from dataclasses import dataclass
 import difflib
 import os
 import re
@@ -389,6 +390,22 @@ def expand_query(query: str) -> list[str]:
     return expand_query_py(raw)
 
 
+@dataclass(frozen=True, slots=True)
+class _SearchScope:
+    explicit: bool
+    roots: tuple[str, ...]
+    exact: frozenset[str]
+    prefixes: tuple[str, ...]
+
+    @classmethod
+    def build(cls, explicit: bool, roots: tuple[str, ...], current: str | None = None):
+        allowed = (*roots, current) if current else roots
+        return cls(explicit, roots, frozenset(allowed), tuple(os.path.join(root, "") for root in allowed))
+
+    def contains(self, normalized_path: str) -> bool:
+        return normalized_path in self.exact or normalized_path.startswith(self.prefixes)
+
+
 class FileIndex:
     def __init__(self, db_path: str | Path, cfg: dict | None = None):
         self.db_path = Path(db_path)
@@ -545,13 +562,13 @@ class FileIndex:
         if not str(folder or "").strip() or not p.is_dir():
             return 0
         with self._lock:
-            explicit, roots, _ = self._search_scope
-            if explicit and not self._in_search_roots(str(p)):
+            scope = self._search_scope
+            if scope.explicit and not self._in_search_roots(str(p)):
                 return 0
-            if not explicit:
+            if not scope.explicit:
                 # In default mode, permit the current folder on demand, but
                 # don't silently expose every directory ever scanned.
-                self._search_scope = (explicit, roots, self._normalize_search_path(p))
+                self._search_scope = _SearchScope.build(False, scope.roots, self._normalize_search_path(p))
         added = 0
         saved_depth = self._depth
         try:
@@ -597,29 +614,28 @@ class FileIndex:
 
     @staticmethod
     def _normalize_search_path(path: str | Path) -> str:
-        return os.path.normcase(os.path.abspath(os.path.expanduser(str(path))))
+        raw = str(path)
+        return os.path.normcase(os.path.abspath(os.path.expanduser(raw) if raw.startswith("~") else raw))
 
-    def _configured_search_scope(self) -> tuple[bool, tuple[str, ...], str | None]:
-        return (bool(self.cfg.get("index_roots")),
-                tuple(self._normalize_search_path(p) for p in self.roots()), None)
+    def _configured_search_scope(self) -> _SearchScope:
+        return _SearchScope.build(bool(self.cfg.get("index_roots")),
+                                  tuple(self._normalize_search_path(p) for p in self.roots()))
 
     def _in_search_roots(self, path: str) -> bool:
-        _, roots, current = self._search_scope
-        path = self._normalize_search_path(path)
-        return any(path == root or path.startswith(os.path.join(root, ""))
-                   for root in (roots + (current,) if current else roots))
+        scope = self._search_scope
+        return scope.contains(self._normalize_search_path(path))
 
     def _in_search_folder(self, path: str, root: str) -> bool:
         return self._normalize_search_path(path).startswith(os.path.join(root, ""))
 
     def folder_overlaps_search_roots(self, folder: str | Path) -> bool:
         """Whether explicit configuration can yield any results in this subtree."""
-        explicit, roots, _ = self._search_scope
-        if not explicit:
+        scope = self._search_scope
+        if not scope.explicit:
             return True  # default mode permits on-demand indexing of the current folder
         base = self._normalize_search_path(folder)
-        return any(base == root or base.startswith(os.path.join(root, ""))
-                   or root.startswith(os.path.join(base, "")) for root in roots)
+        prefix = os.path.join(base, "")
+        return scope.contains(base) or any(root.startswith(prefix) for root in scope.roots)
 
     def reconfigure(self, cfg: dict) -> None:
         """После config.updated — новые корни/исключения; индекс перезапускаем."""

@@ -292,6 +292,20 @@ def test_runtime_smoke_rejects_incomplete_packaged_catalog(tmp_path, monkeypatch
     (folder / 'SKILL.md').write_text('---\nname: example\ndescription: test\n---\nBody', encoding='utf-8')
     assert run_noah._run_smoke_check(report) == 0
     assert report.read_text(encoding="utf-8").startswith("SMOKE OK:")
+    from noah import native_core
+
+    with monkeypatch.context() as patch:
+        patch.setenv("NOAH_SMOKE_REQUIRE_NATIVE", "1")
+        patch.setattr(native_core, "native_status", lambda: {})
+        assert run_noah._run_smoke_check(report) == 1
+        assert "required ABI symbols did not load" in report.read_text(encoding="utf-8")
+        patch.setattr(native_core, "native_status", lambda: dict.fromkeys(
+            ("io_loaded", "index_loaded", "game_loaded", "text_loaded",
+             "index_fuzzy_ratio_batch_loaded"), True))
+        patch.setattr(native_core, "fuzzy_ratio_batch", lambda *_: [1.0, 5 / 6, 0.0])
+        assert run_noah._run_smoke_check(report) == 0
+        assert "Native C++ modules and fuzzy search: OK" in report.read_text(encoding="utf-8")
+
     import qrcode
 
     def unavailable(_value):
@@ -353,3 +367,20 @@ def test_windows_installer_rejects_excluded_native_media_before_compiling(tmp_pa
     assert build_exe._strip_excluded_media(bundle) == 1
     assert not codec.exists() and (native / 'Qt6Core.dll').is_file()
     assert build_exe._strip_excluded_media(bundle) == 0
+
+
+def test_native_packaging_requires_explicit_complete_bundle(tmp_path):
+    import os
+
+    import pytest
+
+    from scripts import build_exe as be
+
+    with pytest.raises(ValueError, match='noah_native_io.dll'):
+        be._native_binary_arguments(tmp_path)
+    for name in be._NATIVE_DLL_NAMES:
+        (tmp_path / name).write_bytes(b'dll fixture')
+    (tmp_path / 'unrelated.dll').touch()
+    args = be._native_binary_arguments(tmp_path)
+    assert args[::2] == ['--add-binary'] * 4
+    assert args[1::2] == [f'{tmp_path / name}{os.pathsep}native/build' for name in be._NATIVE_DLL_NAMES]

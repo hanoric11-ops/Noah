@@ -299,16 +299,24 @@ jobs:
         shell: bash
         run: python scripts/prepare_release.py --check
 
+      - name: Build and test the C++ modules for this installer
+        shell: bash
+        run: |
+          cmake -S native -B build/native-windows -A x64 -DBUILD_TESTING=ON
+          cmake --build build/native-windows --config Release --parallel
+          ctest --test-dir build/native-windows -C Release --output-on-failure --no-tests=error
+
       - name: Сборка exe и графического установщика (scripts/build_exe.py)
         shell: bash
         run: |
-          python scripts/build_exe.py --require-installer 2>&1 | tee build_exe_out.txt
+          python scripts/build_exe.py --require-installer --native-dir build/native-windows/Release 2>&1 | tee build_exe_out.txt
           exit ${PIPESTATUS[0]}
 
       - name: Smoke-check собранного Noah.exe
         shell: bash
         env:
           QT_QPA_PLATFORM: offscreen
+          NOAH_SMOKE_REQUIRE_NATIVE: '1'
         run: |
           smoke_dir=$(mktemp -d)
           trap 'rm -rf -- "$smoke_dir"' EXIT
@@ -351,6 +359,7 @@ jobs:
         shell: pwsh
         env:
           QT_QPA_PLATFORM: offscreen
+          NOAH_SMOKE_REQUIRE_NATIVE: '1'
           UPGRADE_SMOKE: ${{ inputs.upgrade_smoke && 'true' || 'false' }}
           PREVIOUS_INSTALLER: ${{ vars.NOAH_PREVIOUS_INSTALLER }}
           PREVIOUS_INSTALLER_SHA256: ${{ vars.NOAH_PREVIOUS_INSTALLER_SHA256 }}

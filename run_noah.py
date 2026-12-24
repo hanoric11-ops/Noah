@@ -711,7 +711,22 @@ def _run_smoke_check(report: _Path | None = None) -> int:
             qr_error = "QR renderer did not produce a PNG"
     except Exception as exc:
         qr_error = f"QR rendering failed: {type(exc).__name__}"
-    failed = bool(missing_mods or missing_res or catalog_errors or qr_error)
+    native_error = ""
+    native_required = os.environ.get("NOAH_SMOKE_REQUIRE_NATIVE") == "1"
+    if native_required:
+        try:
+            from noah import native_core
+
+            required_native = ("io_loaded", "index_loaded", "game_loaded", "text_loaded",
+                               "index_fuzzy_ratio_batch_loaded")
+            native_status = native_core.native_status()
+            if not all(native_status.get(name) for name in required_native):
+                native_error = "Packaged C++ libraries or required ABI symbols did not load"
+            elif native_core.fuzzy_ratio_batch("report", ["report", "reprot", "xyz"]) != [1.0, 5 / 6, 0.0]:
+                native_error = "Packaged C++ fuzzy search failed the reference cases"
+        except Exception as exc:
+            native_error = f"Packaged C++ check failed: {type(exc).__name__}"
+    failed = bool(missing_mods or missing_res or catalog_errors or qr_error or native_error)
     lines = ["SMOKE FAIL" if failed else f"SMOKE OK: Noah v{_NOAH_VERSION}"]
     if missing_mods:
         lines.append("Missing modules: " + "; ".join(missing_mods))
@@ -721,6 +736,10 @@ def _run_smoke_check(report: _Path | None = None) -> int:
         lines.append("Catalog errors: " + "; ".join(catalog_errors))
     if qr_error:
         lines.append(qr_error)
+    if native_error:
+        lines.append(native_error)
+    elif native_required:
+        lines.append("Native C++ modules and fuzzy search: OK")
     text = "\n".join(lines) + "\n"
     if report is not None:
         # PyInstaller's windowed bootloader can leave sys.stdout unset even

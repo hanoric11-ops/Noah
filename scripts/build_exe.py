@@ -699,7 +699,25 @@ def _collect_all_noah_submodules() -> list[str]:
     return sorted(set(mods))
 
 
-def prepare_build_inputs(console: bool = False) -> tuple[list[str], Path, Path]:
+_NATIVE_DLL_NAMES = ("noah_native_io.dll", "noah_native_index.dll", "noah_game_layer.dll", "noah_native_text.dll")
+
+
+def _native_binary_arguments(native_dir: Path) -> list[str]:
+    """Accept only the explicitly requested build's four native DLLs."""
+    from scripts.pack_windows_release import _linked
+
+    if not native_dir.is_dir() or _linked(native_dir):
+        raise ValueError("Native DLL directory is missing or linked.")
+    args = []
+    for name in _NATIVE_DLL_NAMES:
+        file = native_dir / name
+        if _linked(file) or not file.is_file() or not file.stat().st_size:
+            raise ValueError(f"Missing, empty or linked native DLL: {name}")
+        args.extend(("--add-binary", f"{file.resolve()}{os.pathsep}native/build"))
+    return args
+
+
+def prepare_build_inputs(console: bool = False, native_dir: Path | None = None) -> tuple[list[str], Path, Path]:
     """Подготовить артефакты и собрать команду PyInstaller (без запуска сборки)."""
     from noah import __version__ as _v
 
@@ -838,6 +856,8 @@ def prepare_build_inputs(console: bool = False) -> tuple[list[str], Path, Path]:
         if bpath.is_file():
             cmd += ["--add-data", f"bin/{bname}{os.pathsep}bin"]
 
+    if native_dir is not None:
+        cmd.extend(_native_binary_arguments(native_dir))
     cmd.append(str(launcher))
     return cmd, ver_file, cfg_default
 
@@ -925,13 +945,17 @@ def compile_installer(iss_path: Path | None = None, *, require: bool = False) ->
     return True, f"Установщик готов: {setup_exe} ({size_mb:.1f} МБ)", setup_exe
 
 
-def build(console: bool = False, dry_run: bool = False, require_installer: bool = False) -> tuple[bool, str]:
+def build(console: bool = False, dry_run: bool = False, require_installer: bool = False,
+          native_dir: Path | None = None) -> tuple[bool, str]:
     """Сборка внутреннего exe и (при наличии Inno Setup) установочного инсталлятора."""
     launcher = ROOT / "run_noah.py"
     if not launcher.is_file():
         return False, f"Сборка: лаунчер не найден — {launcher}"
 
-    cmd, ver_file, cfg_default = prepare_build_inputs(console=console)
+    try:
+        cmd, ver_file, cfg_default = prepare_build_inputs(console=console, native_dir=native_dir)
+    except ValueError as exc:
+        return False, f"Сборка: {exc}"
     iss_path = write_installer_script()
 
     if dry_run:
@@ -1036,6 +1060,7 @@ def main() -> int:
                     help="скомпилировать build/Noah_Setup.iss в dist/Noah-Setup-*.exe")
     ap.add_argument("--require-installer", action="store_true",
                     help="требовать успешную компиляцию инсталлятора (для релизного CI)")
+    ap.add_argument("--native-dir", type=Path, help="bundle the four DLLs from an explicit native Release build")
     ap.add_argument("--clean", action="store_true",
                     help="очистить build/, dist/ и *.spec")
     args = ap.parse_args()
@@ -1059,6 +1084,7 @@ def main() -> int:
         console=args.console,
         dry_run=args.dry_run,
         require_installer=args.require_installer,
+        native_dir=args.native_dir,
     )
     print(report)
     return 0 if ok else 1
