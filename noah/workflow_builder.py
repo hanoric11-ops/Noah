@@ -387,6 +387,7 @@ class WorkflowEngine:
         safe_only: bool = False,
         now_ts: float | None = None,
         _expected_last_run: float | None = None,
+        _file_event: tuple[str, str, float] | None = None,
     ) -> dict[str, Any]:
         import math as _math
         try:
@@ -410,6 +411,13 @@ class WorkflowEngine:
                 return {"ok": False, "status": "busy", "error": "Этот сценарий уже выполняется.", "step_results": []}
             if _expected_last_run is not None and (not target.enabled or target.last_run_ts != _expected_last_run):
                 return {"ok": False, "status": "superseded", "error": "Автоматический запуск больше не актуален.", "step_results": []}
+            if _file_event is not None:
+                watch_path, cache_key, mtime = _file_event
+                if target.trigger_type != "file_changed" or str((target.trigger_config or {}).get("path") or "").strip() != watch_path:
+                    return {"ok": False, "status": "superseded", "step_results": []}
+                # Acknowledge this subscriber's event in the same write as the
+                # durable start record, not during discovery.
+                self._data["file_mtimes"][cache_key] = mtime
             steps_copy = [WorkflowStep.from_dict(asdict(s)) for s in target.steps]
             wf_id = target.id
             wf_name = target.name
@@ -514,7 +522,7 @@ class WorkflowEngine:
                 return default
 
         ts = _sfloat(now_ts, time.time())
-        to_run: list[tuple[str, str, float]] = []
+        to_run: list[tuple[str, str, float, tuple[str, str, float] | None]] = []
 
         with self._lock:
             self._refresh()
@@ -530,7 +538,7 @@ class WorkflowEngine:
                 if t == "schedule":
                     interval_min = max(1, int(round(_sfloat(tcfg.get("interval_min"), 60.0))))
                     if ts - _sfloat(w.last_run_ts, 0.0) >= interval_min * 60.0:
-                        to_run.append((w.id, f"расписание (каждые {interval_min} мин)", w.last_run_ts))
+                        to_run.append((w.id, f"расписание (каждые {interval_min} мин)", w.last_run_ts, None))
                 elif t == "system_alert" and isinstance(metrics, dict):
                     cooldown_min = max(5, int(round(_sfloat(tcfg.get("cooldown_min"), 60.0))))
                     if ts - _sfloat(w.last_run_ts, 0.0) < cooldown_min * 60.0:
@@ -552,7 +560,7 @@ class WorkflowEngine:
                     if _math.isfinite(cv) and cv >= cpu_th:
                         reasons.append(f"CPU {cv:.0f}% >= {cpu_th:.0f}%")
                     if reasons:
-                        to_run.append((w.id, "системный порог: " + ", ".join(reasons), w.last_run_ts))
+                        to_run.append((w.id, "системный порог: " + ", ".join(reasons), w.last_run_ts, None))
                 elif t == "file_changed":
                     watch_path = str(tcfg.get("path") or "").strip()
                     if watch_path:
@@ -560,10 +568,15 @@ class WorkflowEngine:
                         if p.exists():
                             try:
                                 mtime = p.stat().st_mtime
-                                prev_mt = previous_mtimes.get(watch_path)
-                                file_mtimes[watch_path] = mtime
-                                if prev_mt is not None and mtime > float(prev_mt):
-                                    to_run.append((w.id, f"изменён файл: {p.name}", w.last_run_ts))
+                                # NUL cannot occur in a real path, so these keys
+                                # cannot collide with legacy path-only markers.
+                                cache_key = f"{w.id}\0{watch_path}"
+                                prev_mt = previous_mtimes.get(cache_key, previous_mtimes.get(watch_path))
+                                if prev_mt is None:
+                                    file_mtimes[cache_key] = mtime
+                                elif mtime != _sfloat(prev_mt, mtime):
+                                    to_run.append((w.id, f"изменён файл: {p.name}", w.last_run_ts,
+                                                   (watch_path, cache_key, mtime)))
                             except Exception:
                                 pass
             if file_mtimes != previous_mtimes:
@@ -571,9 +584,9 @@ class WorkflowEngine:
                 self._save()
 
         runs = []
-        for wf_id, trig_note, expected in to_run:
+        for wf_id, trig_note, expected, file_event in to_run:
             result = self.run_workflow(wf_id, trigger_summary=trig_note, safe_only=True,
-                                       now_ts=ts, _expected_last_run=expected)
+                                       now_ts=ts, _expected_last_run=expected, _file_event=file_event)
             if "wf_id" in result:
                 runs.append(result)
         return runs

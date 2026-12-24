@@ -221,3 +221,30 @@ def test_mobile_workflow_catalog_does_not_serialize_desktop_action_arguments(tmp
     assert public == [{'id': wf['id'], 'name': wf['name'], 'trigger_type': 'file_changed',
                        'enabled': True, 'step_count': 1}]
     assert 'fixture-secret' not in json.dumps(public)
+
+
+def test_file_event_retries_only_subscriber_whose_start_could_not_be_saved(tmp_path, monkeypatch):
+    watched = tmp_path / 'watched.txt'
+    watched.write_text('old')
+    engine = WorkflowEngine(tmp_path)
+    for name in ('one', 'two'):
+        engine.save_workflow({'name': name, 'trigger_type': 'file_changed',
+                              'trigger_config': {'path': str(watched)}, 'steps': [{'kind': 'notify'}]})
+    assert engine.poll_triggers() == []
+    stamp = watched.stat().st_mtime + 10
+    os.utime(watched, (stamp, stamp))
+    real_save = engine._save
+    calls = 0
+
+    def fail_first_save():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError('simulated transient disk failure')
+        return real_save()
+
+    monkeypatch.setattr(engine, '_save', fail_first_save)
+    assert [run['wf_name'] for run in engine.poll_triggers()] == ['two']
+    restarted = WorkflowEngine(tmp_path)
+    assert [run['wf_name'] for run in restarted.poll_triggers()] == ['one']
+    assert restarted.poll_triggers() == []
