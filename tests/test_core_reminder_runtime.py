@@ -132,3 +132,72 @@ def test_pending_delivery_moves_with_profile_and_is_cancelled_by_archive_clear(t
     assert not store.pending_notifications()
     assert store.get(rid)["done"] == 1
     store.close()
+
+
+def test_durable_reminder_reaches_subscriber_over_real_local_hub(tmp_path):
+    import asyncio
+    import json
+    import time
+
+    import pytest
+
+    websockets = pytest.importorskip('websockets')
+    pytest.importorskip('websockets.sync.client')
+    from noah import hub
+    from noah.bus import BusClient
+    from noah.core_reminder_runtime import poll_due_reminders
+    from noah.reminders import ReminderStore
+
+    path = tmp_path / 'reminders.db'
+    core = SimpleNamespace(_stats_payload=lambda: {'type': 'stats'})
+
+    def poll(bus):
+        poll_due_reminders(core, bus, journal_log=lambda *a, **kw: None)
+
+    offline = BusClient('ws://127.0.0.1:1', 'core')
+    core._reminders = ReminderStore(path, 'work')
+    try:
+        rid = core._reminders.add('Check the oven', time.time() - 1)
+        poll(offline)
+        assert [event['id'] for event in core._reminders.pending_notifications()] == [rid]
+    finally:
+        core._reminders.close()
+
+    async def exercise():
+        server = await hub._serve(0)
+        try:
+            port = server.sockets[0].getsockname()[1]
+            url = f'ws://127.0.0.1:{port}'
+            async with websockets.connect(url) as subscriber:
+                await subscriber.send(json.dumps({'type': 'auth', 'token': hub._TOKEN}))
+                bus = BusClient(url, 'core')
+                core._reminders = ReminderStore(path, 'work')
+                bus.start()
+                try:
+                    deadline = asyncio.get_running_loop().time() + 5
+                    while len(hub.CLIENTS) < 2 or not bus.connected:
+                        assert asyncio.get_running_loop().time() < deadline, 'local hub not ready'
+                        await asyncio.sleep(.01)
+                    await asyncio.to_thread(poll, bus)
+                    await asyncio.to_thread(poll, bus)
+                    assert bus.send({'type': 'test.end'})
+                    received = []
+                    while True:
+                        msg = json.loads(await asyncio.wait_for(subscriber.recv(), 5))
+                        received.append(msg)
+                        if msg['type'] == 'test.end':
+                            break
+                    notices = [msg for msg in received if msg['type'] == 'notify.show']
+                    assert [(msg['id'], msg['profile'], msg['text']) for msg in notices] == [
+                        (rid, 'work', 'Check the oven'),
+                    ]
+                    assert not core._reminders.pending_notifications()
+                    assert len(core._reminders.notifications()) == 1
+                finally:
+                    await asyncio.to_thread(bus.stop)
+                    core._reminders.close()
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    asyncio.run(exercise())

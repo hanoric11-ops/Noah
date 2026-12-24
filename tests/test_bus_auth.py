@@ -98,3 +98,25 @@ def test_durable_publish_does_not_also_enter_volatile_bus_queue():
     assert client._outbox.empty()
     assert not client.send({'type': 'ordinary.event'})
     assert client._outbox.qsize() == 1
+
+
+def test_bus_clears_disconnected_socket_before_retry(monkeypatch):
+    import noah.bus as busmod
+
+    client = BusClient('ws://127.0.0.1:8765', 'core')
+    ws = _FakeWS()
+    ws.close()  # recv returns EOF immediately
+    monkeypatch.setattr(busmod, '_ws_connect', lambda *a, **kw: ws)
+    retries = []
+
+    def retry(seconds):
+        retries.append(seconds)
+        assert not client.connected
+        assert not client.send({'type': 'notify.show'}, queue_on_failure=False)
+        assert client._outbox.empty()
+        client.stop()
+
+    monkeypatch.setattr(busmod, 'time', type('Clock', (), {'sleep': staticmethod(retry), 'time': staticmethod(time.time)}))
+    client._running = True
+    client._run()
+    assert retries == [2.0]

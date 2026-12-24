@@ -44,9 +44,10 @@ class BusClient:
         self._thread.start()
 
     def stop(self) -> None:
-        self._running = False
-        ws = self._ws
-        self._ws = None
+        with self._send_lock:
+            self._running = False
+            ws = self._ws
+            self._ws = None
         if ws is not None:
             try:
                 ws.close()
@@ -80,52 +81,57 @@ class BusClient:
         while self._running:
             try:
                 with _ws_connect(self.url, max_size=16 * 1024 * 1024, open_timeout=5) as ws:
-                    self._ws = ws
-                    log.info("Шина: подключено (%s)", self.url)
-                    # Шина требует авторизации токеном — отправляем auth первым сообщением.
                     try:
                         from noah.hub import _TOKEN
+
+                        # Don't let application sends overtake the first frame.
                         ws.send(json.dumps({"type": "auth", "token": _TOKEN}))
-                    except Exception:
-                        pass
-                    self._flush_outbox()
-                    while self._running:
-                        try:
-                            raw = ws.recv(timeout=1.0)
-                        except TimeoutError:
-                            continue
-                        except Exception:
-                            break
-                        if raw is None:
-                            continue
-                        try:
-                            msg = json.loads(raw)
-                        except Exception:
-                            continue
-                        if self.on_message:
+                        with self._send_lock:
+                            if not self._running:
+                                return
+                            self._ws = ws
+                        log.info("Шина: подключено (%s)", self.url)
+                        self._flush_outbox()
+                        while self._running:
                             try:
-                                self.on_message(msg)
+                                raw = ws.recv(timeout=1.0)
+                            except TimeoutError:
+                                continue
+                            if raw is None:
+                                break
+                            try:
+                                msg = json.loads(raw)
                             except Exception:
-                                log.exception("Ошибка в обработчике сообщения")
+                                continue
+                            if self.on_message:
+                                try:
+                                    self.on_message(msg)
+                                except Exception:
+                                    log.exception("Ошибка в обработчике сообщения")
+                    finally:
+                        with self._send_lock:
+                            if self._ws is ws:
+                                self._ws = None
             except Exception:
-                self._ws = None
-                if self._running:
-                    time.sleep(2.0)
+                pass
+            if self._running:
+                time.sleep(2.0)
 
     def _flush_outbox(self) -> None:
         while True:
-            try:
-                raw = self._outbox.get_nowait()
-            except queue.Empty:
-                return
-            ws = self._ws
-            if ws is None:
-                return
-            try:
-                ws.send(raw)
-            except Exception:
-                self._outbox.put(raw)  # вернуть обратно
-                return
+            with self._send_lock:
+                ws = self._ws
+                if ws is None:
+                    return
+                try:
+                    raw = self._outbox.get_nowait()
+                except queue.Empty:
+                    return
+                try:
+                    ws.send(raw)
+                except Exception:
+                    self._outbox.put_nowait(raw)
+                    raise
 
     # ---------- публичная отправка ----------
     def send(self, msg: dict, *, queue_on_failure: bool = True) -> bool:
