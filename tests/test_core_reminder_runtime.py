@@ -50,3 +50,85 @@ def test_parse_when_preserves_core_time_patch_point(monkeypatch):
     monkeypatch.setattr(core, "time", SimpleNamespace(time=lambda: 100.0))
 
     assert core.NoahCore._parse_when("+5m") == 400.0
+
+
+def test_reminder_outbox_survives_restart_and_respects_active_profile(tmp_path):
+    import time
+
+    from noah.core_reminder_runtime import poll_due_reminders
+    from noah.reminders import ReminderStore
+
+    db = tmp_path / "reminders.db"
+    core = SimpleNamespace(_stats_payload=lambda: {"type": "stats"})
+    sent = []
+    online = False
+
+    def send(msg, *, queue_on_failure=True):
+        if msg["type"] == "notify.show":
+            assert not queue_on_failure
+            if online:
+                sent.append(msg)
+            return online
+        return online
+
+    def poll(store):
+        core._reminders = store
+        poll_due_reminders(core, SimpleNamespace(send=send), journal_log=lambda *a, **kw: None)
+
+    alice = ReminderStore(db, "alice")
+    legacy_id = alice.notify("Existing history", "Do not replay")
+    rid = alice.add("Check the oven", time.time() - 60)
+    poll(alice)
+    poll(alice)
+    assert not alice.pending()
+    assert len(alice.notifications()) == 2
+    assert [item["id"] for item in alice.pending_notifications()] == [rid]
+    alice.close()
+
+    online = True
+    bob = ReminderStore(db, "bob")
+    poll(bob)
+    assert not sent and not bob.notifications()
+    bob.close()
+    alice = ReminderStore(db, "alice")
+    poll(alice)
+    poll(alice)
+    assert [(item["id"], item["text"]) for item in sent] == [(rid, "Check the oven")]
+    assert not alice.pending_notifications()
+    assert alice.notifications()[-1]["id"] == legacy_id
+    alice.close()
+
+
+def test_old_notifications_schema_is_migrated_without_replaying_history(tmp_path):
+    import sqlite3
+
+    from noah.reminders import ReminderStore
+
+    db = tmp_path / "legacy.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE notifications (id INTEGER PRIMARY KEY, ts REAL, title TEXT, text TEXT, profile TEXT)")
+        conn.execute("INSERT INTO notifications VALUES (1, 100, 'Title', 'History', 'default')")
+    store = ReminderStore(db)
+    assert store.notifications()[0]["text"] == "History"
+    assert store.pending_notifications() == []
+    store.close()
+
+
+def test_pending_delivery_moves_with_profile_and_is_cancelled_by_archive_clear(tmp_path):
+    import time
+
+    from noah.reminders import ReminderStore
+
+    db = tmp_path / "reminders.db"
+    store = ReminderStore(db, "old")
+    rid = store.add("Moved reminder", time.time() - 1)
+    assert store.complete_due(rid, "old")
+    store.rename_profile("old", "new")
+    assert not store.pending_notifications()
+    store.close()
+    store = ReminderStore(db, "new")
+    assert [row["id"] for row in store.pending_notifications()] == [rid]
+    assert store.clear_notifications() == 1
+    assert not store.pending_notifications()
+    assert store.get(rid)["done"] == 1
+    store.close()

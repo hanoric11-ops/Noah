@@ -16,7 +16,7 @@ def test_due_and_archive_follow_active_profile(tmp_path):
     assert alice.get(alice_id)['done'] == 0
     sent, journal = [], []
     core = SimpleNamespace(_reminders=alice, _stats_payload=lambda: {'type': 'stats'})
-    bus = SimpleNamespace(send=sent.append)
+    bus = SimpleNamespace(send=lambda msg, **_: sent.append(msg) or True)
 
     def poll():
         poll_due_reminders(core, bus, journal_log=lambda *a, **kw: journal.append(kw['detail']))

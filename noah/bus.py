@@ -128,8 +128,8 @@ class BusClient:
                 return
 
     # ---------- публичная отправка ----------
-    def send(self, msg: dict) -> bool:
-        """Отправить сообщение. Если соединения нет — кладёт в очередь на потом."""
+    def send(self, msg: dict, *, queue_on_failure: bool = True) -> bool:
+        """Send now, optionally buffering failures in the in-memory outbox."""
         msg = dict(msg)
         msg.setdefault("origin", self.origin)
         msg.setdefault("ts", time.time())
@@ -137,6 +137,8 @@ class BusClient:
         with self._send_lock:
             ws = self._ws
             if ws is None:
+                if not queue_on_failure:
+                    return False
                 try:
                     self._outbox.put_nowait(raw)
                 except queue.Full:
@@ -147,6 +149,8 @@ class BusClient:
                 return True
             except Exception:
                 self._ws = None
+                if not queue_on_failure:
+                    return False
                 try:
                     self._outbox.put_nowait(raw)
                 except queue.Full:

@@ -79,3 +79,22 @@ def test_bus_send_queues_when_no_connection():
     assert ok is False         # нет соединения — в очередь положено
     assert client.connected is False
     assert client._outbox.qsize() == 1
+
+
+def test_durable_publish_does_not_also_enter_volatile_bus_queue():
+    from noah.bus import BusClient
+
+    client = BusClient('ws://unused.invalid', 'core')
+    event = {'type': 'notify.show'}
+    assert not client.send(event, queue_on_failure=False)
+    assert client._outbox.empty()
+
+    class BrokenSocket:
+        def send(self, raw):
+            raise OSError('connection dropped')
+
+    client._ws = BrokenSocket()
+    assert not client.send(event, queue_on_failure=False)
+    assert client._outbox.empty()
+    assert not client.send({'type': 'ordinary.event'})
+    assert client._outbox.qsize() == 1
