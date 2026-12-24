@@ -207,4 +207,6 @@ def test_wine_is_a_read_only_compatibility_job_after_published_asset_audit():
     assert job['needs'] == 'audit_published_release'
     assert job['runs-on'] == 'ubuntu-24.04' and 'permissions' not in job
     assert 'xvfb-run -a bash scripts/smoke_windows_wine.sh' in job['steps'][-1]['run']
+    assert job['steps'][-1]['shell'] == 'bash'  # Actions explicit bash enables pipefail.
+    assert 'sha256sum --strict --check' in job['steps'][-2]['run']
     assert 'gh release create' not in job['steps'][-1]['run']

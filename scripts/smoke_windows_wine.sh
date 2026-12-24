@@ -25,7 +25,6 @@ if [[ "${actual%% *}" != "$expected" ]]; then
   exit 1
 fi
 command -v wine >/dev/null
-command -v wineboot >/dev/null
 command -v wineserver >/dev/null
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/noah-wine.XXXXXXXX")
@@ -54,7 +53,7 @@ wine_exec() {
   printf 'Wine phase passed: %s (%ss)\n' "$phase" "$((SECONDS - started))"
 }
 
-wine_exec 90s wineboot -u
+wine_exec 90s wine wineboot.exe -u
 phase=install
 wine_exec 180s wine "$installer" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /NOICONS \
   '/DIR=C:\NoahWineApp' '/LOG=C:\noah-install.log'
@@ -67,7 +66,14 @@ phase=runtime
 if [[ "${NOAH_WINE_DIAGNOSTICS:-}" == 1 ]]; then
   export WINEDEBUG=fixme-all,err+all
 fi
-wine_exec 90s wine "$app/Noah.exe" --smoke-check --smoke-report 'C:\noah-runtime.txt'
+if ! wine_exec 90s wine 'C:\NoahWineApp\Noah.exe' --smoke-check --smoke-report 'C:\noah-runtime.txt'; then
+  if [[ -s "$WINEPREFIX/drive_c/noah-runtime.txt" ]]; then
+    echo '::notice title=Wine runtime::Noah wrote a smoke report but did not exit successfully.'
+  else
+    echo '::notice title=Wine runtime::Noah did not write a smoke report.'
+  fi
+  exit 1
+fi
 report="$WINEPREFIX/drive_c/noah-runtime.txt"
 test -s "$report"
 # Do not pass arbitrary runtime paths or diagnostics into a CI annotation.

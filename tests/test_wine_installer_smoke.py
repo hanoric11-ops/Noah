@@ -21,13 +21,13 @@ def harness(tmp_path):
     tools = tmp_path / 'tools'
     tools.mkdir()
     scripts = {
-        'wineboot': '#!/bin/bash\nmkdir -p "$WINEPREFIX/drive_c"\n',
         'wineserver': '#!/bin/bash\nexit 0\n',
         'wine': '''#!/bin/bash
 set -eu
 drive="$WINEPREFIX/drive_c"
-printf '%s\n' "${1##*/}" >> "$WINE_FIXTURE_TRACE"
-case "${1##*/}" in
+base=$(printf '%s' "$1" | sed 's#.*[/\\]##')
+printf '%s\n' "$base" >> "$WINE_FIXTURE_TRACE"
+case "$base" in
   Noah-Setup-v1.0.exe)
     mkdir -p "$drive/NoahWineApp"
     printf 'installed' > "$drive/NoahWineApp/Noah.exe"
