@@ -321,3 +321,20 @@ jobs:
             android/app/build/outputs/apk/debug/NoahMobile.apk
             android/app/build/outputs/apk/debug/android-candidate.json
           if-no-files-found: error
+
+      - name: Download the uploaded APK for a read-only round-trip check
+        if: inputs.upload_artifacts
+        uses: ./.github/actions/download-artifact
+        with:
+          name: NoahMobile-apk
+          path: ${{ runner.temp }}/noah-apk-roundtrip
+
+      - name: Verify the downloaded APK matches the checkout
+        if: inputs.upload_artifacts
+        env:
+          DOWNLOADED_APK_DIR: ${{ runner.temp }}/noah-apk-roundtrip
+        run: |
+          python3 scripts/release_candidate_manifest.py verify android \
+            "$DOWNLOADED_APK_DIR/android-candidate.json" "$DOWNLOADED_APK_DIR/NoahMobile.apk"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify "$DOWNLOADED_APK_DIR/NoahMobile.apk"
+          printf '\nDownloaded Android artifact: manifest and APK signature verified.\n' >> "$GITHUB_STEP_SUMMARY"

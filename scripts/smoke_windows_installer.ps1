@@ -44,6 +44,7 @@ $env:NOAH_DATA_DIR = Join-Path $runDir 'data'
 $env:NOAH_CONFIG_PATH = Join-Path $env:NOAH_DATA_DIR 'config.json'
 $flags = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /NOICONS /TASKS=""'
 $previous = $null
+$userFixtureHashes = @{}
 
 function Write-SmokeEvent($Phase, $Status) {
     # Calls below pass fixed phase names and status labels only. Keep paths and
@@ -100,6 +101,28 @@ function Invoke-Checked($File, $Arguments, $Phase, [int]$TimeoutSeconds = 180) {
     }
 }
 
+function Initialize-UserFixture {
+    New-Item -ItemType Directory -Force -Path $env:NOAH_DATA_DIR | Out-Null
+    $marker = Join-Path $env:NOAH_DATA_DIR 'installer-smoke-user-data.txt'
+    if ((Test-Path -LiteralPath $env:NOAH_CONFIG_PATH) -or (Test-Path -LiteralPath $marker)) {
+        throw 'Refusing to overwrite existing smoke user data.'
+    }
+    Set-Content -LiteralPath $env:NOAH_CONFIG_PATH -Encoding ASCII -Value '{"ui":{"show_avatar":false}}'
+    Set-Content -LiteralPath $marker -Encoding ASCII -Value 'preserve-me'
+    foreach ($path in @($env:NOAH_CONFIG_PATH, $marker)) {
+        $userFixtureHashes[$path] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+    }
+}
+
+function Confirm-UserFixture($Phase) {
+    foreach ($path in $userFixtureHashes.Keys) {
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $userFixtureHashes[$path]) {
+            throw "$Phase modified or removed smoke user data."
+        }
+    }
+}
+
 try {
     New-Item -ItemType Directory -Path $runDir | Out-Null
     $report = (New-Item -ItemType Directory -Force -Path $ReportDir).FullName
@@ -119,12 +142,7 @@ try {
         if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Previous Noah.exe is missing.' }
         $oldVersion = Read-Version (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
         if ($oldVersion -ge $newVersion) { throw 'The previous installer must contain an older version.' }
-        New-Item -ItemType Directory -Force -Path $env:NOAH_DATA_DIR | Out-Null
-        Set-Content -LiteralPath $env:NOAH_CONFIG_PATH -Encoding ASCII -Value '{"ui":{"show_avatar":false}}'
-        $marker = Join-Path $env:NOAH_DATA_DIR 'upgrade-marker.txt'
-        Set-Content -LiteralPath $marker -Encoding ASCII -Value 'preserve-me'
-        $configHash = (Get-FileHash -LiteralPath $env:NOAH_CONFIG_PATH).Hash
-        $markerHash = (Get-FileHash -LiteralPath $marker).Hash
+        Initialize-UserFixture
     }
     foreach ($phase in @('install', 'reinstall')) {
         Invoke-Checked $setup.FullName "$flags /DIR=`"$target`" /LOG=`"$log.$phase`"" $phase
@@ -144,6 +162,8 @@ try {
                 throw "Installed license document does not match checkout: $name"
             }
         }
+        if ($phase -eq 'install' -and -not $Upgrade) { Initialize-UserFixture }
+        Confirm-UserFixture $phase
         $runtimeReport = Join-Path $report "noah_setup_smoke.log.$phase.runtime"
         if (Test-Path -LiteralPath $runtimeReport) { Remove-Item -LiteralPath $runtimeReport -Force }
         Invoke-Checked $exe "--smoke-check --smoke-report `"$runtimeReport`"" "$phase runtime smoke" 60
@@ -151,12 +171,7 @@ try {
             -not ((Get-Content -LiteralPath $runtimeReport -TotalCount 1) -like 'SMOKE OK:*')) {
             throw 'Installed runtime did not write a successful smoke report.'
         }
-        if ($Upgrade) {
-            if ((Get-FileHash -LiteralPath $env:NOAH_CONFIG_PATH).Hash -ne $configHash -or
-                (Get-FileHash -LiteralPath $marker).Hash -ne $markerHash) {
-                throw 'The upgrade modified user data.'
-            }
-        }
+        Confirm-UserFixture "$phase runtime"
     }
 } catch {
     if ($diagnostic) { Set-Content -LiteralPath $diagnostic -Encoding UTF8 -Value $_.Exception.Message }
@@ -165,6 +180,7 @@ try {
     try {
         if (Test-Path -LiteralPath $uninstaller) {
             Invoke-Checked $uninstaller "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$log.uninstall`"" 'Uninstall' 120
+            Confirm-UserFixture 'Uninstall'
             if ((Test-Path -LiteralPath $exe) -or (Test-Path -LiteralPath (Join-Path $target 'installer_prefs.json')) -or
                 (Test-Path -LiteralPath $commonPrefs)) { throw 'Installed binary or preferences remained after uninstall.' }
         }
@@ -178,4 +194,4 @@ try {
         $env:NOAH_CONFIG_PATH = $oldConfigPath
     }
 }
-Write-Output 'Installer smoke passed: install, reinstall, runtime, uninstall.'
+Write-Output 'Installer smoke passed: install, reinstall, runtime, uninstall and user data preservation.'

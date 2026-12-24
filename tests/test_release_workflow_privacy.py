@@ -41,7 +41,10 @@ def test_windows_runner_and_local_vm_share_the_installer_smoke():
     assert 'existing Noah installation' in script
     assert "@('install', 'reinstall')" in script
     assert 'Previous installer hash mismatch' in script
-    assert 'The upgrade modified user data' in script
+    assert 'modified or removed smoke user data' in script
+    assert "if ($phase -eq 'install' -and -not $Upgrade) { Initialize-UserFixture }" in script
+    assert 'Confirm-UserFixture $phase' in script
+    assert "Confirm-UserFixture 'Uninstall'" in script
     assert '$info.UseShellExecute = $false' in script
     assert '$proc.WaitForExit($TimeoutSeconds * 1000)' in script
     assert '$killer.WaitForExit(5000)' in script
@@ -96,3 +99,17 @@ def test_read_only_candidate_builds_verify_before_upload_and_native_tests_before
     assert native.count('-DBUILD_TESTING=ON') == 2
     assert native.index('ctest --test-dir native/build') < native.index('name: Upload native artifacts')
     assert '--no-tests=error' in native
+
+
+def test_android_artifact_roundtrip_is_read_only_and_can_be_skipped():
+    text = (ROOT / 'build_apk_candidate.yml').read_text(encoding='utf-8')
+    wf = yaml.load(text, Loader=yaml.BaseLoader)
+    assert wf['permissions'] == {'contents': 'read'}
+    steps = wf['jobs']['build']['steps']
+    upload, download, verify = steps[-3:]
+    assert upload['with']['name'] == download['with']['name'] == 'NoahMobile-apk'
+    assert download['with']['path'] == verify['env']['DOWNLOADED_APK_DIR']
+    assert all(step['if'] == 'inputs.upload_artifacts' for step in (upload, download, verify))
+    assert 'verify android' in verify['run'] and 'apksigner' in verify['run']
+    for action in ROOT.parent.glob('actions/*/action.yml'):
+        assert yaml.load(action.read_text(encoding='utf-8'), Loader=yaml.BaseLoader)['runs']['using'] == 'node24'
