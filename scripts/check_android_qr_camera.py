@@ -52,7 +52,20 @@ def check(adb: str, output: Path) -> None:
                     shell('input', 'tap', *map(str, center))
                 return
             time.sleep(1)
-        raise RuntimeError(f'Camera acceptance did not reach: {label}')
+        # Allow-listed checkpoint and booleans only; never print arbitrary UI or QR data.
+        xml = ''
+        try:
+            xml = shell('cat', UI_XML)
+            (output / 'ui_qr_camera_failure.xml').write_text(xml, encoding='utf-8')
+        except subprocess.SubprocessError:
+            pass
+        visible = ','.join(name for name, text in (
+            ('setup', BUTTON), ('denied', DENIED), ('preview', PREVIEW), ('cancel', CANCEL),
+            ('permission', 'permission_allow_foreground_only_button'),
+            ('camera_error', 'Не удалось открыть камеру'),
+        ) if text in xml) or 'none'
+        print(f'::error title=Android QR camera::Missing checkpoint: {label}; visible markers: {visible}', flush=True)
+        raise RuntimeError('Camera acceptance checkpoint failed')
 
     wait(BUTTON, tap=True)
     wait('permission_deny_button', tap=True, resource=True)

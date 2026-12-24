@@ -239,7 +239,13 @@ jobs:
             "$ADB" shell 'uiautomator dump /sdcard/ui_setup.xml' >/dev/null 2>&1 || true
             "$ADB" pull /sdcard/ui_setup.xml emu_artifacts/ui_setup.xml >/dev/null 2>&1 || true
 
-            python scripts/check_android_qr_camera.py --adb "$ADB" --output emu_artifacts
+            if ! python scripts/check_android_qr_camera.py --adb "$ADB" --output emu_artifacts; then
+              "$ADB" logcat -d -v time > emu_artifacts/logcat.txt
+              if grep -q 'AndroidRuntime: FATAL EXCEPTION' emu_artifacts/logcat.txt; then
+                echo '::error::Android reported a fatal exception during real scanner acceptance.'
+              fi
+              exit 1
+            fi
 
             # 2. Deeplink подключение к живому RemoteServer (10.0.2.2:8800)
             "$ADB" shell 'am start -W -a android.intent.action.VIEW -d "noah://connect?mode=lan&lan=10.0.2.2:8800&token=emu-tok-038&node=emu-pc&device=emu-pixel" -p ru.noah.mobile'
