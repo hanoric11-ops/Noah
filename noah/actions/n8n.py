@@ -5,15 +5,15 @@ n8n слушает локально (обычно http://127.0.0.1:5678) и уп
 рабочими потоками через REST API (https://n8n-io-n8n.mintlify.app/api/workflows):
 
   GET  /api/v1/workflows            — список потоков (active/inactive);
-  GET  /api/v1/workflows/{id}       — один поток;
+  GET  /healthz/readiness          — готовность сервера без API-ключа;
   POST /webhook/<route>            — выполнить явно настроенный поток;
   GET  /api/v1/executions?workflowId={id}&limit=5 — последние выполнения.
 
 Безопасность:
-  • n8n — локальный сервис (localhost), трафик уходит только в локальную
-    сеть, supervisor его пропускает (127.0.0.1 в whitelist).
+  • Автозапуск и вызов webhook — только на loopback. Удалённый REST API
+    с ключом требует HTTPS и явного разрешения Надзирателя.
   • `n8n_list_workflows` — safe (только чтение);
-  • `n8n_run_workflow`    — confirm (запускает поток, который может менять
+  • `n8n_run_configured`  — confirm (запускает поток, который может менять
     данные), поэтому требует подтверждение пользователя.
 
 Если n8n не установлен/не запущен — честный пропуск с инструкцией,
@@ -21,6 +21,8 @@ n8n слушает локально (обычно http://127.0.0.1:5678) и уп
 """
 import json
 import shutil
+from threading import Lock
+from pathlib import Path
 
 # v0.34.0 (пункт 3/4: минимизация нагрузки на старт): requests импортируется
 # лениво через proxy — без него цепочка старта noah.core экономит ~60-90 мс.
@@ -50,6 +52,7 @@ import re
 from urllib.parse import urlsplit
 
 DEFAULT_BASE = "http://127.0.0.1:5678"
+_MAX_API_BODY_BYTES = 4 * 1024 * 1024
 
 
 def _cfg() -> dict:
@@ -88,7 +91,7 @@ def _unavailable_message(cfg: dict) -> str:
         )
     return (
         f"n8n пока не подключён ({base} не отвечает). "
-        "Запустите сервер n8n (например, `npx n8n` или Docker) или укажите "
+        "Запустите сервер n8n (например, установленный n8n CLI или Docker) или укажите "
         "адрес внешнего сервера n8n и API-ключ в настройках подключения."
     )
 
@@ -108,11 +111,12 @@ def _api(cfg: dict, path: str, method: str = "GET", **kw) -> tuple[int, str]:
     from noah.trusted_service_http import check_service_base
 
     base = cfg["base"]
-    if path not in ("/", "/api/v1/workflows", "/api/v1/executions") or method != "GET":
+    public = path == "/healthz/readiness"
+    if path not in ("/healthz/readiness", "/api/v1/workflows", "/api/v1/executions") or method != "GET":
         return 0, "Этот маршрут n8n не поддерживается для чтения."
     clear_thread_whitelist_block()
     try:
-        if cfg["key"] and path != "/":
+        if cfg["key"] and not public:
             wl_ok, wl_msg = check_service_base(base, "n8n API")
         else:
             wl_ok, wl_msg = guard_outbound_url(base, service="n8n API")
@@ -122,12 +126,20 @@ def _api(cfg: dict, path: str, method: str = "GET", **kw) -> tuple[int, str]:
         return 0, wl_msg
     url = base + path
     try:
-        r = requests.request(method, url, headers=_headers(cfg) if path != "/" else {"Accept": "application/json"},
-                             json=kw.get("json"), params=kw.get("params"),
-                             timeout=cfg["timeout"], allow_redirects=False)
-        if r.status_code == 0:
-            return 0, _unavailable_message(cfg)
-        return r.status_code, r.text if 200 <= r.status_code < 300 and path != "/" else ""
+        with requests.request(method, url, headers=_headers(cfg) if not public else {"Accept": "application/json"},
+                              json=kw.get("json"), params=kw.get("params"),
+                              timeout=cfg["timeout"], allow_redirects=False, stream=True) as response:
+            code = response.status_code
+            if code == 0:
+                return 0, _unavailable_message(cfg)
+            if not 200 <= code < 300:
+                return code, ""
+            body = bytearray()
+            for chunk in response.iter_content(chunk_size=64 * 1024):
+                if len(body) + len(chunk) > _MAX_API_BODY_BYTES:
+                    return 0, "Ответ API n8n слишком большой; список не обработан."
+                body.extend(chunk)
+            return code, body.decode("utf-8-sig", errors="replace")
     except requests.exceptions.ConnectionError as exc:
         try:
             blk = find_whitelist_block_in_exception(exc, thread_only=True)
@@ -149,27 +161,53 @@ def _api(cfg: dict, path: str, method: str = "GET", **kw) -> tuple[int, str]:
 
 
 def _ping(cfg: dict) -> bool:
-    """Проверка, что n8n жив (ответ на корневой или API-адрес)."""
-    code, _ = _api(cfg, "/")
-    return code != 0 and code < 500
+    """Check n8n readiness without sending credentials."""
+    code, text = _api({**cfg, "timeout": min(cfg["timeout"], 5)}, "/healthz/readiness")
+    if code != 200:
+        return False
+    try:
+        payload = json.loads(text)
+    except (TypeError, ValueError, RecursionError):
+        return False
+    return isinstance(payload, dict) and payload.get("status") == "ok"
 
 
 # --------------------------------------------------------------- список потоков
 
-def _status_rows(code: int, text: str, *fields: str) -> tuple[list[dict], str]:
+def _status_page(code: int, text: str, *fields: str) -> tuple[list[dict], object, str]:
     if code == 0:
-        return [], text
+        return [], None, text or "n8n API недоступен."
     if not 200 <= code < 300:
-        return [], f"n8n не подтвердил запрос (HTTP {code})."
+        return [], None, f"n8n не подтвердил запрос (HTTP {code})."
     try:
         data = json.loads(text)
     except (TypeError, ValueError, RecursionError):
-        return [], f"n8n ответил (HTTP {code}), но не прислал JSON."
+        return [], None, f"n8n ответил (HTTP {code}), но не прислал JSON."
+    cursor = None
     if isinstance(data, dict):
+        cursor = data.get("nextCursor")
         data = next((data[field] for field in fields if field in data), None)
     if not isinstance(data, list) or any(not isinstance(row, dict) for row in data):
-        return [], "n8n вернул неожиданный формат списка."
-    return data, ""
+        return [], None, "n8n вернул неожиданный формат списка."
+    return data, cursor, ""
+
+
+def _status_rows(code: int, text: str, *fields: str) -> tuple[list[dict], str]:
+    rows, _, error = _status_page(code, text, *fields)
+    return rows, error
+
+
+def probe_connection(base_url: str, api_key: str) -> tuple[bool, str]:
+    """Verify that the proposed settings can actually read the n8n API."""
+    cfg = {"base": base_url.strip().rstrip("/") or DEFAULT_BASE,
+           "key": api_key.strip(), "timeout": 5}
+    code, text = _api(cfg, "/api/v1/workflows", params={"limit": 1})
+    if code in (401, 403):
+        return False, f"n8n API не разрешил чтение (HTTP {code}). Проверьте API-ключ и его права."
+    _, error = _status_rows(code, text, "data", "workflows")
+    if error or not 200 <= code < 300:
+        return False, error or "n8n API недоступен."
+    return True, ""
 
 
 def _status_label(value: object, *, limit: int = 120) -> str:
@@ -178,15 +216,46 @@ def _status_label(value: object, *, limit: int = 120) -> str:
     return " ".join(str(value).split())[:limit] or "?"
 
 
-def list_workflows(active: bool = True) -> str:
+def list_workflows(active: bool | None = True) -> str:
     """Список рабочих потоков n8n (только чтение)."""
     cfg = _cfg()
-    code, text = _api(cfg, "/api/v1/workflows",
-                      params={"active": str(bool(active)).lower(), "limit": 100})
-    items, error = _status_rows(code, text, "data", "workflows")
-    if error:
-        return error
-    if not items:
+    params: dict[str, str | int] = {"limit": 100}
+    if active is not None:
+        params["active"] = str(active).lower()
+    items: list[dict] = []
+    seen_ids: set[str] = set()
+    seen_cursors: set[str] = set()
+    partial = ""
+    for _ in range(5):
+        code, text = _api(cfg, "/api/v1/workflows", params=params)
+        page, cursor, error = _status_page(code, text, "data", "workflows")
+        if error:
+            if not items:
+                return error
+            partial = error
+            break
+        for workflow in page:
+            raw_id = workflow.get("id")
+            if isinstance(raw_id, (str, int)) and not isinstance(raw_id, bool):
+                identity = str(raw_id)
+                if identity in seen_ids:
+                    continue
+                seen_ids.add(identity)
+            if len(items) >= 500:
+                partial = "достигнут лимит в 500 потоков."
+                break
+            items.append(workflow)
+        if partial or cursor is None or cursor == "":
+            break
+        if (not isinstance(cursor, str) or len(cursor) > 2048 or cursor in seen_cursors
+                or any(ord(char) < 32 or ord(char) == 127 for char in cursor)):
+            partial = "сервер вернул некорректный или повторяющийся курсор."
+            break
+        seen_cursors.add(cursor)
+        params = {**params, "cursor": cursor}
+    else:
+        partial = "достигнут лимит в 5 страниц."
+    if not items and not partial:
         return "n8n отвечает, но потоков нет (или не заданы права для списка)."
     lines = [f"Рабочие потоки n8n ({len(items)}):"]
     for w in items:
@@ -194,6 +263,8 @@ def list_workflows(active: bool = True) -> str:
         name = _status_label(w.get("name") or wid)
         act = "активный" if w.get("active") else "остановлен"
         lines.append(f"  • {wid} — {name} [{act}]")
+    if partial:
+        lines.append(f"Список неполный: {partial}")
     lines.append("")
     lines.append("Запустить поток: действие n8n_run_configured с явно настроенным именем.")
     return "\n".join(lines)
@@ -251,9 +322,15 @@ def executions(workflow_id: str = "", limit: int = 5) -> str:
     cfg = _cfg()
     wid = str(workflow_id or "").strip()
     if not wid:
-        return "Ошибка: не задан id потока."
+        return "Укажите ID потока n8n из списка рабочих потоков."
+    if len(wid) > 128 or any(ord(char) < 32 or ord(char) == 127 for char in wid):
+        return "Некорректный ID потока n8n."
+    try:
+        page_limit = max(1, min(int(limit or 5), 50))
+    except (TypeError, ValueError, OverflowError):
+        return "Некорректный лимит истории n8n: ожидается число от 1 до 50."
     code, text = _api(cfg, "/api/v1/executions",
-                      params={"workflowId": wid, "includeData": "false", "limit": max(1, min(int(limit or 5), 50))})
+                      params={"workflowId": wid, "includeData": "false", "limit": page_limit})
     items, error = _status_rows(code, text, "data")
     if error:
         return error
@@ -273,30 +350,37 @@ def executions(workflow_id: str = "", limit: int = 5) -> str:
 # --------------------------------------------------------------- локальный движок правил и мастер n8n
 
 _N8N_PROC = None
+_N8N_START_LOCK = Lock()
+_RULES_LOCK = Lock()
 
 
 def _rules_path():
-    from pathlib import Path
     from noah.paths import app_data_dir
     d = Path(app_data_dir()) / "n8n"
     d.mkdir(parents=True, exist_ok=True)
     return d / "rules.json"
 
 
-def _load_rules() -> list[dict]:
-    p = _rules_path()
-    if not p.is_file():
-        return []
+def _load_rules(path: Path | None = None, *, strict: bool = False) -> list[dict]:
     try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        return data if isinstance(data, list) else []
-    except Exception:
+        data = json.loads((path if path is not None else _rules_path()).read_text(encoding="utf-8"))
+    except FileNotFoundError:
         return []
+    except (OSError, ValueError, RecursionError):
+        if strict:
+            raise ValueError("Хранилище правил не читается.") from None
+        return []
+    if not isinstance(data, list) or any(not isinstance(row, dict) for row in data):
+        if strict:
+            raise ValueError("Неверный формат хранилища правил.")
+        return []
+    return data
 
 
-def _save_rules(rules: list[dict]) -> None:
-    p = _rules_path()
-    p.write_text(json.dumps(rules, ensure_ascii=False, indent=2), encoding="utf-8")
+def _save_rules(rules: list[dict], path: Path) -> None:
+    from noah.atomic_io import atomic_write_json
+
+    atomic_write_json(path, rules)
 
 
 def detect_n8n() -> dict:
@@ -307,7 +391,9 @@ def detect_n8n() -> dict:
     has_npx = bool(shutil.which("npx"))
     has_node = bool(shutil.which("node"))
     has_docker = bool(shutil.which("docker"))
-    proc_running = _N8N_PROC is not None and _N8N_PROC.poll() is None
+    with _N8N_START_LOCK:
+        exit_code = _N8N_PROC.poll() if _N8N_PROC is not None else None
+        proc_running = _N8N_PROC is not None and exit_code is None
     rules = _load_rules()
     return {
         "alive": alive,
@@ -317,6 +403,7 @@ def detect_n8n() -> dict:
         "has_node": has_node,
         "has_docker": has_docker,
         "managed_running": proc_running,
+        "managed_exit_code": exit_code,
         "local_rules_count": len(rules),
     }
 
@@ -334,21 +421,26 @@ def format_n8n_status(st: dict | None = None) -> str:
     rules_cnt = int(info.get("local_rules_count") or 0)
 
     lines = [
-        f"Сервер n8n ({base}): {'● ПОДКЛЮЧЁН И РАБОТАЕТ' if alive else '○ не запущен / не подключён'}",
+        f"Сервер n8n ({base}): {'● сервер готов' if alive else '○ готовность не подтверждена'}",
         f"Инструменты на ПК: n8n CLI={'есть' if has_cli else 'нет'} · "
         f"Node.js={'есть' if has_node else 'нет'} · "
         f"npx={'есть' if has_npx else 'нет'} · "
         f"Docker={'есть' if has_docker else 'нет'}",
         f"Локальный движок правил «Триггер → Действие»: правил {rules_cnt} (работает офлайн без Node.js и n8n).",
     ]
+    if not alive and isinstance(info.get("managed_exit_code"), int):
+        lines.append(f"Последний локальный процесс n8n завершился (код {info['managed_exit_code']}). "
+                     "Для диагностики запустите n8n вручную в терминале.")
     if managed and not alive:
         lines.append("⏳ Локальный процесс n8n запускается — подождите 10–20 секунд и нажмите «↻ Статус n8n».")
     elif not alive:
-        if has_cli or has_npx:
-            lines.append("▶ Нажмите «▶ Запустить n8n» — Node.js уже есть, сервер поднимется автоматически.")
+        if _local_start_env(base) is None:
+            lines.append("Проверьте адрес и готовность внешнего сервера. Ной не запускает внешний n8n.")
+        elif has_cli and has_node:
+            lines.append("▶ Нажмите «▶ Запустить n8n», чтобы запустить установленный CLI.")
         elif has_docker:
             lines.append("💡 В системе найден Docker: можно запустить n8n контейнером "
-                         "`docker run -p 5678:5678 n8nio/n8n` и нажать «⚙ Настроить n8n».")
+                         "`docker run -p 127.0.0.1:5678:5678 n8nio/n8n` и нажать «⚙ Настроить n8n».")
         else:
             lines.append(
                 "💡 Чтобы использовать внешний или локальный n8n:\n"
@@ -359,50 +451,75 @@ def format_n8n_status(st: dict | None = None) -> str:
     return "\n".join(lines)
 
 
+def _local_start_env(base: str) -> dict[str, str] | None:
+    import os
+
+    try:
+        url = urlsplit(base)
+        port = url.port if url.port is not None else 80
+        if (url.scheme != "http" or url.hostname not in ("localhost", "127.0.0.1", "::1")
+                or not port or url.path not in ("", "/") or url.query or url.fragment
+                or url.username is not None or url.password is not None):
+            return None
+    except ValueError:
+        return None
+    return {**os.environ, "N8N_HOST": url.hostname, "N8N_PORT": str(port),
+            "N8N_PROTOCOL": "http", "N8N_LISTEN_ADDRESS": "::1" if url.hostname == "::1" else "127.0.0.1"}
+
+
 def setup_n8n(mode: str = "start") -> str:
     """Мастер установки и запуска локального n8n (confirm)."""
     import subprocess
     global _N8N_PROC
     m = str(mode or "start").strip().lower()
-    st = detect_n8n()
     if m == "start":
+        st = detect_n8n()
         if st["alive"]:
             return f"n8n уже запущен и отвечает на {st['base_url']}."
-        cmd = None
-        if st["has_n8n_cli"]:
-            cmd = ["n8n", "start"]
-        elif st["has_npx"]:
-            cmd = ["npx", "--yes", "n8n"]
-        if cmd is None:
-            return (
-                "n8n и Node.js/npx не найдены в PATH. Установите Node.js (https://nodejs.org) "
-                "или Docker, затем вызовите n8n(action='setup', mode='install'), либо используйте "
-                "встроенный движок локальных правил «Триггер → Действие» (action='add_rule')."
-            )
+        env = _local_start_env(st["base_url"])
+        if env is None:
+            return "Автозапуск доступен только для локального HTTP-адреса n8n без префикса пути. Внешний сервер запустите отдельно."
+        cli = shutil.which("n8n")
+        if cli is None:
+            return "n8n CLI не установлен. Запуск не скачивает пакеты; сначала установите n8n или подключите существующий сервер."
+        if not shutil.which("node"):
+            return "Для запуска n8n CLI нужен совместимый Node.js в PATH."
+        cmd = [cli, "start"]
         try:
-            _N8N_PROC = subprocess.Popen(
-                cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                shell=False,
-            )
-            return f"Запущен локальный n8n (PID {_N8N_PROC.pid}) на {st['base_url']}. Подождите 10–20 с."
+            with _N8N_START_LOCK:
+                if _N8N_PROC is not None and _N8N_PROC.poll() is None:
+                    return "Локальный n8n уже запущен Ноем. Проверьте его готовность отдельно."
+                _N8N_PROC = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    shell=False,
+                    env=env,
+                )
+                pid = _N8N_PROC.pid
+            return f"Запущен локальный процесс n8n (PID {pid}) для {st['base_url']}; готовность ещё не проверена."
         except Exception as exc:
-            return f"Не удалось запустить n8n: {exc}"
+            return f"Не удалось запустить n8n: {type(exc).__name__}."
     if m == "install":
         npm = shutil.which("npm")
         if not npm:
             return "Для установки n8n нужен Node.js/npm в PATH (или используйте встроенные правила Ноя)."
         try:
             proc = subprocess.run(
-                [npm, "install", "-g", "n8n"],
+                [npm, "install", "--engine-strict", "-g", "n8n"],
                 capture_output=True, text=True, timeout=300, shell=False,
             )
             if proc.returncode == 0:
-                return "n8n успешно установлен глобально (`npm install -g n8n`). Запустите через mode='start'."
-            return f"Ошибка установки n8n (код {proc.returncode}): {(proc.stderr or proc.stdout)[-300:]}"
+                if shutil.which("n8n"):
+                    return "n8n установлен глобально. Запустите через mode='start'."
+                return "npm завершил установку, но n8n не найден в PATH. Добавьте каталог глобальных команд npm и повторите запуск."
+            if "EBADENGINE" in ((proc.stderr or "") + (proc.stdout or "")):
+                return "Версия Node.js несовместима с n8n или его зависимостями. Обновите Node.js и повторите установку."
+            return f"Ошибка установки n8n (код {proc.returncode}). Для диагностики запустите npm в терминале."
+        except subprocess.TimeoutExpired:
+            return "Установка n8n не завершилась за 5 минут. Проверьте состояние npm перед повтором."
         except Exception as exc:
-            return f"Ошибка установки n8n: {exc}"
+            return f"Ошибка установки n8n: {type(exc).__name__}."
     return f"Неизвестный режим setup_n8n: {m}. Доступно: start, install."
 
 
@@ -419,7 +536,6 @@ def add_local_rule(name: str, trigger: str = "manual", action_name: str = "brain
     act = str(action_name or "").strip()
     if not nm or not act:
         return {"ok": False, "error": "Нужны name и action_name."}
-    rules = _load_rules()
     rule = {
         "id": f"rule_{uuid.uuid4().hex[:8]}",
         "name": nm[:80],
@@ -429,67 +545,108 @@ def add_local_rule(name: str, trigger: str = "manual", action_name: str = "brain
         "enabled": bool(enabled),
         "runs": 0,
     }
-    rules.append(rule)
-    _save_rules(rules)
+    try:
+        path = _rules_path()
+        with _RULES_LOCK:
+            rules = _load_rules(path, strict=True)
+            _save_rules([*rules, rule], path)
+    except (OSError, ValueError, TypeError):
+        return {"ok": False, "error": "Не удалось сохранить правило; проверьте хранилище правил."}
     return {"ok": True, "rule": rule}
 
 
 def delete_local_rule(rule_id: str) -> dict:
     rid = str(rule_id or "").strip()
-    rules = _load_rules()
-    new_rules = [r for r in rules if r.get("id") != rid and r.get("name") != rid]
-    if len(new_rules) == len(rules):
-        return {"ok": False, "error": f"Правило «{rid}» не найдено."}
-    _save_rules(new_rules)
+    try:
+        path = _rules_path()
+        with _RULES_LOCK:
+            rules = _load_rules(path, strict=True)
+            new_rules = [r for r in rules if r.get("id") != rid and r.get("name") != rid]
+            if len(new_rules) == len(rules):
+                return {"ok": False, "error": f"Правило «{rid}» не найдено."}
+            _save_rules(new_rules, path)
+    except (OSError, ValueError):
+        return {"ok": False, "error": "Не удалось удалить правило; проверьте хранилище правил."}
     return {"ok": True, "deleted": rid}
 
 
-def trigger_local_rule(rule_id_or_trigger: str, payload: dict | None = None,
-                       allow_confirm: bool = False) -> dict:
-    """Сработать по webhook/manual/keyword триггеру для всех подходящих активных правил."""
+def trigger_local_rule(rule_id_or_trigger: str, payload: dict | None = None) -> dict:
+    """Run safe matching actions; a rule never substitutes for UI confirmation."""
+    import inspect
     from noah.actions import REGISTRY, execute
+    from noah.actions.registry import ActionFailure, effective_risk
+    from noah.config import load
+
     key = str(rule_id_or_trigger or "").strip()
-    rules = _load_rules()
-    matched = [
-        r for r in rules
-        if r.get("enabled", True) and (
-            r.get("id") == key
-            or r.get("name") == key
-            or r.get("trigger") in (key, f"webhook:{key}")
-        )
-    ]
+    try:
+        path = _rules_path()
+        with _RULES_LOCK:
+            rules = _load_rules(path, strict=True)
+    except (OSError, ValueError):
+        return {"ok": False, "error": "Не удалось прочитать хранилище правил.", "results": []}
+    matched = [r for r in rules if r.get("enabled", True) and (
+        r.get("id") == key or r.get("name") == key or r.get("trigger") in (key, f"webhook:{key}")
+    )]
     if not matched:
         return {"ok": False, "error": f"Нет активных правил для триггера «{key}».", "results": []}
 
-    results = []
-    for r in matched:
-        act_name = str(r.get("action") or "")
-        act_args = dict(r.get("args") or {})
-        if payload and isinstance(payload, dict):
-            act_args.setdefault("payload", payload)
-        act_obj = REGISTRY.get(act_name)
-        if act_obj is None:
-            results.append({"id": r["id"], "ok": False, "output": f"Действие «{act_name}» не найдено."})
+    try:
+        policy = load(strict_policy=True)
+        if not isinstance(policy, dict):
+            raise ValueError
+    except Exception:
+        return {"ok": False, "error": "Политика разрешений недоступна; правила не запущены.", "results": []}
+
+    results: list[dict] = []
+    successes: dict[str, int] = {}
+    for rule in matched:
+        act_name = str(rule.get("action") or "")
+        result = {"id": rule.get("id"), "name": rule.get("name"), "ok": False}
+        results.append(result)
+        action = REGISTRY.get(act_name)
+        if action is None:
+            result["output"] = f"Действие «{act_name}» не найдено."
             continue
-        if act_obj.risk_for(act_args) == "confirm" and not allow_confirm:
-            results.append({"id": r["id"], "ok": False, "output": f"Действие «{act_name}» требует подтверждения (confirm)."})
+        try:
+            act_args = dict(rule.get("args") or {})
+            if isinstance(payload, dict) and payload:
+                act_args.setdefault("payload", payload)
+            sig = inspect.signature(action.func)
+            if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+                act_args = {k: v for k, v in act_args.items() if k in sig.parameters}
+            if action.risk_for(act_args) != "safe" or effective_risk(act_name, act_args, policy) != "safe":
+                result["output"] = f"Действие «{act_name}» недоступно в правиле без отдельного подтверждения."
+                continue
+            output = execute(act_name, act_args)
+        except Exception as exc:
+            result["output"] = f"Не удалось выполнить действие: {type(exc).__name__}."
             continue
-        # Передаём только те ключи, которые принимает функция (кроме лишнего payload)
-        import inspect
-        sig = inspect.signature(act_obj.func)
-        if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
-            act_args = {k: v for k, v in act_args.items() if k in sig.parameters}
-        out = execute(act_name, act_args)
-        r["runs"] = int(r.get("runs") or 0) + 1
-        results.append({"id": r["id"], "name": r["name"], "ok": True, "output": out})
-    _save_rules(rules)
-    return {"ok": True, "triggered": len(results), "results": results}
+        result.update(ok=not isinstance(output, ActionFailure), output=str(output))
+        if result["ok"] and isinstance(result["id"], str):
+            successes[result["id"]] = successes.get(result["id"], 0) + 1
+
+    completed = sum(result["ok"] for result in results)
+    report = {"ok": completed == len(results), "triggered": completed, "matched": len(results), "results": results}
+    if successes:
+        try:
+            with _RULES_LOCK:
+                current = _load_rules(path, strict=True)
+                for rule in current:
+                    rid = rule.get("id")
+                    if isinstance(rid, str) and rid in successes:
+                        runs = rule.get("runs")
+                        rule["runs"] = (runs if isinstance(runs, int) and runs >= 0 else 0) + successes[rid]
+                _save_rules(current, path)
+        except (OSError, TypeError, ValueError):
+            report["ok"] = False
+            report["error"] = "Действия обработаны, но счётчики запусков не сохранены. Не повторяйте запуск автоматически."
+    return report
 
 
 # ---------------------------------------------------------------- единый фасад `n8n` (v0.34.0 + 3.7)
 
 def n8n(action: str = "workflows", name_or_id: str = "", workflow_id: str = "",
-        active: bool = True, limit: int = 5, trigger: str = "manual",
+        active: bool | None = True, limit: int = 5, trigger: str = "manual",
         action_name: str = "", args_json: str = "", mode: str = "start") -> str:
     """Единый фасад n8n и локального движка правил автоматизации."""
     a = str(action or "workflows").strip().lower()
@@ -520,7 +677,7 @@ def n8n(action: str = "workflows", name_or_id: str = "", workflow_id: str = "",
         return json.dumps(delete_local_rule(name_or_id or workflow_id), ensure_ascii=False, indent=2)
     if a == "trigger_rule":
         return json.dumps(
-            trigger_local_rule(name_or_id or workflow_id or trigger, allow_confirm=True),
+            trigger_local_rule(name_or_id or workflow_id or trigger),
             ensure_ascii=False, indent=2,
         )
     if a in ("workflows", "list_workflows", "n8n_list_workflows"):
@@ -550,7 +707,7 @@ register(Action(
             "action": {"type": "string", "description": "status/setup/workflows/run/executions/rules/add_rule/delete_rule/trigger_rule.", "default": "workflows"},
             "name_or_id": {"type": "string", "description": "Поток или имя/id локального правила."},
             "workflow_id": {"type": "string", "description": "Поток для executions."},
-            "active": {"type": "boolean", "description": "Только активные потоки."},
+            "active": {"type": "boolean", "description": "true — активные потоки; false — остановленные."},
             "limit": {"type": "integer", "description": "Лимит результатов."},
             "trigger": {"type": "string", "description": "Триггер локального правила (webhook/manual/schedule/keyword).", "default": "manual"},
             "action_name": {"type": "string", "description": "Имя действия Ноя для правила.", "default": ""},

@@ -8,7 +8,7 @@ log = logging.getLogger("noah.ui.panel")
 from noah import APP_NAME
 from pathlib import Path
 from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout, QLineEdit, QPushButton, QLabel, QFormLayout, QDialog, QFileDialog
-from PySide6.QtCore import QPoint
+from PySide6.QtCore import QPoint, QTimer, Qt
 from noah import config as cfgmod
 
 
@@ -28,7 +28,7 @@ class _PanelAvatarPersonaMixin:
         info = QLabel(
             str(detail or "").strip()
             or "Локальный сервис n8n сейчас не отвечает. Укажите адрес и API-ключ, "
-               "либо запустите n8n (например: npx n8n или Docker)."
+               "либо запустите установленный n8n CLI или контейнер Docker."
         )
         info.setWordWrap(True)
         lay.addWidget(info)
@@ -43,6 +43,7 @@ class _PanelAvatarPersonaMixin:
         lay.addLayout(form)
         status_lbl = QLabel("")
         status_lbl.setWordWrap(True)
+        status_lbl.setTextFormat(Qt.PlainText)
         lay.addWidget(status_lbl)
         btns = QHBoxLayout()
         btn_test = QPushButton("Проверить и сохранить")
@@ -53,25 +54,61 @@ class _PanelAvatarPersonaMixin:
         btns.addWidget(btn_close)
         lay.addLayout(btns)
 
+        from queue import Empty, Queue
+        from threading import Thread
+
+        results = Queue(maxsize=1)
+        timer = QTimer(dlg)
+        timer.setInterval(50)
+
+        def _complete_probe() -> None:
+            try:
+                url, key, ok, reason = results.get_nowait()
+            except Empty:
+                return
+            timer.stop()
+            for widget in (btn_test, ed_url, ed_key):
+                widget.setEnabled(True)
+            if not ok:
+                status_lbl.setText(f"Настройки не изменены. {reason}")
+                return
+            try:
+                _n8n_mod.save_config(base_url=url, api_key=key)
+                self.cfg = cfgmod.load()
+            except Exception:
+                status_lbl.setText("Не удалось сохранить настройки n8n.")
+                return
+            self.bus.send({"type": "config.updated"})
+            self._toast(APP_NAME, "n8n подключён и сохранён.", 4000)
+            dlg.accept()
+            self.bus.send({"type": "quick.run", "name": "n8n", "args": {"action": "workflows"}})
+
         def _save_and_test() -> None:
             url = ed_url.text().strip() or "http://127.0.0.1:5678"
             key = ed_key.text().strip()
-            saved = _n8n_mod.save_config(base_url=url, api_key=key)
-            self.cfg = cfgmod.load()
-            self.bus.send({"type": "config.updated"})
-            alive = _n8n_mod._ping(saved)
-            if alive:
-                status_lbl.setText("✔ Подключено к n8n и сохранено.")
-                self._toast(APP_NAME, "n8n подключён и сохранён.", 4000)
-                dlg.accept()
-                self.bus.send({"type": "quick.run", "name": "n8n", "args": {"action": "workflows"}})
-            else:
-                msg_txt = _n8n_mod._unavailable_message(saved)
-                status_lbl.setText(f"Настройки сохранены. {msg_txt}")
+            for widget in (btn_test, ed_url, ed_key):
+                widget.setEnabled(False)
+            status_lbl.setText("Проверяем доступ к API n8n…")
 
+            def _probe() -> None:
+                try:
+                    ok, reason = _n8n_mod.probe_connection(url, key)
+                except Exception:
+                    ok, reason = False, "Не удалось проверить доступ к n8n."
+                results.put_nowait((url, key, ok, reason))
+
+            Thread(target=_probe, name="noah-n8n-probe", daemon=True).start()
+            timer.start()
+
+        timer.timeout.connect(_complete_probe)
+        dlg.finished.connect(timer.stop)
         btn_test.clicked.connect(_save_and_test)
         btn_close.clicked.connect(dlg.reject)
-        dlg.exec()
+        try:
+            dlg.exec()
+        finally:
+            timer.stop()
+            dlg.deleteLater()
 
     def _speaker_started(self) -> None:
         try:

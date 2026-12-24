@@ -50,6 +50,7 @@ class _PanelToolsPagesMixin:
             ("▶ Запустить n8n", "automation.setup", "setup"),
             ("📋 Правила", "automation.rules", "rules"),
             ("🔗 Воркфлоу", "automation.workflows", "workflows"),
+            ("🕘 История n8n", "automation.executions", "executions"),
             ("➕ Добавить правило", "automation.add_rule", "add_rule"),
             ("🗑 Удалить правило", "automation.del_rule", "delete_rule"),
             ("▶ Выполнить правило", "automation.trig_rule", "trigger_rule"),
@@ -58,12 +59,14 @@ class _PanelToolsPagesMixin:
         ):
             b = QPushButton(lbl)
             b.setObjectName("ghost")
+            b.setProperty("automation_action", act)
             b.setCursor(Qt.PointingHandCursor)
             self._reg_i18n(b, key, "text")
             b.clicked.connect(lambda _=False, a=act: self.bus.send({
                 "type": "automation.action",
                 "action": a,
                 "name": self.auto_rule_name.text().strip(),
+                "workflow_id": self.auto_rule_name.text().strip() if a == "executions" else "",
                 "trigger": self.auto_rule_trig.currentText() if hasattr(self, "auto_rule_trig") else "manual",
                 "action_name": self.auto_rule_act.text().strip() or "brain_ipw",
             }))
@@ -103,7 +106,7 @@ class _PanelToolsPagesMixin:
             ("▶ Запустить цепочку", "wf_run"),
             ("↻ Список", "wf_list"),
             ("📜 История", "wf_history"),
-            ("📤 Шаблон n8n (с заглушками)", "wf_export_n8n"),
+            ("📤 Сохранить шаблон n8n (JSON)", "wf_export_n8n"),
             ("🗑 Удалить сценарий", "wf_delete"),
         ):
             wb = QPushButton(lbl)

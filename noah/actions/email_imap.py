@@ -14,11 +14,14 @@
 """
 from __future__ import annotations
 
+import base64
 import email
 from email.header import decode_header
 from email.message import EmailMessage
 from email.utils import parseaddr
+import hashlib
 import imaplib
+import json
 import re
 import smtplib
 import ssl
@@ -52,6 +55,7 @@ MAIL_PRESETS: dict[str, dict] = {
     },
 }
 
+_MAX_PREVIEW_MESSAGE_BYTES = 2 * 1024 * 1024
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 
 
@@ -278,6 +282,59 @@ def _uid_validity(conn: imaplib.IMAP4) -> str | None:
     return _uid_number(values[0]) if values else None
 
 
+def _mailbox_arg(folder: str) -> str:
+    """Encode and quote an IMAP mailbox name (modified UTF-7, RFC 3501)."""
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in folder):
+        raise ValueError("invalid IMAP folder")
+    if folder.upper() == "INBOX":
+        return "INBOX"
+    parts: list[str] = []
+    non_ascii: list[str] = []
+
+    def flush() -> None:
+        if non_ascii:
+            data = "".join(non_ascii).encode("utf-16-be")
+            parts.append("&" + base64.b64encode(data).decode("ascii").rstrip("=").replace("/", ",") + "-")
+            non_ascii.clear()
+
+    for char in folder:
+        if ord(char) > 127:
+            non_ascii.append(char)
+            continue
+        flush()
+        parts.append("&-" if char == "&" else char)
+    flush()
+    encoded = "".join(parts).replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{encoded}"'
+
+
+def _mailbox_scope(cfg: dict, folder: str) -> str:
+    """Fingerprint the mailbox location, not its credentials or permissions."""
+    fields = (str(cfg.get("imap_host", "")).lower(), cfg.get("imap_port"),
+              cfg.get("address"), "INBOX" if folder.upper() == "INBOX" else folder)
+    return hashlib.sha256(json.dumps(fields, ensure_ascii=True).encode("ascii")).hexdigest()[:24]
+
+
+def _fetch_literals(data, wanted: set[str]) -> dict[str, bytes]:
+    """Associate response literals with UIDs, not sequence numbers or order."""
+    found: dict[str, bytes] = {}
+    for index, item in enumerate(data or []):
+        if not isinstance(item, tuple) or len(item) != 2:
+            continue
+        metadata, payload = item
+        if not isinstance(metadata, bytes) or not isinstance(payload, bytes):
+            continue
+        # imaplib exposes attributes after the literal as a separate bytes item.
+        tail = data[index + 1] if index + 1 < len(data) else None
+        if isinstance(tail, bytes):
+            metadata += b" " + tail
+        match = re.search(rb"(?:^|[ (])UID ([0-9]+)(?=[ )]|$)", metadata, re.I)
+        uid = _uid_number(match[1]) if match else None
+        if uid in wanted:
+            found.setdefault(uid, payload)
+    return found
+
+
 def mail_list(max_results: int = 10, folder: str = "INBOX", unread_only: bool = False,
               account: str = "") -> str:
     """Список последних писем из папки по IMAP (safe)."""
@@ -289,34 +346,43 @@ def mail_list(max_results: int = 10, folder: str = "INBOX", unread_only: bool = 
     if not (cfg["address"] and cfg["password"]):
         return _not_configured_msg(cfg)
     limit = max(1, min(int(max_results or 10), 50))
-    fld = str(folder or "INBOX").strip() or "INBOX"
+    fld = str(folder or "INBOX")
     criteria = "UNSEEN" if unread_only else "ALL"
+    try:
+        mailbox = _mailbox_arg(fld)
+    except (ValueError, UnicodeError):
+        return "Почта: недопустимое имя папки IMAP."
     conn = None
     try:
         conn = _imap_connect(cfg)
-        typ, _ = conn.select(fld, readonly=True)
+        typ, _ = conn.select(mailbox, readonly=True)
         if typ != "OK":
             return f"Почта: не удалось открыть папку «{fld}»."
         validity = _uid_validity(conn)
         if validity is None:
             return "Почта: сервер не сообщил UIDVALIDITY; нельзя надёжно определить идентификаторы писем."
         typ, data = conn.uid("SEARCH", None, criteria)
-        if typ != "OK" or not data or not data[0]:
+        if typ != "OK":
+            return f"Почта ({fld}): сервер не выполнил поиск писем."
+        if not data or not data[0]:
             return f"Почта ({fld}): писем не найдено."
-        ids = data[0].split()[-limit:]
+        ids = sorted({uid for item in data[0].split() if (uid := _uid_number(item))},
+                     key=int, reverse=True)[:limit]
         rows: list[str] = []
-        for msg_id in reversed(ids):
-            uid = _uid_number(msg_id)
-            if uid is None:
+        scope = _mailbox_scope(cfg, fld)
+        if ids:
+            st, msg_data = conn.uid("FETCH", ",".join(ids), "(UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])")
+            headers = _fetch_literals(msg_data, set(ids)) if st == "OK" else {}
+        else:
+            headers = {}
+        for uid in ids:
+            if uid not in headers:
                 continue
-            st, msg_data = conn.uid("FETCH", uid, "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])")
-            if st != "OK" or not msg_data or not isinstance(msg_data[0], tuple):
-                continue
-            hdr = email.message_from_bytes(msg_data[0][1])
+            hdr = email.message_from_bytes(headers[uid])
             subj = _decode_mime(hdr.get("Subject")) or "(без темы)"
             frm = _decode_mime(hdr.get("From"))
             date_s = str(hdr.get("Date") or "")[:32]
-            sid = f"{validity}:{uid}"
+            sid = f"{scope}:{validity}:{uid}"
             rows.append(f"• id={sid} | От: {frm[:60]} | Тема: {subj[:90]} ({date_s})")
         if not rows:
             return f"Почта ({fld}): не удалось прочитать заголовки."
@@ -341,22 +407,37 @@ def mail_read(msg_id: str, folder: str = "INBOX", account: str = "") -> str:
     if not (cfg["address"] and cfg["password"]):
         return _not_configured_msg(cfg)
     mid = str(msg_id or "").strip()
-    validity, sep, uid = mid.partition(":")
-    if not sep or not _uid_number(validity) or not _uid_number(uid):
-        return "Почта: скопируйте полный id письма из нового списка (формат UIDVALIDITY:UID)."
-    fld = str(folder or "INBOX").strip() or "INBOX"
+    fields = mid.split(":", 2)
+    if (len(fields) != 3 or not re.fullmatch(r"[0-9a-f]{24}", fields[0])
+            or not _uid_number(fields[1]) or not _uid_number(fields[2])):
+        return "Почта: скопируйте полный id письма из нового списка."
+    scope, validity, uid = fields
+    fld = str(folder or "INBOX")
+    if scope != _mailbox_scope(cfg, fld):
+        return "Почта: id относится к другому ящику или папке; обновите список писем."
+    try:
+        mailbox = _mailbox_arg(fld)
+    except (ValueError, UnicodeError):
+        return "Почта: недопустимое имя папки IMAP."
     conn = None
     try:
         conn = _imap_connect(cfg)
-        typ, _ = conn.select(fld, readonly=True)
+        typ, _ = conn.select(mailbox, readonly=True)
         if typ != "OK":
             return f"Почта: не удалось открыть папку «{fld}»."
         if _uid_validity(conn) != validity:
             return "Почта: папка изменилась или выбрана другая папка; обновите список писем."
-        st, msg_data = conn.uid("FETCH", uid, "(BODY.PEEK[])")
-        if st != "OK" or not msg_data or not isinstance(msg_data[0], tuple):
+        # One extra byte tells us whether the complete message fit. Never
+        # parse an incomplete MIME message as if it were the full body.
+        fetch = f"(UID BODY.PEEK[]<0.{_MAX_PREVIEW_MESSAGE_BYTES + 1}>)"
+        st, msg_data = conn.uid("FETCH", uid, fetch)
+        messages = _fetch_literals(msg_data, {uid}) if st == "OK" else {}
+        if uid not in messages:
             return f"Почта: письмо id={mid} не найдено."
-        msg = email.message_from_bytes(msg_data[0][1])
+        raw = messages[uid]
+        if len(raw) > _MAX_PREVIEW_MESSAGE_BYTES:
+            return "Почта: письмо больше 2 МиБ; откройте его в почтовом клиенте."
+        msg = email.message_from_bytes(raw)
         subj = _decode_mime(msg.get("Subject")) or "(без темы)"
         frm = _decode_mime(msg.get("From"))
         date_s = str(msg.get("Date") or "")[:40]
@@ -465,7 +546,7 @@ register(Action(
             "to": {"type": "string", "description": "Адрес получателя (для send)."},
             "subject": {"type": "string", "description": "Тема письма (для send)."},
             "text": {"type": "string", "description": "Текст письма (для send)."},
-            "msg_id": {"type": "string", "description": "Полный id из list (UIDVALIDITY:UID); используйте тот же аккаунт и папку."},
+            "msg_id": {"type": "string", "description": "Полный id из list; используйте тот же аккаунт и папку."},
             "folder": {"type": "string", "description": "Папка IMAP (по умолчанию INBOX)."},
             "max_results": {"type": "integer", "description": "Сколько писем показать (для list)."},
             "unread_only": {"type": "boolean", "description": "Только непрочитанные (для list)."},

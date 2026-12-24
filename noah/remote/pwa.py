@@ -126,7 +126,11 @@ def build_remote_deck_snapshot(data_dir: str | Path | None = None, profile: str 
     workflows: list[dict[str, Any]] = []
     try:
         from noah.workflow_builder import WorkflowEngine
-        workflows = WorkflowEngine(ddir).list_workflows()
+        workflows = [
+            {"id": item["id"], "name": item["name"], "trigger_type": item["trigger_type"],
+             "enabled": item["enabled"], "step_count": len(item["steps"])}
+            for item in WorkflowEngine(ddir).list_workflows()
+        ]
     except Exception:
         pass
 
@@ -217,9 +221,9 @@ def execute_remote_deck_action(
         wf_id = str(body.get("id") or "").strip()
         if not wf_id:
             return 400, {"ok": False, "error": "Укажите id сценария."}
-        res = WorkflowEngine(ddir).run_workflow(wf_id)
-        not_found = (not res.get("ok")) and ("wf_id" not in res)
-        return (404 if not_found else 200), res
+        res = WorkflowEngine(ddir).run_workflow(wf_id, safe_only=True)
+        status = {"not_found": 404, "busy": 409, "store_unavailable": 503}.get(res.get("status"), 200)
+        return status, res
 
     if path == "/api/coach":
         mode = str(body.get("mode") or "coach").strip().lower()

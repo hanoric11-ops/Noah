@@ -15,6 +15,7 @@ import logging
 import threading
 import time
 import uuid
+from weakref import WeakValueDictionary
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -133,6 +134,26 @@ KANBAN_COLUMNS: tuple[tuple[str, str], ...] = (
 _KANBAN_KEYS = {k for k, _ in KANBAN_COLUMNS}
 
 
+@dataclass
+class _WorkflowStoreState:
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    poll_lock: threading.Lock = field(default_factory=threading.Lock)
+    running: set[str] = field(default_factory=set)
+
+
+_STORES: WeakValueDictionary[Path, _WorkflowStoreState] = WeakValueDictionary()
+_STORES_LOCK = threading.Lock()
+
+
+def _store_state(path: Path) -> _WorkflowStoreState:
+    with _STORES_LOCK:
+        state = _STORES.get(path)
+        if state is None:
+            state = _WorkflowStoreState()
+            _STORES[path] = state
+        return state
+
+
 class WorkflowEngine:
     """Хранилище и исполнитель многошаговых сценариев с защитой рисковых действий."""
 
@@ -141,11 +162,31 @@ class WorkflowEngine:
         data_dir: str | Path,
         executor: Callable[[str, dict[str, Any], bool], tuple[bool, str]] | None = None,
     ) -> None:
-        self._dir = Path(data_dir)
+        self._dir = Path(data_dir).resolve()
         self._path = self._dir / "workflows.json"
-        self._lock = threading.Lock()
+        self._store = _store_state(self._path)
+        self._lock = self._store.lock
         self._executor = executor
+        self._data: dict[str, Any] = {}
+        self._load_error = False
+
+    def _refresh(self) -> None:
+        """Load the committed state while holding this store's shared lock."""
         self._data = self._load()
+
+    @staticmethod
+    def _read_definition(raw: dict[str, Any], index: int) -> WorkflowDef:
+        # Older documents can lack identifiers. Resolve those deterministically
+        # on read so reloading the same file does not change what the UI points at.
+        data = dict(raw)
+        if not data.get("id"):
+            data["id"] = uuid.uuid5(uuid.NAMESPACE_OID, f"noah-workflow:{index}:{data.get('name')}").hex
+        if isinstance(data.get("steps"), list):
+            data["steps"] = [
+                {**step, "id": step.get("id") or uuid.uuid5(uuid.NAMESPACE_OID, f"{data['id']}:{i}").hex}
+                for i, step in enumerate(data["steps"]) if isinstance(step, dict)
+            ]
+        return WorkflowDef.from_dict(data)
 
     def _load(self) -> dict[str, Any]:
         empty = {"workflows": [], "executions": [], "file_mtimes": {}, "kanban": []}
@@ -154,7 +195,7 @@ class WorkflowEngine:
             raw = json.loads(self._path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return empty
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             raw = None
         try:
             if not isinstance(raw, dict):
@@ -162,7 +203,7 @@ class WorkflowEngine:
             definitions = raw.get("workflows", [])
             if not isinstance(definitions, list) or not all(isinstance(w, dict) for w in definitions):
                 raise ValueError("invalid workflow definitions")
-            wfs = [WorkflowDef.from_dict(w) for w in definitions]
+            wfs = [self._read_definition(w, i) for i, w in enumerate(definitions)]
         except (ValueError, TypeError, AttributeError, OverflowError):
             self._load_error = True
             logging.getLogger(__name__).warning("Не удалось прочитать workflows.json; запись заблокирована")
@@ -197,24 +238,30 @@ class WorkflowEngine:
 
     def list_workflows(self) -> list[dict[str, Any]]:
         with self._lock:
+            self._refresh()
             return [asdict(w) for w in self._data["workflows"]]
 
     def get_workflow(self, wf_id_or_name: str) -> dict[str, Any] | None:
         key = str(wf_id_or_name or "").strip().lower()
         with self._lock:
+            self._refresh()
             for w in self._data["workflows"]:
                 if w.id.lower() == key or w.name.lower() == key:
                     return asdict(w)
         return None
 
     def save_workflow(self, wf_dict: dict[str, Any]) -> dict[str, Any]:
-        self._require_writable()
         wf = WorkflowDef.from_dict(wf_dict)
         with self._lock:
+            self._refresh()
+            self._require_writable()
             idx = next((i for i, cur in enumerate(self._data["workflows"]) if cur.id == wf.id), None)
             if idx is None:
                 self._data["workflows"].append(wf)
             else:
+                current = self._data["workflows"][idx]
+                wf.last_run_ts = current.last_run_ts
+                wf.last_status = current.last_status
                 self._data["workflows"][idx] = wf
             self._save()
             return asdict(wf)
@@ -246,6 +293,7 @@ class WorkflowEngine:
     ) -> dict[str, Any] | None:
         key = str(wf_id_or_name or "").strip().lower()
         with self._lock:
+            self._refresh()
             for w in self._data["workflows"]:
                 if w.id.lower() == key or w.name.lower() == key:
                     w.steps.append(
@@ -265,6 +313,7 @@ class WorkflowEngine:
     def delete_workflow(self, wf_id_or_name: str) -> bool:
         key = str(wf_id_or_name or "").strip().lower()
         with self._lock:
+            self._refresh()
             before = len(self._data["workflows"])
             self._data["workflows"] = [
                 w for w in self._data["workflows"]
@@ -278,6 +327,7 @@ class WorkflowEngine:
     def toggle_workflow(self, wf_id_or_name: str, enabled: bool | None = None) -> dict[str, Any] | None:
         key = str(wf_id_or_name or "").strip().lower()
         with self._lock:
+            self._refresh()
             for w in self._data["workflows"]:
                 if w.id.lower() == key or w.name.lower() == key:
                     w.enabled = (not w.enabled) if enabled is None else bool(enabled)
@@ -303,6 +353,7 @@ class WorkflowEngine:
         # По умолчанию: действие Ноя из REGISTRY. Защищённые операции идут
         # через тот же authorization gate, что и chat/quick-run, а не напрямую в func.
         from noah.actions import REGISTRY, effective_risk, execute
+        from noah.actions.registry import ActionFailure
         act = REGISTRY.get(step.action_name)
         if act is None:
             return False, f"Действие «{step.action_name}» не найдено в REGISTRY."
@@ -323,8 +374,8 @@ class WorkflowEngine:
         if self._executor is not None:
             return self._executor(step.action_name, rargs, safe_only)
         try:
-            out = str(execute(step.action_name, rargs))
-            return True, out
+            out = execute(step.action_name, rargs)
+            return not isinstance(out, ActionFailure), str(out)
         except Exception as exc:
             return False, f"Ошибка шага {step.action_name}: {type(exc).__name__}: {exc}"
 
@@ -335,6 +386,7 @@ class WorkflowEngine:
         trigger_summary: str = "ручной запуск",
         safe_only: bool = False,
         now_ts: float | None = None,
+        _expected_last_run: float | None = None,
     ) -> dict[str, Any]:
         import math as _math
         try:
@@ -345,22 +397,51 @@ class WorkflowEngine:
             ts = time.time()
         key = str(wf_id_or_name or "").strip().lower()
         with self._lock:
+            self._refresh()
+            if self._load_error:
+                return {"ok": False, "status": "store_unavailable", "error": "Хранилище сценариев недоступно.", "step_results": []}
             target = next(
                 (w for w in self._data["workflows"] if w.id.lower() == key or w.name.lower() == key),
                 None,
             )
             if target is None:
-                return {"ok": False, "error": f"Сценарий «{wf_id_or_name}» не найден.", "step_results": []}
+                return {"ok": False, "status": "not_found", "error": f"Сценарий «{wf_id_or_name}» не найден.", "step_results": []}
+            if target.id in self._store.running:
+                return {"ok": False, "status": "busy", "error": "Этот сценарий уже выполняется.", "step_results": []}
+            if _expected_last_run is not None and (not target.enabled or target.last_run_ts != _expected_last_run):
+                return {"ok": False, "status": "superseded", "error": "Автоматический запуск больше не актуален.", "step_results": []}
             steps_copy = [WorkflowStep.from_dict(asdict(s)) for s in target.steps]
             wf_id = target.id
             wf_name = target.name
+            # Persist the attempt before doing work, so a failed history write
+            # or process restart does not immediately replay a scheduled run.
+            target.last_run_ts = max(target.last_run_ts, ts)
+            target.last_status = "started"
+            try:
+                self._save()
+            except (OSError, TypeError, ValueError):
+                return {"ok": False, "status": "store_unavailable",
+                        "error": "Не удалось записать начало запуска; действия не выполнялись.", "step_results": []}
+            self._store.running.add(wf_id)
 
+        try:
+            return self._run_workflow_steps(wf_id, wf_name, steps_copy, trigger_summary, safe_only, ts)
+        finally:
+            with self._lock:
+                self._store.running.discard(wf_id)
+
+    def _run_workflow_steps(self, wf_id: str, wf_name: str, steps_copy: list[WorkflowStep],
+                            trigger_summary: str, safe_only: bool, ts: float) -> dict[str, Any]:
         ctx: dict[str, Any] = {"prev_output": "", "trigger_summary": trigger_summary}
         step_results: list[dict[str, Any]] = []
         all_ok = True
 
         for st in steps_copy:
-            ok, out = self._run_step(st, ctx, safe_only)
+            try:
+                ok, out = self._run_step(st, ctx, safe_only)
+                out = str(out)
+            except Exception as exc:
+                ok, out = False, f"Ошибка шага: {type(exc).__name__}."
             step_results.append({
                 "id": st.id,
                 "title": st.title,
@@ -390,15 +471,20 @@ class WorkflowEngine:
             "summary": summary,
         }
 
-        with self._lock:
-            for w in self._data["workflows"]:
-                if w.id == wf_id:
-                    w.last_run_ts = ts
-                    w.last_status = "ok" if all_ok else "error"
-                    break
-            self._data["executions"].append(exec_rec)
-            self._data["executions"] = self._data["executions"][-40:]
-            self._save()
+        try:
+            with self._lock:
+                self._refresh()
+                for w in self._data["workflows"]:
+                    if w.id == wf_id:
+                        w.last_status = "ok" if all_ok else "error"
+                        break
+                self._data["executions"].append(exec_rec)
+                self._data["executions"] = self._data["executions"][-40:]
+                self._save()
+        except (OSError, TypeError, ValueError):
+            return {**exec_rec, "ok": False, "history_saved": False,
+                    "status": "history_unavailable",
+                    "summary": summary + ". История не сохранена. Не повторяйте запуск автоматически."}
         return exec_rec
 
     def poll_triggers(
@@ -408,6 +494,14 @@ class WorkflowEngine:
         metrics: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         """Проверить расписание, системные пороги и изменения отслеживаемых файлов."""
+        if not self._store.poll_lock.acquire(blocking=False):
+            return []
+        try:
+            return self._poll_triggers(now_ts=now_ts, metrics=metrics)
+        finally:
+            self._store.poll_lock.release()
+
+    def _poll_triggers(self, *, now_ts: float | None, metrics: dict[str, Any] | None) -> list[dict[str, Any]]:
         import math as _math
 
         def _sfloat(v: Any, default: float) -> float:
@@ -419,23 +513,24 @@ class WorkflowEngine:
             except (TypeError, ValueError):
                 return default
 
-        if self._load_error:
-            return []
         ts = _sfloat(now_ts, time.time())
-        to_run: list[tuple[str, str]] = []
+        to_run: list[tuple[str, str, float]] = []
 
         with self._lock:
+            self._refresh()
+            if self._load_error:
+                return []
             previous_mtimes: dict[str, float] = self._data.get("file_mtimes") or {}
             file_mtimes = dict(previous_mtimes)
             for w in self._data["workflows"]:
-                if not w.enabled:
+                if not w.enabled or w.id in self._store.running:
                     continue
                 t = w.trigger_type
                 tcfg = w.trigger_config or {}
                 if t == "schedule":
                     interval_min = max(1, int(round(_sfloat(tcfg.get("interval_min"), 60.0))))
                     if ts - _sfloat(w.last_run_ts, 0.0) >= interval_min * 60.0:
-                        to_run.append((w.id, f"расписание (каждые {interval_min} мин)"))
+                        to_run.append((w.id, f"расписание (каждые {interval_min} мин)", w.last_run_ts))
                 elif t == "system_alert" and isinstance(metrics, dict):
                     cooldown_min = max(5, int(round(_sfloat(tcfg.get("cooldown_min"), 60.0))))
                     if ts - _sfloat(w.last_run_ts, 0.0) < cooldown_min * 60.0:
@@ -457,7 +552,7 @@ class WorkflowEngine:
                     if _math.isfinite(cv) and cv >= cpu_th:
                         reasons.append(f"CPU {cv:.0f}% >= {cpu_th:.0f}%")
                     if reasons:
-                        to_run.append((w.id, "системный порог: " + ", ".join(reasons)))
+                        to_run.append((w.id, "системный порог: " + ", ".join(reasons), w.last_run_ts))
                 elif t == "file_changed":
                     watch_path = str(tcfg.get("path") or "").strip()
                     if watch_path:
@@ -468,60 +563,81 @@ class WorkflowEngine:
                                 prev_mt = previous_mtimes.get(watch_path)
                                 file_mtimes[watch_path] = mtime
                                 if prev_mt is not None and mtime > float(prev_mt):
-                                    to_run.append((w.id, f"изменён файл: {p.name}"))
+                                    to_run.append((w.id, f"изменён файл: {p.name}", w.last_run_ts))
                             except Exception:
                                 pass
-            self._data["file_mtimes"] = file_mtimes
-            self._save()
+            if file_mtimes != previous_mtimes:
+                self._data["file_mtimes"] = file_mtimes
+                self._save()
 
         runs = []
-        for wf_id, trig_note in to_run:
-            runs.append(
-                self.run_workflow(
-                    wf_id, trigger_summary=trig_note, safe_only=True, now_ts=ts
-                )
-            )
+        for wf_id, trig_note, expected in to_run:
+            result = self.run_workflow(wf_id, trigger_summary=trig_note, safe_only=True,
+                                       now_ts=ts, _expected_last_run=expected)
+            if "wf_id" in result:
+                runs.append(result)
         return runs
 
     def history(self, limit: int = 15) -> list[dict[str, Any]]:
         with self._lock:
+            self._refresh()
             return list(reversed(self._data["executions"][-max(1, int(limit)):]))
 
     def export_n8n_json(self, wf_id_or_name: str) -> dict[str, Any] | None:
-        """Сформировать совместимый с n8n граф узлов для импорта."""
+        """Export an inactive template, not an executable copy of Noah actions."""
         wf = self.get_workflow(wf_id_or_name)
         if not wf:
             return None
-        trig_name = f"Trigger ({wf['trigger_type']})"
-        nodes: list[dict[str, Any]] = [
-            {
-                "id": "trigger",
-                "name": trig_name,
-                "type": "n8n-nodes-base.manualTrigger"
-                if wf["trigger_type"] == "manual"
-                else "n8n-nodes-base.scheduleTrigger",
-                "position": [180, 260],
-                "parameters": wf.get("trigger_config") or {},
-            }
-        ]
+        trigger_type = wf["trigger_type"]
+        trig_name = f"Trigger ({trigger_type})"
+        node_type = "n8n-nodes-base.manualTrigger"
+        parameters: dict[str, Any] = {}
+        notes = "Шаблон: замените заглушки действиями n8n перед активацией."
+        if trigger_type == "schedule":
+            raw = (wf.get("trigger_config") or {}).get("interval_min", 60)
+            try:
+                minutes = max(1, round(float(raw))) if not isinstance(raw, bool) else 60
+            except (TypeError, ValueError, OverflowError):
+                minutes = 60
+            rule = None
+            if minutes < 60:
+                rule = {"field": "minutes", "minutesInterval": minutes}
+            elif minutes % 60 == 0 and minutes < 24 * 60:
+                rule = {"field": "hours", "hoursInterval": minutes // 60}
+            if rule is not None:
+                node_type = "n8n-nodes-base.scheduleTrigger"
+                parameters = {"rule": {"interval": [rule]}}
+                notes += " Проверьте время и часовой пояс расписания после импорта."
+            else:
+                notes += " Интервал Ноя не перенесён: настройте расписание вручную."
+        elif trigger_type != "manual":
+            notes += " Локальный триггер Ноя не переносится: выберите триггер в n8n."
+        nodes: list[dict[str, Any]] = [{
+            "id": "trigger",
+            "name": trig_name,
+            "type": node_type,
+            "typeVersion": 1,
+            "position": [180, 260],
+            "parameters": parameters,
+            "notes": notes,
+            "notesInFlow": True,
+        }]
         connections: dict[str, Any] = {}
         prev_name = trig_name
         for idx, st in enumerate(wf.get("steps") or []):
             nname = f"{idx + 1}. {st.get('title') or st.get('action_name') or 'Шаг'}"
             nodes.append({
-                "id": st.get("id") or f"step_{idx}",
+                "id": f"step_{idx + 1}",
                 "name": nname,
                 "type": "n8n-nodes-base.noOp",
+                "typeVersion": 1,
                 "position": [420 + idx * 240, 260],
-                "parameters": {
-                    "noah_kind": st.get("kind"),
-                    "noah_action": st.get("action_name"),
-                    "args": st.get("args") or {},
-                },
+                "parameters": {},
+                "notes": "Заглушка Ноя: добавьте нужное действие и его настройки вручную.",
             })
             connections[prev_name] = {"main": [[{"node": nname, "type": "main", "index": 0}]]}
             prev_name = nname
-        return {"name": wf["name"], "nodes": nodes, "connections": connections, "active": False}
+        return {"name": wf["name"], "nodes": nodes, "connections": connections, "settings": {}, "active": False}
 
     # ── Kanban-доска идей и сценариев (Идея / План / В работе / Готово) ──
     def _kanban_snapshot_unlocked(self) -> dict[str, Any]:
@@ -542,6 +658,7 @@ class WorkflowEngine:
 
     def kanban_board(self) -> dict[str, Any]:
         with self._lock:
+            self._refresh()
             return {"ok": True, **self._kanban_snapshot_unlocked()}
 
     def kanban_add(
@@ -559,6 +676,7 @@ class WorkflowEngine:
         if col not in _KANBAN_KEYS:
             col = "idea"
         with self._lock:
+            self._refresh()
             cards = self._data.setdefault("kanban", [])
             card = {
                 "id": uuid.uuid4().hex[:8],
@@ -580,6 +698,7 @@ class WorkflowEngine:
         if col not in _KANBAN_KEYS:
             return {**self.kanban_board(), "ok": False, "error": f"Недопустимая колонка «{target_column}»."}
         with self._lock:
+            self._refresh()
             cards = self._data.setdefault("kanban", [])
             found = None
             for c in cards:
@@ -596,6 +715,7 @@ class WorkflowEngine:
     def kanban_delete(self, card_id: str) -> dict[str, Any]:
         cid = str(card_id or "").strip()
         with self._lock:
+            self._refresh()
             cards = self._data.setdefault("kanban", [])
             before = len(cards)
             self._data["kanban"] = [c for c in cards if str(c.get("id")) != cid]

@@ -3130,3 +3130,19 @@ def test_aurora_recovered_reminder_shows_banner_and_one_archive_row(panel, tmp_p
         assert p._notifications_cache[0]['text'] == text
     finally:
         store.close()
+
+
+def test_n8n_execution_history_button_sends_selected_workflow_id(panel):
+    from PySide6.QtWidgets import QPushButton
+
+    window, _app = panel
+    button = next(button for button in window.findChildren(QPushButton)
+                  if button.property('automation_action') == 'executions')
+    old_name = window.auto_rule_name.text()
+    try:
+        window.auto_rule_name.setText('wf-fixture')
+        button.click()
+        msg = next(msg for msg in reversed(window.bus.sent) if msg['type'] == 'automation.action')
+        assert msg['action'] == 'executions' and msg['workflow_id'] == 'wf-fixture'
+    finally:
+        window.auto_rule_name.setText(old_name)

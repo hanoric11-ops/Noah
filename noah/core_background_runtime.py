@@ -256,7 +256,7 @@ def poll_workflows(core: Any, bus: Any, *, journal_log: Callable[..., Any], os_m
                     "type": "automation.result",
                     "ok": bool(r.get("ok")),
                     "action": "wf_trigger",
-                    "message": f"Авто-сценарий «{r.get('wf_name')}» ({r.get('trigger')}): шагов {r.get('steps_done')}.",
+                    "message": str(r.get("summary") or f"Авто-сценарий «{r.get('wf_name')}»: статус неизвестен."),
                     "workflows": eng.list_workflows(),
                     "last_run": r,
                 })

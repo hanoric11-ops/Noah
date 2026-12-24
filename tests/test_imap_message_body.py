@@ -1,3 +1,4 @@
+import re
 from email import message_from_bytes
 from email.message import EmailMessage
 
@@ -32,7 +33,7 @@ def test_list_and_read_use_stable_uid_and_reject_old_generation(monkeypatch):
             calls.append(args)
             if args[0] == 'SEARCH':
                 return 'OK', [b'7 91']
-            return 'OK', [(b'body', b'Subject: Test\r\n\r\nBody')]
+            return 'OK', [(b'1 (UID 91 BODY[] {21}', b'Subject: Test\r\n\r\nBody')]
 
         def logout(self):
             calls.append('logout')
@@ -41,15 +42,21 @@ def test_list_and_read_use_stable_uid_and_reject_old_generation(monkeypatch):
     monkeypatch.setattr(email_imap, '_imap_connect', lambda _: Inbox())
     assert 'полный id' in email_imap.mail_read('7')
     assert not calls
-    assert 'id=42:91' in email_imap.mail_list(max_results=1, unread_only=True)
+    listing = email_imap.mail_list(max_results=1, unread_only=True)
+    ref = re.search(r'id=([0-9a-f]{24}:42:91) ', listing)[1]
     assert calls == [('INBOX', True), ('SEARCH', None, 'UNSEEN'),
-                     ('FETCH', '91', '(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])'), 'logout']
+                     ('FETCH', '91', '(UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])'), 'logout']
     calls.clear()
-    assert email_imap.mail_read('42:91').endswith('Body')
-    assert calls == [('INBOX', True), ('FETCH', '91', '(BODY.PEEK[])'), 'logout']
+    assert email_imap.mail_read(ref).endswith('Body')
+    assert calls == [('INBOX', True), ('FETCH', '91', '(UID BODY.PEEK[]<0.2097153>)'), 'logout']
     calls.clear()
+    assert 'другому ящику или папке' in email_imap.mail_read(ref, folder='Archive')
+    with monkeypatch.context() as patch:
+        patch.setattr(email_imap, '_cfg', lambda _: dict(enabled=True, address='other', password='fixture'))
+        assert 'другому ящику или папке' in email_imap.mail_read(ref)
+    assert not calls
     generation = b'43'
-    assert 'обновите список' in email_imap.mail_read('42:91')
+    assert 'обновите список' in email_imap.mail_read(ref)
     assert calls == [('INBOX', True), 'logout']
 
 
@@ -98,15 +105,16 @@ def test_imap_uid_roundtrip_over_loopback(monkeypatch):
         monkeypatch.setattr(email_imap, '_cfg', lambda _: dict(enabled=True, address='fixture', password='fixture'))
         monkeypatch.setattr(email_imap, '_imap_connect', connect)
         try:
-            assert 'id=808:142' in email_imap.mail_list()
-            assert email_imap.mail_read('808:142').endswith('Message body')
+            ref = re.search(r'id=([0-9a-f]{24}:808:142) ', email_imap.mail_list(folder='台北 & Archive'))[1]
+            assert email_imap.mail_read(ref, folder='台北 & Archive').endswith('Message body')
             generation = b'809'
-            assert 'обновите список' in email_imap.mail_read('808:142')
+            assert 'обновите список' in email_imap.mail_read(ref, folder='台北 & Archive')
         finally:
             server.shutdown()
             thread.join(timeout=3)
+    assert [arg for verb, arg in wire if verb == b'EXAMINE'] == [b'"&U,BTFw- &- Archive"'] * 3
     assert [arg for verb, arg in wire if verb == b'UID'] == [
-        b'SEARCH ALL', b'FETCH 142 (BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])', b'FETCH 142 (BODY.PEEK[])',
+        b'SEARCH ALL', b'FETCH 142 (UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])', b'FETCH 142 (UID BODY.PEEK[]<0.2097153>)',
     ]
 
 
@@ -270,3 +278,79 @@ def test_imap_and_smtp_over_verified_tls(tmp_path, monkeypatch):
         finally:
             server.shutdown()
             worker.join(timeout=3)
+
+
+def test_mail_list_batches_headers_and_handles_unordered_partial_fetch(monkeypatch):
+    fetches = []
+
+    class Inbox:
+        def select(self, *_args, **_kwargs):
+            return 'OK', []
+
+        def response(self, _key):
+            return 'UIDVALIDITY', [b'3']
+
+        def uid(self, command, *args):
+            if command == 'SEARCH':
+                return 'OK', [b'2 20 11 7 20']
+            fetches.append(args)
+            return 'OK', [
+                (b'3 (UID 11 BODY[] {17}', b'Subject: older\r\n'), b')',
+                (b'1 (UID 2 BODY[] {18}', b'Subject: unrelated\r\n'), b')',
+                (b'4 (BODY[] {17}', b'Subject: newer\r\n'), b' UID 20)',
+            ]
+
+        def logout(self):
+            pass
+
+    monkeypatch.setattr(email_imap, '_cfg', lambda _: dict(enabled=True, address='fixture', password='fixture'))
+    monkeypatch.setattr(email_imap, '_imap_connect', lambda _: Inbox())
+    listing = email_imap.mail_list(max_results=3)
+    assert listing.index('newer') < listing.index('older')
+    assert 'unrelated' not in listing and ':3:7 ' not in listing
+    assert fetches == [('20,11,7', '(UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])')]
+
+
+def test_mailbox_names_quote_spaces_backslashes_and_quotes():
+    assert email_imap._mailbox_arg('inbox') == 'INBOX'
+    assert email_imap._mailbox_arg(r'Work & "A"\Reports') == r'"Work &- \"A\"\\Reports"'
+    assert email_imap._mailbox_arg('台北') == '"&U,BTFw-"'
+
+
+def test_invalid_mailbox_name_is_rejected_without_connecting(monkeypatch):
+    import pytest
+
+    monkeypatch.setattr(email_imap, '_cfg', lambda _: dict(enabled=True, address='fixture', password='fixture'))
+    monkeypatch.setattr(email_imap, '_imap_connect', lambda _: pytest.fail('unexpected connection'))
+    assert 'недопустимое имя' in email_imap.mail_list(folder='Work\rArchive')
+
+
+def test_read_requests_bounded_literal_without_parsing_oversize_message(monkeypatch):
+    import pytest
+
+    calls = []
+    cfg = dict(enabled=True, address='fixture', password='fixture')
+    scope = email_imap._mailbox_scope(cfg, 'INBOX')
+
+    class Inbox:
+        def select(self, _folder, *, readonly):
+            assert readonly
+            return 'OK', []
+
+        def response(self, key):
+            return key, [b'42']
+
+        def uid(self, *args):
+            calls.append(args)
+            limit = email_imap._MAX_PREVIEW_MESSAGE_BYTES + 1
+            return 'OK', [(b'1 (UID 91 BODY[]<0> {17}', b'x' * limit)]
+
+        def logout(self):
+            calls.append('logout')
+
+    monkeypatch.setattr(email_imap, '_cfg', lambda _: cfg)
+    monkeypatch.setattr(email_imap, '_imap_connect', lambda _: Inbox())
+    monkeypatch.setattr(email_imap, '_MAX_PREVIEW_MESSAGE_BYTES', 16)
+    monkeypatch.setattr(email_imap.email, 'message_from_bytes', lambda _: pytest.fail('parsed truncated MIME'))
+    assert 'почтовом клиенте' in email_imap.mail_read(f'{scope}:42:91')
+    assert calls == [('FETCH', '91', '(UID BODY.PEEK[]<0.17>)'), 'logout']

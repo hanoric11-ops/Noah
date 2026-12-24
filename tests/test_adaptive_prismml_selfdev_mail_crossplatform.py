@@ -271,7 +271,7 @@ def test_yandex_imap_smtp_mail_and_preserved_keys(tmp_path, monkeypatch):
             if command == "SEARCH":
                 return ("OK", [b"77"])
             assert command == "FETCH" and args[0] == "77"
-            return ("OK", [(b"1", raw_msg.as_bytes())])
+            return ("OK", [(b"1 (UID 77 BODY[] {20}", raw_msg.as_bytes())])
 
         def logout(self):
             return ("BYE", [])
@@ -315,7 +315,8 @@ def test_yandex_imap_smtp_mail_and_preserved_keys(tmp_path, monkeypatch):
     # 4. Список и чтение писем
     lst = em.mail("list", max_results=5)
     assert "Отчёт" in lst and "boss@yandex.ru" in lst
-    body = em.mail("read", msg_id="42:77")
+    ref = lst.split("id=", 1)[1].split(" ", 1)[0]
+    body = em.mail("read", msg_id=ref)
     assert "Привет, это текст письма." in body
 
     # 5. Выключенная почта блокирует статус, список, чтение и отправку

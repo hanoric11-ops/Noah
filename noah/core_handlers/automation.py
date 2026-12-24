@@ -20,6 +20,7 @@ def handle_automation(
         from noah.workflow_builder import WorkflowEngine
 
         auto_extra: dict = {}
+        ok = True
         if act.startswith("wf_"):
             eng = WorkflowEngine(_data_dir)
             wf_name = str(message.get("name", "") or "").strip()
@@ -47,13 +48,19 @@ def handle_automation(
                 )
             elif act == "wf_run":
                 res = eng.run_workflow(wf_name, safe_only=True)
+                ok = bool(res.get("ok"))
                 auto_extra["workflows"] = eng.list_workflows()
                 auto_extra["active_workflow"] = eng.get_workflow(wf_name)
                 auto_extra["last_run"] = res
-                msg_out = json.dumps(res, ensure_ascii=False, indent=2)
+                msg_out = str(res.get("summary") or res.get("error") or "Не удалось запустить сценарий.")
             elif act == "wf_export_n8n":
                 exp = eng.export_n8n_json(wf_name)
-                msg_out = json.dumps(exp, ensure_ascii=False, indent=2) if exp else f"Сценарий «{wf_name}» не найден."
+                ok = exp is not None
+                if exp is None:
+                    msg_out = "Сценарий не найден. Выберите сценарий для экспорта."
+                else:
+                    auto_extra["n8n_template"] = exp
+                    msg_out = "Шаблон n8n готов. Он неактивен и содержит заглушки вместо действий Ноя."
             elif act == "wf_history":
                 msg_out = json.dumps(eng.history(limit=10), ensure_ascii=False, indent=2)
             elif act == "wf_delete":
@@ -96,9 +103,11 @@ def handle_automation(
                 auto_extra["kanban"] = _eng_st.kanban_board()
             except Exception:
                 pass
-        elif act in ("setup", "workflows", "rules", "add_rule", "delete_rule", "trigger_rule"):
+        elif act in ("setup", "workflows", "executions", "rules", "add_rule", "delete_rule", "trigger_rule"):
             msg_out = _n8n_fn(
                 action=act,
+                active=None if act == "workflows" else True,
+                workflow_id=str(message.get("workflow_id", "") or ""),
                 name_or_id=str(message.get("name", "") or ""),
                 trigger=str(message.get("trigger", "manual") or "manual"),
                 action_name=str(message.get("action_name", "") or ""),
@@ -130,5 +139,5 @@ def handle_automation(
                     f"Веб-офис Univer ({url}) сейчас не запущен: включите "
                     "«Удалённый пульт / Веб-офис» в Настройках и повторите."
                 )
-        bus.send({"type": "automation.result", "ok": True, "action": act, "message": msg_out, **auto_extra})
+        bus.send({"type": "automation.result", "ok": ok, "action": act, "message": msg_out, **auto_extra})
         return

@@ -17,6 +17,10 @@ from __future__ import annotations
 
 import json
 import os
+import stat
+import tempfile
+from collections.abc import Callable
+from typing import BinaryIO
 from pathlib import Path
 
 from noah.actions.registry import Action, register
@@ -24,6 +28,46 @@ from noah.paths import app_data_dir
 
 LIMIT_PDF_PAGES = 200
 LIMIT_CHARS = 20000
+
+
+def _office_revision(path: str | Path) -> tuple[int, int, int, int, int]:
+    info = Path(path).lstat()
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("для редактирования нужен обычный файл, не ссылка")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _save_office_file(path: str, write: Callable[[BinaryIO], object], *,
+                      original: tuple[int, int, int, int, int] | None = None) -> None:
+    """Serialize beside the destination, then replace only on success."""
+    target = Path(path)
+    if target.is_symlink():
+        raise ValueError("нельзя сохранять документ поверх символической ссылки")
+    try:
+        mode = stat.S_IMODE(target.stat().st_mode) & 0o777
+    except FileNotFoundError:
+        mode = None
+    with tempfile.NamedTemporaryFile(mode="w+b", prefix=".noah-office-", suffix=".tmp",
+                                     dir=target.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            write(stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+            stream.close()  # Windows needs the handle closed before replace.
+            if mode is not None and os.name != "nt":
+                temporary.chmod(mode)
+            if original is not None:
+                try:
+                    current = _office_revision(target)
+                except (FileNotFoundError, ValueError):
+                    current = None
+                if current != original:
+                    raise ValueError("файл изменился после открытия; повторите редактирование с актуальной версией")
+            os.replace(temporary, target)
+        finally:
+            stream.close()
+            temporary.unlink(missing_ok=True)
 
 
 def _office_dir() -> str:
@@ -161,10 +205,63 @@ def office_docx_create(path: str, title: str = "", content: str = "") -> str:
             t = _clean_xml(para).strip()
             if t:
                 doc.add_paragraph(t)
-        doc.save(p)
+        _save_office_file(p, doc.save)
         return f"Office: документ готов — {p}"
     except Exception as exc:
         return f"Office (docx): ошибка — {type(exc).__name__}: {exc}"
+
+
+def _replace_docx_paragraph(paragraph, source: str, replacement: str) -> bool:
+    """Replace across adjacent text runs without flattening the paragraph."""
+    from bisect import bisect_right
+    from docx.oxml.ns import qn
+    from docx.text.run import Run
+
+    changed = False
+    group = []
+
+    def replace_group() -> None:
+        nonlocal changed
+        text_parts = [run.text for run in group]
+        text = "".join(text_parts)
+        if source not in text:
+            return
+        offsets = [0]
+        for part in text_parts:
+            offsets.append(offsets[-1] + len(part))
+        matches = []
+        start = text.find(source)
+        while start != -1:
+            matches.append(start)
+            start = text.find(source, start + len(source))
+        for start in reversed(matches):
+            end = start + len(source) - 1
+            first = bisect_right(offsets, start) - 1
+            last = bisect_right(offsets, end) - 1
+            left = group[first].text[:start - offsets[first]]
+            right = group[last].text[end - offsets[last] + 1:]
+            if first == last:
+                group[first].text = left + replacement + right
+            else:
+                group[first].text = left + replacement
+                for run in group[first + 1:last]:
+                    run.text = ""
+                group[last].text = right
+        changed = True
+
+    run_tag = qn("w:r")
+    text_tags = {qn("w:rPr"), qn("w:t")}
+    for node in paragraph._p:
+        if node.tag == run_tag and all(child.tag in text_tags for child in node):
+            run = Run(node, paragraph)
+            if run.text:
+                group.append(run)
+        else:
+            # Never match across a hyperlink, drawing, field, or other non-text content.
+            replace_group()
+            group.clear()
+    replace_group()
+    return changed
 
 
 def office_docx_edit(
@@ -182,21 +279,24 @@ def office_docx_edit(
         p = _resolve_path(path)
         if not os.path.isfile(p):
             return f"Office: файл не найден — {p}"
+        original = _office_revision(p)
         doc = Document(p)
         replaced = 0
         src = str(replace_from or "")
         dst = str(replace_to or "")
         if src:
-            for para in doc.paragraphs:
-                if src in para.text:
-                    para.text = para.text.replace(src, dst)
-                    replaced += 1
-            for tbl in doc.tables:
-                for row in tbl.rows:
-                    for cell in row.cells:
-                        if src in cell.text:
-                            cell.text = cell.text.replace(src, dst)
-                            replaced += 1
+            def replace_container(container) -> int:
+                count = sum(_replace_docx_paragraph(p, src, dst) for p in container.paragraphs)
+                seen_cells = set()
+                for table in container.tables:
+                    for row in table.rows:
+                        for cell in row.cells:
+                            if cell._tc not in seen_cells:
+                                seen_cells.add(cell._tc)
+                                count += replace_container(cell)
+                return count
+
+            replaced = replace_container(doc)
         added = 0
         if title:
             doc.add_heading(str(title).strip()[:200], level=2)
@@ -205,7 +305,7 @@ def office_docx_edit(
             if line.strip():
                 doc.add_paragraph(line.strip())
                 added += 1
-        doc.save(p)
+        _save_office_file(p, doc.save, original=original)
         return (
             f"Office: документ .docx обновлён — {p} "
             f"(заменено блоков: {replaced}, добавлено абзацев: {added})."
@@ -264,6 +364,8 @@ def office_xlsx_create(path: str, title: str = "", content: str = "") -> str:
     try:
         import openpyxl
         p = _resolve_path(path)
+        if Path(p).suffix.lower() == ".xlsm":
+            return "Office: создание книги Excel поддерживается в формате .xlsx; для .xlsm используйте существующий файл."
         Path(p).parent.mkdir(parents=True, exist_ok=True)
         wb = openpyxl.Workbook()
         ws = wb.active
@@ -272,7 +374,7 @@ def office_xlsx_create(path: str, title: str = "", content: str = "") -> str:
             if not line.strip():
                 continue
             ws.append([c.strip() for c in line.split("|")])
-        wb.save(p)
+        _save_office_file(p, wb.save)
         return f"Office: таблица готова — {p}"
     except Exception as exc:
         return f"Office (xlsx): ошибка — {type(exc).__name__}: {exc}"
@@ -293,47 +395,53 @@ def office_xlsx_edit(
         p = _resolve_path(path)
         if not os.path.isfile(p):
             return f"Office: файл не найден — {p}"
-        wb = openpyxl.load_workbook(p)
-        if sheet and sheet in wb.sheetnames:
-            ws = wb[sheet]
-        elif sheet:
-            ws = wb.create_sheet(title=str(sheet).strip()[:30])
-        else:
-            ws = wb.active
+        macro_enabled = Path(p).suffix.lower() == ".xlsm"
+        original = _office_revision(p)
+        wb = openpyxl.load_workbook(p, keep_vba=macro_enabled)
+        try:
+            if sheet and sheet in wb.sheetnames:
+                ws = wb[sheet]
+            elif sheet:
+                ws = wb.create_sheet(title=str(sheet).strip()[:30])
+            else:
+                ws = wb.active
 
-        cells_updated = 0
-        if cell:
-            val: object = value
-            # Автоматически распознаём числа для корректных формул Excel
-            try:
-                if str(value).strip().lstrip("-").isdigit():
-                    val = int(str(value).strip())
-                else:
-                    val = float(str(value).strip())
-            except Exception:
-                val = value
-            ws[str(cell).strip().upper()] = val
-            cells_updated += 1
+            cells_updated = 0
+            if cell:
+                val: object = value
+                # Автоматически распознаём числа для корректных формул Excel
+                try:
+                    if str(value).strip().lstrip("-").isdigit():
+                        val = int(str(value).strip())
+                    else:
+                        val = float(str(value).strip())
+                except Exception:
+                    val = value
+                ws[str(cell).strip().upper()] = val
+                cells_updated += 1
 
-        rows_added = 0
-        for line in str(append_rows or "").splitlines():
-            if not line.strip():
-                continue
-            parsed_row: list = []
-            for raw_c in line.split("|"):
-                s = raw_c.strip()
-                if s.lstrip("-").isdigit():
-                    parsed_row.append(int(s))
-                else:
-                    try:
-                        parsed_row.append(float(s))
-                    except Exception:
-                        parsed_row.append(s)
-            ws.append(parsed_row)
-            rows_added += 1
+            rows_added = 0
+            for line in str(append_rows or "").splitlines():
+                if not line.strip():
+                    continue
+                parsed_row: list = []
+                for raw_c in line.split("|"):
+                    s = raw_c.strip()
+                    if s.lstrip("-").isdigit():
+                        parsed_row.append(int(s))
+                    else:
+                        try:
+                            parsed_row.append(float(s))
+                        except Exception:
+                            parsed_row.append(s)
+                ws.append(parsed_row)
+                rows_added += 1
 
-        wb.save(p)
-        wb.close()
+            _save_office_file(p, wb.save, original=original)
+        finally:
+            wb.close()
+            if wb.vba_archive is not None:
+                wb.vba_archive.close()
         return (
             f"Office: таблица .xlsx обновлена — {p} "
             f"(лист={ws.title}, ячеек={cells_updated}, добавлено строк={rows_added})."
@@ -398,7 +506,7 @@ def office_pptx_create(path: str, title: str = "", content: str = "") -> str:
                     slide.shapes.title.text = stitle.strip()[:120]
                 if sbody.strip() and len(slide.placeholders) > 1:
                     slide.placeholders[1].text = sbody.strip()[:1500]
-        prs.save(p)
+        _save_office_file(p, prs.save)
         return f"Office: презентация готова — {p}"
     except Exception as exc:
         return f"Office (pptx): ошибка — {type(exc).__name__}: {exc}"
@@ -419,6 +527,7 @@ def office_pptx_edit(
         p = _resolve_path(path)
         if not os.path.isfile(p):
             return f"Office: файл не найден — {p}"
+        original = _office_revision(p)
         prs = Presentation(p)
         idx = int(slide_index or 0)
         if add_slide or idx <= 0 or idx > len(prs.slides):
@@ -443,7 +552,7 @@ def office_pptx_edit(
                         sh.text_frame.text = str(content).strip()[:2000]
                         placed = True
                         break
-        prs.save(p)
+        _save_office_file(p, prs.save, original=original)
         return f"Office: презентация .pptx обновлена — {p} ({action_note})."
     except Exception as exc:
         return f"Office (pptx_edit): ошибка — {type(exc).__name__}: {exc}"
@@ -575,7 +684,7 @@ def office_pdf_create(path: str, title: str = "", content: str = "") -> str:
                 _write_wrapped("• " + stripped[2:].strip(), line_h=6.5)
             else:
                 _write_wrapped(raw_ln, line_h=6.5)
-        pdf.output(p)
+        _save_office_file(p, lambda stream: stream.write(pdf.output()))
         return f"Office: PDF создан — {p}"
     except Exception as exc:
         return f"Office (pdf_create): ошибка — {type(exc).__name__}: {exc}"
@@ -600,9 +709,10 @@ def office_pdf_merge(path: str, inputs: str = "") -> str:
                 return f"Office (pdf_merge): входной файл не найден — {src}"
             writer.append(src)
             merged_count += 1
-        with open(out_p, "wb") as f:
-            writer.write(f)
-        writer.close()
+        try:
+            _save_office_file(out_p, writer.write)
+        finally:
+            writer.close()
         return f"Office: объединено {merged_count} PDF в {out_p}"
     except Exception as exc:
         return f"Office (pdf_merge): ошибка — {type(exc).__name__}: {exc}"
@@ -610,7 +720,7 @@ def office_pdf_merge(path: str, inputs: str = "") -> str:
 
 def _parse_page_spec(spec: str, total_pages: int) -> list[int]:
     """Разобрать '1-3,5' в 0-based индексы страниц."""
-    pages: list[int] = []
+    pages: dict[int, None] = {}
     for part in str(spec or "").split(","):
         tok = part.strip()
         if not tok:
@@ -618,18 +728,18 @@ def _parse_page_spec(spec: str, total_pages: int) -> list[int]:
         if "-" in tok:
             a_s, b_s = tok.split("-", 1)
             a, b = int(a_s.strip()), int(b_s.strip())
+            # Intersect before iterating, even if the requested endpoint is huge.
             if a <= b:
-                rng = range(a, b + 1)
+                rng = range(max(1, a), min(b, total_pages) + 1)
             else:
-                rng = range(a, b - 1, -1)
+                rng = range(min(a, total_pages), max(1, b) - 1, -1)
             for pno in rng:
-                if 1 <= pno <= total_pages and (pno - 1) not in pages:
-                    pages.append(pno - 1)
+                pages.setdefault(pno - 1, None)
         else:
             pno = int(tok)
-            if 1 <= pno <= total_pages and (pno - 1) not in pages:
-                pages.append(pno - 1)
-    return pages
+            if 1 <= pno <= total_pages:
+                pages.setdefault(pno - 1, None)
+    return list(pages)
 
 
 def office_pdf_split(path: str, pages: str = "1", out_path: str = "") -> str:
@@ -654,9 +764,10 @@ def office_pdf_split(path: str, pages: str = "1", out_path: str = "") -> str:
         writer = PdfWriter()
         for idx in indices:
             writer.add_page(reader.pages[idx])
-        with open(dst, "wb") as f:
-            writer.write(f)
-        writer.close()
+        try:
+            _save_office_file(dst, writer.write)
+        finally:
+            writer.close()
         return f"Office: извлечено {len(indices)} стр. из {src} → {dst}"
     except Exception as exc:
         return f"Office (pdf_split): ошибка — {type(exc).__name__}: {exc}"

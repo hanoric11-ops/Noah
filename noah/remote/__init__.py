@@ -2341,7 +2341,8 @@ async function loadRemoteDeck() {{
           b.textContent = wf.name || wf.id;
           const sp = document.createElement('div');
           const spSpan = document.createElement('span');
-          spSpan.textContent = String((wf.steps || []).length) + ' шагов · ' + String(wf.trigger || 'manual');
+          spSpan.textContent = String(wf.step_count || 0) + ' шагов · ' + String(wf.trigger_type || 'manual')
+            + (wf.enabled === false ? ' · авто выкл.' : '');
           sp.appendChild(spSpan);
           info.appendChild(b);
           info.appendChild(sp);

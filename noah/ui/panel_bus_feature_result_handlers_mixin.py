@@ -192,10 +192,48 @@ class _PanelBusFeatureResultHandlersMixin:
         if hasattr(self, "security_out"):
             self.security_out.setPlainText(str(msg.get("message") or ""))
 
+    def _save_n8n_template(self, template: dict) -> str:
+        import json
+        from PySide6.QtCore import QIODevice, QSaveFile
+        from PySide6.QtWidgets import QFileDialog
+
+        filename, _ = QFileDialog.getSaveFileName(self, "Сохранить шаблон n8n", "noah-workflow.json", "JSON (*.json)")
+        if not filename:
+            return "Экспорт отменён: файл не сохранён."
+        if Path(filename).suffix.lower() != ".json":
+            return "Шаблон n8n не сохранён: укажите имя файла с расширением .json."
+        try:
+            data = (json.dumps(template, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
+            output = QSaveFile(filename)
+            if not output.open(QIODevice.WriteOnly):
+                return "Не удалось открыть файл для экспорта шаблона n8n."
+            if output.write(data) != len(data):
+                output.cancelWriting()
+                return "Не удалось записать шаблон n8n."
+            if not output.commit():
+                return "Не удалось сохранить шаблон n8n; исходный файл не заменён."
+        except (OSError, TypeError, ValueError):
+            return "Не удалось сохранить шаблон n8n."
+        return f"Шаблон сохранён: {filename}\nИмпортируйте JSON в n8n и настройте узлы-заглушки перед активацией."
+
     def _handle_bus_automation_result(self, msg: dict, mtype: str) -> None:
+        action = str(msg.get("action") or "")
+        text = str(msg.get("message") or "")
+        if action == "wf_export_n8n" and msg.get("ok") and isinstance(msg.get("n8n_template"), dict):
+            text = self._save_n8n_template(msg["n8n_template"])
         if hasattr(self, "automation_out"):
-            self.automation_out.setPlainText(str(msg.get("message") or ""))
-        if msg.get("active_workflow") is not None or msg.get("action", "").startswith("wf_"):
+            self.automation_out.setPlainText(text)
+        if action == "wf_export_n8n":
+            return  # Exporting does not change the selected workflow or canvas.
+        if action == "wf_trigger":
+            run = msg.get("last_run") or {}
+            workflows = msg.get("workflows") or []
+            selected = getattr(self, "_active_wf_name", "")
+            updated = next((wf for wf in workflows if wf.get("id") == run.get("wf_id")
+                            and wf.get("name") == selected), None)
+            if updated is not None and getattr(self, "wf_canvas", None) is not None:
+                self.wf_canvas.set_workflow(updated, run)
+        elif msg.get("active_workflow") is not None or action.startswith("wf_"):
             awf = msg.get("active_workflow")
             if awf is None and isinstance(msg.get("workflows"), list) and msg["workflows"]:
                 awf = msg["workflows"][0]
