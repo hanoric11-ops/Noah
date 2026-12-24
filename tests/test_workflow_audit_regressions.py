@@ -248,3 +248,30 @@ def test_file_event_retries_only_subscriber_whose_start_could_not_be_saved(tmp_p
     restarted = WorkflowEngine(tmp_path)
     assert [run['wf_name'] for run in restarted.poll_triggers()] == ['one']
     assert restarted.poll_triggers() == []
+
+
+def test_scheduler_drops_stale_candidate_after_trigger_edit(tmp_path, monkeypatch):
+    engine = WorkflowEngine(tmp_path)
+    other = WorkflowEngine(tmp_path)
+    wf = engine.save_workflow({'name': 'Scheduled', 'trigger_type': 'schedule',
+                               'trigger_config': {'interval_min': 1}, 'steps': [{'kind': 'notify'}]})
+    run = engine.run_workflow
+
+    def edit_before_run(*args, **kwargs):
+        other.save_workflow({**wf, 'trigger_config': {'interval_min': 60}})
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(engine, 'run_workflow', edit_before_run)
+    assert engine.poll_triggers(now_ts=600) == []
+    assert other.history() == []
+    assert other.get_workflow(wf['id'])['last_run_ts'] == 0
+
+
+def test_run_prefers_id_to_matching_name(tmp_path):
+    engine = WorkflowEngine(tmp_path)
+    engine.save_workflow({'id': 'first-id', 'name': 'scheduled-id'})
+    engine.save_workflow({'id': 'scheduled-id', 'name': 'Scheduled', 'trigger_type': 'schedule',
+                          'steps': [{'kind': 'notify'}]})
+    result, = engine.poll_triggers(now_ts=4000)
+    assert result['wf_id'] == 'scheduled-id'
+    assert engine.run_workflow('scheduled-id')['wf_id'] == 'scheduled-id'
