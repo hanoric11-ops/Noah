@@ -17,6 +17,10 @@ from __future__ import annotations
 
 import json
 import os
+import stat
+import tempfile
+from collections.abc import Callable
+from typing import BinaryIO
 from pathlib import Path
 
 from noah.actions.registry import Action, register
@@ -24,6 +28,31 @@ from noah.paths import app_data_dir
 
 LIMIT_PDF_PAGES = 200
 LIMIT_CHARS = 20000
+
+
+def _save_office_file(path: str, write: Callable[[BinaryIO], object]) -> None:
+    """Serialize beside the destination, then replace only on success."""
+    target = Path(path)
+    if target.is_symlink():
+        raise ValueError("нельзя сохранять документ поверх символической ссылки")
+    try:
+        mode = stat.S_IMODE(target.stat().st_mode) & 0o777
+    except FileNotFoundError:
+        mode = None
+    with tempfile.NamedTemporaryFile(mode="w+b", prefix=".noah-office-", suffix=".tmp",
+                                     dir=target.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            write(stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+            stream.close()  # Windows needs the handle closed before replace.
+            if mode is not None and os.name != "nt":
+                temporary.chmod(mode)
+            os.replace(temporary, target)
+        finally:
+            stream.close()
+            temporary.unlink(missing_ok=True)
 
 
 def _office_dir() -> str:
@@ -161,7 +190,7 @@ def office_docx_create(path: str, title: str = "", content: str = "") -> str:
             t = _clean_xml(para).strip()
             if t:
                 doc.add_paragraph(t)
-        doc.save(p)
+        _save_office_file(p, doc.save)
         return f"Office: документ готов — {p}"
     except Exception as exc:
         return f"Office (docx): ошибка — {type(exc).__name__}: {exc}"
@@ -205,7 +234,7 @@ def office_docx_edit(
             if line.strip():
                 doc.add_paragraph(line.strip())
                 added += 1
-        doc.save(p)
+        _save_office_file(p, doc.save)
         return (
             f"Office: документ .docx обновлён — {p} "
             f"(заменено блоков: {replaced}, добавлено абзацев: {added})."
@@ -272,7 +301,7 @@ def office_xlsx_create(path: str, title: str = "", content: str = "") -> str:
             if not line.strip():
                 continue
             ws.append([c.strip() for c in line.split("|")])
-        wb.save(p)
+        _save_office_file(p, wb.save)
         return f"Office: таблица готова — {p}"
     except Exception as exc:
         return f"Office (xlsx): ошибка — {type(exc).__name__}: {exc}"
@@ -332,7 +361,7 @@ def office_xlsx_edit(
             ws.append(parsed_row)
             rows_added += 1
 
-        wb.save(p)
+        _save_office_file(p, wb.save)
         wb.close()
         return (
             f"Office: таблица .xlsx обновлена — {p} "
@@ -398,7 +427,7 @@ def office_pptx_create(path: str, title: str = "", content: str = "") -> str:
                     slide.shapes.title.text = stitle.strip()[:120]
                 if sbody.strip() and len(slide.placeholders) > 1:
                     slide.placeholders[1].text = sbody.strip()[:1500]
-        prs.save(p)
+        _save_office_file(p, prs.save)
         return f"Office: презентация готова — {p}"
     except Exception as exc:
         return f"Office (pptx): ошибка — {type(exc).__name__}: {exc}"
@@ -443,7 +472,7 @@ def office_pptx_edit(
                         sh.text_frame.text = str(content).strip()[:2000]
                         placed = True
                         break
-        prs.save(p)
+        _save_office_file(p, prs.save)
         return f"Office: презентация .pptx обновлена — {p} ({action_note})."
     except Exception as exc:
         return f"Office (pptx_edit): ошибка — {type(exc).__name__}: {exc}"
@@ -575,7 +604,7 @@ def office_pdf_create(path: str, title: str = "", content: str = "") -> str:
                 _write_wrapped("• " + stripped[2:].strip(), line_h=6.5)
             else:
                 _write_wrapped(raw_ln, line_h=6.5)
-        pdf.output(p)
+        _save_office_file(p, lambda stream: stream.write(pdf.output()))
         return f"Office: PDF создан — {p}"
     except Exception as exc:
         return f"Office (pdf_create): ошибка — {type(exc).__name__}: {exc}"
@@ -600,9 +629,10 @@ def office_pdf_merge(path: str, inputs: str = "") -> str:
                 return f"Office (pdf_merge): входной файл не найден — {src}"
             writer.append(src)
             merged_count += 1
-        with open(out_p, "wb") as f:
-            writer.write(f)
-        writer.close()
+        try:
+            _save_office_file(out_p, writer.write)
+        finally:
+            writer.close()
         return f"Office: объединено {merged_count} PDF в {out_p}"
     except Exception as exc:
         return f"Office (pdf_merge): ошибка — {type(exc).__name__}: {exc}"
@@ -654,9 +684,10 @@ def office_pdf_split(path: str, pages: str = "1", out_path: str = "") -> str:
         writer = PdfWriter()
         for idx in indices:
             writer.add_page(reader.pages[idx])
-        with open(dst, "wb") as f:
-            writer.write(f)
-        writer.close()
+        try:
+            _save_office_file(dst, writer.write)
+        finally:
+            writer.close()
         return f"Office: извлечено {len(indices)} стр. из {src} → {dst}"
     except Exception as exc:
         return f"Office (pdf_split): ошибка — {type(exc).__name__}: {exc}"

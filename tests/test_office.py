@@ -169,3 +169,86 @@ def test_pdf_preview_stops_extracting_pages_and_closes_file(tmp_path, monkeypatc
     monkeypatch.setattr(office, 'LIMIT_CHARS', 20)
     assert office.office_pdf_read(str(path)).endswith(' (2 стр.)\n' + 'A' * 20 + '\n… (обрезано)')
     assert streams[0].closed
+
+
+def test_xlsx_failed_edit_preserves_original_and_cleans_temporary_file(tmp_path, monkeypatch):
+    import pytest
+
+    from noah.actions import office
+
+    openpyxl = pytest.importorskip('openpyxl')
+    path = tmp_path / 'budget.xlsx'
+    wb = openpyxl.Workbook()
+    wb.active['A1'] = 10
+    wb.save(path)
+    wb.close()
+    original = path.read_bytes()
+
+    def broken_save(_workbook, stream):
+        stream.write(b'incomplete ZIP')
+        raise OSError('simulated storage failure')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(openpyxl.Workbook, 'save', broken_save)
+        assert 'ошибка' in office.office_xlsx_edit(str(path), cell='A1', value='20')
+    assert path.read_bytes() == original
+    assert list(tmp_path.iterdir()) == [path]
+    assert 'обновлена' in office.office_xlsx_edit(str(path), cell='A1', value='20')
+    reopened = openpyxl.load_workbook(path)
+    try:
+        assert reopened.active['A1'].value == 20
+    finally:
+        reopened.close()
+
+
+def test_failed_office_replace_preserves_destination(tmp_path, monkeypatch):
+    import pytest
+
+    from noah.actions import office
+
+    path = tmp_path / 'document.docx'
+    path.write_bytes(b'original')
+
+    def locked(_source, _target):
+        raise PermissionError('destination is open')
+
+    monkeypatch.setattr(office.os, 'replace', locked)
+    with pytest.raises(PermissionError):
+        office._save_office_file(str(path), lambda stream: stream.write(b'replacement'))
+    assert path.read_bytes() == b'original'
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_pdf_merge_and_split_reopen_after_atomic_write(tmp_path):
+    import pytest
+
+    from noah.actions import office
+
+    pypdf = pytest.importorskip('pypdf')
+    inputs = [tmp_path / name for name in ('first.pdf', 'second.pdf')]
+    for index, file in enumerate(inputs):
+        writer = pypdf.PdfWriter()
+        writer.add_blank_page(width=100 + index, height=100)
+        writer.write(file)
+        writer.close()
+    merged, split = tmp_path / 'merged.pdf', tmp_path / 'split.pdf'
+    assert 'объединено 2' in office.office_pdf_merge(str(merged), '|'.join(map(str, inputs)))
+    assert 'извлечено 1' in office.office_pdf_split(str(merged), '2', str(split))
+    assert len(pypdf.PdfReader(merged).pages) == 2
+    assert pypdf.PdfReader(split).pages[0].mediabox.width == 101
+
+
+def test_word_and_powerpoint_roundtrip_after_atomic_edits(tmp_path):
+    import pytest
+
+    from noah.actions import office
+
+    docx = pytest.importorskip('docx')
+    pptx = pytest.importorskip('pptx')
+    doc, slides = tmp_path / 'report.docx', tmp_path / 'review.pptx'
+    assert 'готов' in office.office_docx_create(str(doc), content='Исходный текст')
+    assert 'обновлён' in office.office_docx_edit(str(doc), replace_from='Исходный', replace_to='Новый')
+    assert any(p.text == 'Новый текст' for p in docx.Document(doc).paragraphs)
+    assert 'готова' in office.office_pptx_create(str(slides), title='Первый слайд')
+    assert 'обновлена' in office.office_pptx_edit(str(slides), title='Второй слайд', add_slide=True)
+    assert pptx.Presentation(slides).slides[-1].shapes.title.text == 'Второй слайд'
