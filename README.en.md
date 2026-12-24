@@ -9,6 +9,10 @@
 **A desktop AI assistant with local models, voice, memory and PC tools.**
 Windows and Linux run the desktop app; Android is a companion remote. Offline use requires the relevant local engines and models to be installed.
 
+**Installable [test prerelease v1.0-rc.1](https://github.com/hanoric11-ops/Noah/releases/tag/v1.0-rc.1)** · [Windows installer (.exe)](https://github.com/hanoric11-ops/Noah/releases/download/v1.0-rc.1/Noah-Setup-v1.0.exe) · [Portable Windows (.zip)](https://github.com/hanoric11-ops/Noah/releases/download/v1.0-rc.1/Noah-win64.zip) · [Android 1.0.1 (.apk, debug)](https://github.com/hanoric11-ops/Noah/releases/download/v1.0-rc.1/NoahMobile.apk)
+
+The EXE and APK are direct downloads, not Actions ZIPs. [SHA-256 checksums](https://github.com/hanoric11-ops/Noah/releases/download/v1.0-rc.1/SHA256SUMS.txt) · [Build and Checkup for the same commit](https://github.com/hanoric11-ops/Noah/actions/runs/51528476348). The stable v1.0 links follow.
+
 <br/>
 
 <p align="center">
@@ -32,10 +36,6 @@ Windows and Linux run the desktop app; Android is a companion remote. Offline us
 </p>
 
 > **Published v1.0:** the buttons above link to the Windows installer, source ZIP (named Portable ZIP in the release), and Android APK. [SHA256SUMS.txt](https://github.com/hanoric11-ops/Noah/releases/download/v1.0/SHA256SUMS.txt). These files do not contain the changes in this branch.
->
-> **Android 1.0.1 test build:** [Download ZIP with debug APK](https://github.com/hanoric11-ops/Noah/actions/runs/51509563500/artifacts/17737890263) · [CI run](https://github.com/hanoric11-ops/Noah/actions/runs/51509563500/job/159187484286). Sign in to GitHub and extract `NoahMobile.apk`. This artifact expires on 24 March 2027 and is not a public release.
->
-> **Windows test build:** [installer and ZIP from the same CI run](https://github.com/hanoric11-ops/Noah/actions/runs/51509563500/artifacts/17736328879). The temporary Actions artifact is separate from the published v1.0 installer.
 
 
 </div>
@@ -255,8 +255,8 @@ For an installer, install Inno Setup 6 and add `--require-installer`. See [the r
 
 **Testing Android 1.0.1 (Android 7.0+):**
 
-1. [Download the debug APK ZIP](https://github.com/hanoric11-ops/Noah/actions/runs/51509563500/artifacts/17737890263) and extract `NoahMobile.apk`. It may not install over an APK signed with a different key. Do not uninstall your existing app without first checking how to preserve its settings.
-2. Run Noah on your PC from [the matching candidate commit](https://github.com/hanoric11-ops/Noah/commit/bd9bba68a0fb9122e828c28a082e8a480db224fe), not the published v1.0 installer. Put both devices on the same local network. In the PC mobile remote settings, select **Connect phone via QR**, then scan and confirm in NoahMobile. No address or token is entered manually.
+1. [Download `NoahMobile.apk` directly](https://github.com/hanoric11-ops/Noah/releases/download/v1.0-rc.1/NoahMobile.apk). It may not install over an APK signed with a different key. Do not uninstall your existing app without first checking how to preserve its settings.
+2. Run Noah on your PC from [the matching candidate commit](https://github.com/hanoric11-ops/Noah/commit/6908dfed12c8a853a8f24593411d5901976d748c), not the published v1.0 installer. Put both devices on the same local network. In the PC mobile remote settings, select **Connect phone via QR**, then scan and confirm in NoahMobile. No address or token is entered manually.
 3. Live viewing and control use separate, temporary permissions granted on the PC. Cellular access requires a compatible HTTPS relay; live video and input outside the LAN also require TURN. See the [relay setup](relay/README.md) and [physical-device acceptance checklist](docs/ANDROID_PC_ACCEPTANCE.md). The emulator passed QR pairing; physical camera, desktop input, and cellular access are not yet verified.
 
 </details>

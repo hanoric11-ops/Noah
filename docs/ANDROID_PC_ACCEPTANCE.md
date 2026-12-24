@@ -76,17 +76,14 @@ NOAH_TEST_TURN_MODULE="$PWD/tests/fixtures/mobile-turn/node_modules/turn-server/
 
 ## Кандидат для текущей приёмки
 
-- Исходники: [`bd9bba6`](https://github.com/hanoric11-ops/Noah/commit/bd9bba68a0fb9122e828c28a082e8a480db224fe).
-- Android 1.0.1: [ZIP с debug APK](https://github.com/hanoric11-ops/Noah/actions/runs/51509563500/artifacts/17737890263), вход в GitHub обязателен. [Задача Android](https://github.com/hanoric11-ops/Noah/actions/runs/51509563500/job/159187484286) успешно проверила метаданные и подпись APK, JUnit, сопряжение и повторное подключение по свежему QR после отзыва в эмуляторе, а также манифест и подпись скачанного обратно APK. [Отчёт Android](https://github.com/hanoric11-ops/Noah/actions/runs/51509563500/artifacts/17737920916).
-- Windows: [установщик и ZIP](https://github.com/hanoric11-ops/Noah/actions/runs/51509563500/artifacts/17736328879), из того же SHA. [Задача Windows](https://github.com/hanoric11-ops/Noah/actions/runs/51509563500/job/159187484532) прошла запуск EXE, проверку ZIP, установку, повторную установку и удаление с проверкой сохранности тестовых пользовательских файлов. [Независимая проверка скачанного пакета](https://github.com/hanoric11-ops/Noah/actions/runs/51509563500/job/159193572315) сверила точный состав, хеши и оба ZIP, затем подготовила единый комплект Windows и Android и проверила его `SHA256SUMS.txt` без создания черновика. Обновление поверх старой версии в этом прогоне не проверялось.
+- Исходники: [`6908dfe`](https://github.com/hanoric11-ops/Noah/commit/6908dfed12c8a853a8f24593411d5901976d748c); [предрелиз v1.0-rc.1](https://github.com/hanoric11-ops/Noah/releases/tag/v1.0-rc.1), не Latest.
+- Android 1.0.1: [готовый debug APK](https://github.com/hanoric11-ops/Noah/releases/download/v1.0-rc.1/NoahMobile.apk) · [отчёт эмулятора](https://github.com/hanoric11-ops/Noah/actions/runs/51528476348/artifacts/17744447146).
+- Windows: [готовый установщик](https://github.com/hanoric11-ops/Noah/releases/download/v1.0-rc.1/Noah-Setup-v1.0.exe) · [переносимая сборка](https://github.com/hanoric11-ops/Noah/releases/download/v1.0-rc.1/Noah-win64.zip). Архив `Noah-v1.0-portable.zip` по историческому имени содержит исходники.
+- [Общий прогон](https://github.com/hanoric11-ops/Noah/actions/runs/51528476348) включает [Checkup того же SHA](https://github.com/hanoric11-ops/Noah/actions/runs/51528476348/job/159248853989), установку, переустановку, удаление и проверку сохранности данных на Windows, Android 34 с повторным подключением по QR, проверку скачанных пакетов и подготовку [SHA256SUMS.txt](https://github.com/hanoric11-ops/Noah/releases/download/v1.0-rc.1/SHA256SUMS.txt). Обновление с более старой версии не проверялось.
 
-В Windows-артефакте `dist/Noah-Setup-v1.0.exe` — установщик, а
-`dist/Noah-win64.zip` — готовая переносимая сборка. Архив
-`data/release/Noah-v1.0-portable.zip`, несмотря на название, содержит исходники.
-Для базового QR-теста на ПК используйте один из первых двух файлов. Для теста
-эфира и управления используйте исходники указанного SHA, как описано выше.
+Для базового QR-теста на ПК можно использовать установщик или переносимую Windows-сборку. Для эфира и управления используйте исходники указанного SHA, как описано выше.
 
-После распаковки можно сверить APK с манифестом из того же ZIP. Выполните из
+Скачанный APK можно сверить с [манифестом предрелиза](https://github.com/hanoric11-ops/Noah/releases/download/v1.0-rc.1/android-candidate.json). Выполните из
 checkout указанного SHA, подставив пути к распакованным файлам:
 
 ```text
