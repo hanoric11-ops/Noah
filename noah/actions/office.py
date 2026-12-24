@@ -196,6 +196,59 @@ def office_docx_create(path: str, title: str = "", content: str = "") -> str:
         return f"Office (docx): ошибка — {type(exc).__name__}: {exc}"
 
 
+def _replace_docx_paragraph(paragraph, source: str, replacement: str) -> bool:
+    """Replace across adjacent text runs without flattening the paragraph."""
+    from bisect import bisect_right
+    from docx.oxml.ns import qn
+    from docx.text.run import Run
+
+    changed = False
+    group = []
+
+    def replace_group() -> None:
+        nonlocal changed
+        text_parts = [run.text for run in group]
+        text = "".join(text_parts)
+        if source not in text:
+            return
+        offsets = [0]
+        for part in text_parts:
+            offsets.append(offsets[-1] + len(part))
+        matches = []
+        start = text.find(source)
+        while start != -1:
+            matches.append(start)
+            start = text.find(source, start + len(source))
+        for start in reversed(matches):
+            end = start + len(source) - 1
+            first = bisect_right(offsets, start) - 1
+            last = bisect_right(offsets, end) - 1
+            left = group[first].text[:start - offsets[first]]
+            right = group[last].text[end - offsets[last] + 1:]
+            if first == last:
+                group[first].text = left + replacement + right
+            else:
+                group[first].text = left + replacement
+                for run in group[first + 1:last]:
+                    run.text = ""
+                group[last].text = right
+        changed = True
+
+    run_tag = qn("w:r")
+    text_tags = {qn("w:rPr"), qn("w:t")}
+    for node in paragraph._p:
+        if node.tag == run_tag and all(child.tag in text_tags for child in node):
+            run = Run(node, paragraph)
+            if run.text:
+                group.append(run)
+        else:
+            # Never match across a hyperlink, drawing, field, or other non-text content.
+            replace_group()
+            group.clear()
+    replace_group()
+    return changed
+
+
 def office_docx_edit(
     path: str,
     append: str = "",
@@ -216,16 +269,18 @@ def office_docx_edit(
         src = str(replace_from or "")
         dst = str(replace_to or "")
         if src:
-            for para in doc.paragraphs:
-                if src in para.text:
-                    para.text = para.text.replace(src, dst)
-                    replaced += 1
-            for tbl in doc.tables:
-                for row in tbl.rows:
-                    for cell in row.cells:
-                        if src in cell.text:
-                            cell.text = cell.text.replace(src, dst)
-                            replaced += 1
+            def replace_container(container) -> int:
+                count = sum(_replace_docx_paragraph(p, src, dst) for p in container.paragraphs)
+                seen_cells = set()
+                for table in container.tables:
+                    for row in table.rows:
+                        for cell in row.cells:
+                            if cell._tc not in seen_cells:
+                                seen_cells.add(cell._tc)
+                                count += replace_container(cell)
+                return count
+
+            replaced = replace_container(doc)
         added = 0
         if title:
             doc.add_heading(str(title).strip()[:200], level=2)
@@ -293,6 +348,8 @@ def office_xlsx_create(path: str, title: str = "", content: str = "") -> str:
     try:
         import openpyxl
         p = _resolve_path(path)
+        if Path(p).suffix.lower() == ".xlsm":
+            return "Office: создание книги Excel поддерживается в формате .xlsx; для .xlsm используйте существующий файл."
         Path(p).parent.mkdir(parents=True, exist_ok=True)
         wb = openpyxl.Workbook()
         ws = wb.active
@@ -322,47 +379,52 @@ def office_xlsx_edit(
         p = _resolve_path(path)
         if not os.path.isfile(p):
             return f"Office: файл не найден — {p}"
-        wb = openpyxl.load_workbook(p)
-        if sheet and sheet in wb.sheetnames:
-            ws = wb[sheet]
-        elif sheet:
-            ws = wb.create_sheet(title=str(sheet).strip()[:30])
-        else:
-            ws = wb.active
+        macro_enabled = Path(p).suffix.lower() == ".xlsm"
+        wb = openpyxl.load_workbook(p, keep_vba=macro_enabled)
+        try:
+            if sheet and sheet in wb.sheetnames:
+                ws = wb[sheet]
+            elif sheet:
+                ws = wb.create_sheet(title=str(sheet).strip()[:30])
+            else:
+                ws = wb.active
 
-        cells_updated = 0
-        if cell:
-            val: object = value
-            # Автоматически распознаём числа для корректных формул Excel
-            try:
-                if str(value).strip().lstrip("-").isdigit():
-                    val = int(str(value).strip())
-                else:
-                    val = float(str(value).strip())
-            except Exception:
-                val = value
-            ws[str(cell).strip().upper()] = val
-            cells_updated += 1
+            cells_updated = 0
+            if cell:
+                val: object = value
+                # Автоматически распознаём числа для корректных формул Excel
+                try:
+                    if str(value).strip().lstrip("-").isdigit():
+                        val = int(str(value).strip())
+                    else:
+                        val = float(str(value).strip())
+                except Exception:
+                    val = value
+                ws[str(cell).strip().upper()] = val
+                cells_updated += 1
 
-        rows_added = 0
-        for line in str(append_rows or "").splitlines():
-            if not line.strip():
-                continue
-            parsed_row: list = []
-            for raw_c in line.split("|"):
-                s = raw_c.strip()
-                if s.lstrip("-").isdigit():
-                    parsed_row.append(int(s))
-                else:
-                    try:
-                        parsed_row.append(float(s))
-                    except Exception:
-                        parsed_row.append(s)
-            ws.append(parsed_row)
-            rows_added += 1
+            rows_added = 0
+            for line in str(append_rows or "").splitlines():
+                if not line.strip():
+                    continue
+                parsed_row: list = []
+                for raw_c in line.split("|"):
+                    s = raw_c.strip()
+                    if s.lstrip("-").isdigit():
+                        parsed_row.append(int(s))
+                    else:
+                        try:
+                            parsed_row.append(float(s))
+                        except Exception:
+                            parsed_row.append(s)
+                ws.append(parsed_row)
+                rows_added += 1
 
-        _save_office_file(p, wb.save)
-        wb.close()
+            _save_office_file(p, wb.save)
+        finally:
+            wb.close()
+            if wb.vba_archive is not None:
+                wb.vba_archive.close()
         return (
             f"Office: таблица .xlsx обновлена — {p} "
             f"(лист={ws.title}, ячеек={cells_updated}, добавлено строк={rows_added})."

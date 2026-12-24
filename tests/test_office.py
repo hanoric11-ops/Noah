@@ -252,3 +252,68 @@ def test_word_and_powerpoint_roundtrip_after_atomic_edits(tmp_path):
     assert 'готова' in office.office_pptx_create(str(slides), title='Первый слайд')
     assert 'обновлена' in office.office_pptx_edit(str(slides), title='Второй слайд', add_slide=True)
     assert pptx.Presentation(slides).slides[-1].shapes.title.text == 'Второй слайд'
+
+
+def test_word_replacement_preserves_runs_and_table_paragraphs(tmp_path):
+    import pytest
+
+    from noah.actions import office
+
+    docx = pytest.importorskip('docx')
+    path = tmp_path / 'formatted.docx'
+    document = docx.Document()
+    paragraph = document.add_paragraph()
+    paragraph.add_run('До ').underline = True
+    paragraph.add_run('ста').bold = True
+    paragraph.add_run('рое после').italic = True
+    cell = document.add_table(rows=1, cols=1).cell(0, 0)
+    cell.paragraphs[0].add_run('старое').bold = True
+    cell.add_paragraph('Отдельный абзац')
+    document.save(path)
+
+    assert 'обновлён' in office.office_docx_edit(str(path), replace_from='старое', replace_to='новое')
+    updated = docx.Document(path)
+    runs = updated.paragraphs[0].runs
+    assert [(r.text, r.underline, r.bold, r.italic) for r in runs] == [
+        ('До ', True, None, None), ('новое', None, True, None), (' после', None, None, True),
+    ]
+    paragraphs = updated.tables[0].cell(0, 0).paragraphs
+    assert [p.text for p in paragraphs] == ['новое', 'Отдельный абзац']
+    assert paragraphs[0].runs[0].bold
+
+
+def test_xlsm_edit_preserves_vba_project_without_running_it(tmp_path):
+    from zipfile import ZipFile
+
+    import pytest
+
+    from noah.actions import office
+
+    openpyxl = pytest.importorskip('openpyxl')
+    workbook = openpyxl.Workbook()
+    xlsx, xlsm = tmp_path / 'base.xlsx', tmp_path / 'macro.xlsm'
+    workbook.save(xlsx)
+    workbook.close()
+    project = b'opaque VBA fixture; not executable'
+    with ZipFile(xlsx) as source, ZipFile(xlsm, 'w') as output:
+        for name in source.namelist():
+            data = source.read(name)
+            if name == '[Content_Types].xml':
+                data = data.replace(b'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml',
+                                    b'application/vnd.ms-excel.sheet.macroEnabled.main+xml')
+                data = data.replace(b'</Types>', b'<Default Extension="bin" ContentType="application/vnd.ms-office.vbaProject"/></Types>')
+            output.writestr(name, data)
+        output.writestr('xl/vbaProject.bin', project)
+
+    assert 'обновлена' in office.office_xlsx_edit(str(xlsm), cell='A1', value='42')
+    with ZipFile(xlsm) as result:
+        assert result.read('xl/vbaProject.bin') == project
+        assert b'macroEnabled.main+xml' in result.read('[Content_Types].xml')
+    updated = openpyxl.load_workbook(xlsm)
+    try:
+        assert updated.active['A1'].value == 42
+    finally:
+        updated.close()
+    assert 'существующий файл' in office.office_xlsx_create(str(xlsm))
+    with ZipFile(xlsm) as result:
+        assert result.read('xl/vbaProject.bin') == project
