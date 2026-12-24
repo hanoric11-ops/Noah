@@ -390,6 +390,12 @@ def expand_query(query: str) -> list[str]:
     return expand_query_py(raw)
 
 
+def _directory_prefix(normalized_root: str) -> str:
+    # Windows treats a bare UNC share as a drive; join(root, "") leaves
+    # it unchanged, which would also match sibling shares with that prefix.
+    return normalized_root if normalized_root.endswith(os.path.sep) else normalized_root + os.path.sep
+
+
 @dataclass(frozen=True, slots=True)
 class _SearchScope:
     explicit: bool
@@ -400,7 +406,7 @@ class _SearchScope:
     @classmethod
     def build(cls, explicit: bool, roots: tuple[str, ...], current: str | None = None):
         allowed = (*roots, current) if current else roots
-        return cls(explicit, roots, frozenset(allowed), tuple(os.path.join(root, "") for root in allowed))
+        return cls(explicit, roots, frozenset(allowed), tuple(_directory_prefix(root) for root in allowed))
 
     def contains(self, normalized_path: str) -> bool:
         return normalized_path in self.exact or normalized_path.startswith(self.prefixes)
@@ -626,7 +632,7 @@ class FileIndex:
         return scope.contains(self._normalize_search_path(path))
 
     def _in_search_folder(self, path: str, root: str) -> bool:
-        return self._normalize_search_path(path).startswith(os.path.join(root, ""))
+        return self._normalize_search_path(path).startswith(_directory_prefix(root))
 
     def folder_overlaps_search_roots(self, folder: str | Path) -> bool:
         """Whether explicit configuration can yield any results in this subtree."""
@@ -634,7 +640,7 @@ class FileIndex:
         if not scope.explicit:
             return True  # default mode permits on-demand indexing of the current folder
         base = self._normalize_search_path(folder)
-        prefix = os.path.join(base, "")
+        prefix = _directory_prefix(base)
         return scope.contains(base) or any(root.startswith(prefix) for root in scope.roots)
 
     def reconfigure(self, cfg: dict) -> None:
