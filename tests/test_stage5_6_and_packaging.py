@@ -22,7 +22,7 @@ def test_version_sync():
     assert vtxt == __version__
     gradle_txt = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
     assert 'versionName rootProject.file("VERSION.txt")' in gradle_txt
-    assert (ROOT / "android" / "VERSION.txt").read_text(encoding="utf-8").strip() == "1.0.1"
+    assert (ROOT / "android" / "VERSION.txt").read_text(encoding="utf-8").strip() == "1.0.2"
 
 
 def test_frozen_config_and_skills_resolution(tmp_path, monkeypatch):

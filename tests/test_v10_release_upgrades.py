@@ -322,10 +322,10 @@ def test_release_version_10_synchronized():
     gradle = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
     assert 'versionName rootProject.file("VERSION.txt")' in gradle
     assert 'versionCode rootProject.file("VERSION_CODE.txt")' in gradle
-    assert (ROOT / "android/VERSION.txt").read_text(encoding="utf-8").strip() == "1.0.1"
-    assert (ROOT / "android/VERSION_CODE.txt").read_text(encoding="utf-8").strip() == "7"
+    assert (ROOT / "android/VERSION.txt").read_text(encoding="utf-8").strip() == "1.0.2"
+    assert (ROOT / "android/VERSION_CODE.txt").read_text(encoding="utf-8").strip() == "8"
     java_txt = (ROOT / "android/app/src/main/java/ru/noah/mobile/MainActivity.java").read_text(encoding="utf-8")
     assert 'APP_VERSION = BuildConfig.VERSION_NAME' in java_txt
     assert "default: 'v1.0'" in (ROOT / ".github/workflows/build_exe.yml").read_text(encoding="utf-8")
-    assert "default: 'android-v1.0.1'" in (ROOT / ".github/workflows/build_apk.yml").read_text(encoding="utf-8")
+    assert "default: 'android-v1.0.2'" in (ROOT / ".github/workflows/build_apk.yml").read_text(encoding="utf-8")
 
