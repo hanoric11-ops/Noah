@@ -109,6 +109,43 @@ jobs:
           python3 scripts/audit_published_release.py "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY"
           printf 'Published prerelease: resolved tag and all hosted asset digests verified.\n' >> "$GITHUB_STEP_SUMMARY"
 
+  wine_installer_smoke:
+    name: Run the published EXE under Wine (hosted Linux)
+    if: inputs.audit_release_only
+    needs: audit_published_release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Wine smoke script
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git init -q
+          auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\r\n')
+          printf '::add-mask::%s\n' "$auth"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git fetch --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
+      - name: Install Wine and virtual display
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends wine wine32:i386 wine64 xvfb xauth
+          wine --version
+      - name: Download and run the exact published installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v([0-9]+\.[0-9]+(\.[0-9]+)?)-rc\.[1-9][0-9]*$ ]]
+          installer="Noah-Setup-v${BASH_REMATCH[1]}.exe"
+          artifacts=$(mktemp -d "$RUNNER_TEMP/noah-release-wine.XXXXXX")
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$installer" --pattern SHA256SUMS.txt --dir "$artifacts"
+          xvfb-run -a bash scripts/smoke_windows_wine.sh "$artifacts/$installer" "$artifacts/SHA256SUMS.txt"
+          printf 'Published EXE: Wine setup, installed runtime smoke and uninstall passed.\n' >> "$GITHUB_STEP_SUMMARY"
+
   release_checkup:
     if: ${{ !inputs.tag_preflight_only && !inputs.audit_release_only && (inputs.upload_artifacts || inputs.publish_release || inputs.publish_prerelease) }}
     uses: ./.github/workflows/checkup.yml

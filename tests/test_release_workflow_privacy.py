@@ -197,3 +197,14 @@ def test_public_release_audit_is_read_only_and_does_not_trigger_builds():
     publish = jobs['publish_release']['steps'][-1]['run']
     assert publish.index('gh release create') < publish.index('scripts/audit_published_release.py')
     assert '--sums flat_assets/SHA256SUMS.txt --expected-commit' in publish
+
+
+def test_wine_is_a_read_only_compatibility_job_after_published_asset_audit():
+    workflow = yaml.load((ROOT / 'build_exe.yml').read_text(encoding='utf-8'), Loader=yaml.BaseLoader)
+    assert workflow['permissions'] == {'contents': 'read'}
+    job = workflow['jobs']['wine_installer_smoke']
+    assert job['if'] == 'inputs.audit_release_only'
+    assert job['needs'] == 'audit_published_release'
+    assert job['runs-on'] == 'ubuntu-24.04' and 'permissions' not in job
+    assert 'xvfb-run -a bash scripts/smoke_windows_wine.sh' in job['steps'][-1]['run']
+    assert 'gh release create' not in job['steps'][-1]['run']
