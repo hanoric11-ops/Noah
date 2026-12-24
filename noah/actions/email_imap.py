@@ -80,6 +80,10 @@ def list_accounts() -> list[dict]:
     from noah.config import load as _load_cfg
     raw = _load_cfg() or {}
     sec = raw.get("email") or raw.get("yandex_mail") or {}
+    return _accounts_from_section(sec)
+
+
+def _accounts_from_section(sec: dict) -> list[dict]:
     accounts_raw = sec.get("accounts")
     global_enabled = bool(sec.get("enabled", True))
     out: list[dict] = []
@@ -98,29 +102,23 @@ def _cfg(account: str = "") -> dict:
     raw = _load_cfg() or {}
     sec = raw.get("email") or raw.get("yandex_mail") or {}
     global_enabled = bool(sec.get("enabled", True))
-    accounts = list_accounts()
+    accounts = _accounts_from_section(sec)
     wanted = str(account or sec.get("active_account") or "").strip().lower()
+    if wanted:
+        # Prefer an exact account ID/address over labels and provider names.
+        for fields in (("id", "address"), ("label", "preset")):
+            matches = [acc for acc in accounts if any(
+                wanted == str(acc.get(field) or "").lower() for field in fields
+            )]
+            if len(matches) == 1:
+                return {**matches[0], "enabled": global_enabled and matches[0]["enabled"]}
+            if len(matches) > 1:
+                return {"error": "Почта: неоднозначный аккаунт. Укажите точный email или id из списка аккаунтов."}
+        return {"error": "Почта: указанный аккаунт не найден. Проверьте список аккаунтов."}
     if accounts:
-        if wanted:
-            for acc in accounts:
-                if wanted in (
-                    str(acc.get("id") or "").lower(),
-                    str(acc.get("address") or "").lower(),
-                    str(acc.get("label") or "").lower(),
-                    str(acc.get("preset") or "").lower(),
-                ):
-                    if not global_enabled:
-                        acc["enabled"] = False
-                    return acc
-        # если аккаунт явно не указан — предпочтём основной legacy-конфиг,
-        # если он заполнен и accounts[0] пуст или совпадает
         primary = _normalize_account(sec, fallback_enabled=global_enabled)
-        if primary["address"] and primary["password"] and not wanted:
-            return primary
-        acc0 = dict(accounts[0])
-        if not global_enabled:
-            acc0["enabled"] = False
-        return acc0
+        selected = primary if primary["address"] and primary["password"] else accounts[0]
+        return {**selected, "enabled": global_enabled and selected["enabled"]}
     return _normalize_account(sec, fallback_enabled=global_enabled)
 
 
@@ -202,11 +200,23 @@ def _imap_connect(cfg: dict) -> imaplib.IMAP4:
     wl_ok, wl_msg = guard_outbound_url(cfg["imap_host"], service=cfg["imap_host"])
     if not wl_ok:
         raise WhitelistBlockedError(host=cfg["imap_host"], service=cfg["imap_host"], reason=wl_msg)
+    tls = ssl.create_default_context()
     if cfg["use_ssl"]:
-        conn: imaplib.IMAP4 = imaplib.IMAP4_SSL(cfg["imap_host"], cfg["imap_port"], timeout=cfg["timeout"])
+        conn: imaplib.IMAP4 = imaplib.IMAP4_SSL(
+            cfg["imap_host"], cfg["imap_port"], ssl_context=tls, timeout=cfg["timeout"],
+        )
     else:
         conn = imaplib.IMAP4(cfg["imap_host"], cfg["imap_port"], timeout=cfg["timeout"])
-    conn.login(cfg["address"], cfg["password"])
+    try:
+        if not cfg["use_ssl"]:
+            conn.starttls(ssl_context=tls)
+        conn.login(cfg["address"], cfg["password"])
+    except Exception:
+        try:
+            conn.shutdown()
+        except Exception:
+            pass
+        raise
     return conn
 
 
@@ -228,6 +238,8 @@ def mail_accounts() -> str:
 def mail_status(account: str = "") -> str:
     """Проверить настройки и подключение к почтовому ящику по IMAP (safe)."""
     cfg = _cfg(account)
+    if cfg.get("error"):
+        return cfg["error"]
     if not cfg["enabled"]:
         return "Почта (IMAP/SMTP) выключена в Настройках."
     if not (cfg["address"] and cfg["password"]):
@@ -236,13 +248,15 @@ def mail_status(account: str = "") -> str:
     try:
         conn = _imap_connect(cfg)
         typ, data = conn.select("INBOX", readonly=True)
-        total = data[0].decode("ascii", errors="ignore") if (typ == "OK" and data and data[0]) else "?"
+        if typ != "OK":
+            return "Почта: вход выполнен, но не удалось открыть папку «INBOX»."
+        total = data[0].decode("ascii", errors="ignore") if data and data[0] else "?"
         return (
             f"Почта ({cfg['preset']}): подключение OK ({cfg['address']} → "
             f"{cfg['imap_host']}:{cfg['imap_port']}), писем во Входящих: {total}."
         )
     except Exception as exc:
-        return f"Почта ({cfg['imap_host']}): ошибка подключения — {type(exc).__name__}: {exc}"
+        return f"Почта ({cfg['imap_host']}): ошибка подключения — {type(exc).__name__}"
     finally:
         if conn is not None:
             try:
@@ -268,6 +282,8 @@ def mail_list(max_results: int = 10, folder: str = "INBOX", unread_only: bool = 
               account: str = "") -> str:
     """Список последних писем из папки по IMAP (safe)."""
     cfg = _cfg(account)
+    if cfg.get("error"):
+        return cfg["error"]
     if not cfg["enabled"]:
         return "Почта (IMAP/SMTP) выключена в Настройках."
     if not (cfg["address"] and cfg["password"]):
@@ -306,7 +322,7 @@ def mail_list(max_results: int = 10, folder: str = "INBOX", unread_only: bool = 
             return f"Почта ({fld}): не удалось прочитать заголовки."
         return f"Почта ({cfg['address']} · {fld}, показано {len(rows)}):\n" + "\n".join(rows)
     except Exception as exc:
-        return f"Почта: ошибка чтения списка — {type(exc).__name__}: {exc}"
+        return f"Почта: ошибка чтения списка — {type(exc).__name__}"
     finally:
         if conn is not None:
             try:
@@ -318,6 +334,8 @@ def mail_list(max_results: int = 10, folder: str = "INBOX", unread_only: bool = 
 def mail_read(msg_id: str, folder: str = "INBOX", account: str = "") -> str:
     """Прочитать текст конкретного письма по id (safe)."""
     cfg = _cfg(account)
+    if cfg.get("error"):
+        return cfg["error"]
     if not cfg["enabled"]:
         return "Почта (IMAP/SMTP) выключена в настройках (включите в разделе Почта)."
     if not (cfg["address"] and cfg["password"]):
@@ -345,7 +363,7 @@ def mail_read(msg_id: str, folder: str = "INBOX", account: str = "") -> str:
         body = _extract_body(msg)
         return f"От: {frm}\nДата: {date_s}\nТема: {subj}\n\n{body}"
     except Exception as exc:
-        return f"Почта: ошибка чтения письма {mid} — {type(exc).__name__}: {exc}"
+        return f"Почта: ошибка чтения письма {mid} — {type(exc).__name__}"
     finally:
         if conn is not None:
             try:
@@ -357,6 +375,8 @@ def mail_read(msg_id: str, folder: str = "INBOX", account: str = "") -> str:
 def mail_send(to: str, subject: str, text: str, account: str = "") -> str:
     """Отправить письмо по SMTP (confirm — внешняя коммуникация, DLP-контроль)."""
     cfg = _cfg(account)
+    if cfg.get("error"):
+        return cfg["error"]
     if not cfg["enabled"]:
         return "Почта (IMAP/SMTP) выключена в Настройках."
     recipient = str(to or "").strip()
@@ -401,7 +421,7 @@ def mail_send(to: str, subject: str, text: str, account: str = "") -> str:
         blk = find_whitelist_block_in_exception(exc)
         if blk is not None:
             return str(blk)
-        return f"Почта: ошибка отправки SMTP — {type(exc).__name__}: {exc}"
+        return f"Почта: ошибка отправки SMTP — {type(exc).__name__}"
 
 
 def mail(action: str = "status", to: str = "", subject: str = "", text: str = "",

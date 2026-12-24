@@ -108,3 +108,49 @@ def test_imap_uid_roundtrip_over_loopback(monkeypatch):
     assert [arg for verb, arg in wire if verb == b'UID'] == [
         b'SEARCH ALL', b'FETCH 142 (BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])', b'FETCH 142 (BODY.PEEK[])',
     ]
+
+
+def test_unknown_or_ambiguous_account_never_connects_or_sends(monkeypatch):
+    import pytest
+
+    monkeypatch.setattr('noah.config.load', lambda: {'email': {'accounts': [
+        {'address': 'alpha@example.test', 'label': 'work', 'password': 'fixture'},
+        {'address': 'beta@example.test', 'label': 'work', 'password': 'fixture'},
+    ]}})
+    monkeypatch.setattr(email_imap, '_imap_connect', lambda _: pytest.fail('unexpected IMAP connection'))
+    monkeypatch.setattr(email_imap.smtplib, 'SMTP_SSL', lambda *_a, **_k: pytest.fail('unexpected SMTP connection'))
+    assert 'не найден' in email_imap.mail_list(account='typo')
+    assert 'неоднозначный' in email_imap.mail_status(account='work')
+    assert 'неоднозначный' in email_imap.mail_send('recipient@example.test', 'test', 'test', account='work')
+    assert email_imap._cfg('beta@example.test')['address'] == 'beta@example.test'
+
+
+def test_imap_starttls_must_succeed_before_credentials_are_sent(monkeypatch):
+    import imaplib
+    import ssl
+
+    import pytest
+
+    calls = []
+
+    imap_error = imaplib.IMAP4.error
+
+    class Connection:
+        def starttls(self, *, ssl_context):
+            assert ssl_context.check_hostname and ssl_context.verify_mode == ssl.CERT_REQUIRED
+            calls.append('starttls')
+            raise imap_error('fixture server does not offer TLS')
+
+        def login(self, *_):
+            pytest.fail('credentials must not be sent without TLS')
+
+        def shutdown(self):
+            calls.append('shutdown')
+
+    monkeypatch.setattr('noah.supervisor.guard_outbound_url', lambda *_a, **_kw: (True, ''))
+    monkeypatch.setattr(imaplib, 'IMAP4', lambda *_a, **_kw: Connection())
+    cfg = dict(imap_host='fixture.example.test', imap_port=143, timeout=5,
+               use_ssl=False, address='fixture', password='fixture')
+    with pytest.raises(imap_error):
+        email_imap._imap_connect(cfg)
+    assert calls == ['starttls', 'shutdown']

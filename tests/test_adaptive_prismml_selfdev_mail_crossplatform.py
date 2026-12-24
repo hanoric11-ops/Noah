@@ -253,8 +253,9 @@ def test_yandex_imap_smtp_mail_and_preserved_keys(tmp_path, monkeypatch):
     raw_msg.set_content("Привет, это текст письма.")
 
     class _FakeIMAP:
-        def __init__(self, host, port, timeout=None):
-            pass
+        def __init__(self, host, port, timeout=None, ssl_context=None):
+            import ssl
+            assert ssl_context.check_hostname and ssl_context.verify_mode == ssl.CERT_REQUIRED
 
         def login(self, u, p):
             return ("OK", [b"Logged in"])
