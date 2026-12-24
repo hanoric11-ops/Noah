@@ -3,7 +3,7 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from scripts.check_android_qr_camera import BUTTON, DENIED, find_node
+from scripts.check_android_qr_camera import BUTTON, CANCEL, DENIED, find_node
 
 
 @pytest.mark.parametrize('attribute,value,resource', [
@@ -17,6 +17,12 @@ def test_camera_acceptance_resolves_translated_button_or_stable_system_id(attrib
     assert find_node(ET.tostring(xml, encoding='unicode'), value.rsplit('/', 1)[-1], resource=resource) == (20, 30)
     xml[0].set('enabled', 'false')
     assert find_node(ET.tostring(xml, encoding='unicode'), value.rsplit('/', 1)[-1], resource=resource) is None
+
+
+def test_camera_cancel_lookup_accepts_platform_uppercase_button_style():
+    xml = ET.Element('hierarchy')
+    ET.SubElement(xml, 'node', {'text': CANCEL.upper(), 'enabled': 'true', 'bounds': '[10,20][30,40]'})
+    assert find_node(ET.tostring(xml, encoding='unicode'), CANCEL) == (20, 30)
 
 
 def test_scanner_is_private_and_emulator_uses_real_camera_path_before_deeplink():

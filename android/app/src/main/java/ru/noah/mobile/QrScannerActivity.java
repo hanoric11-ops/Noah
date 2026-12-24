@@ -61,6 +61,7 @@ public final class QrScannerActivity extends Activity {
             layout.addView(scanner, new LinearLayout.LayoutParams(-1, 0, 1));
             Button cancel = new Button(this);
             cancel.setText("Отмена сканирования");
+            cancel.setAllCaps(false);
             cancel.setOnClickListener(v -> finish());
             layout.addView(cancel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, -2));
             scanner.getBarcodeView().addStateListener(new CameraPreview.StateListener() {

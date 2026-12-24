@@ -20,8 +20,8 @@ UI_XML = '/sdcard/noah-camera-check.xml'
 
 def find_node(xml: str, label: str, *, resource: bool = False) -> tuple[int, int] | None:
     for node in ET.fromstring(xml).iter('node'):
-        name = node.get('resource-id', '').rsplit('/', 1)[-1] if resource else node.get('text')
-        if name != label or node.get('enabled') != 'true':
+        name = node.get('resource-id', '').rsplit('/', 1)[-1] if resource else node.get('text', '').casefold()
+        if name != (label if resource else label.casefold()) or node.get('enabled') != 'true':
             continue
         match = re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', node.get('bounds', ''))
         if match:
