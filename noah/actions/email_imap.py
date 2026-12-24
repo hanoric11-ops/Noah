@@ -147,30 +147,26 @@ def _decode_mime(raw: str | None) -> str:
 def _extract_body(msg: email.message.Message, max_chars: int = 4000) -> str:
     plain_parts: list[str] = []
     html_parts: list[str] = []
-    if msg.is_multipart():
-        for part in msg.walk():
-            disp = str(part.get("Content-Disposition") or "").lower()
-            if "attachment" in disp:
-                continue
-            ctype = str(part.get_content_type() or "").lower()
-            payload = part.get_payload(decode=True)
-            if not payload:
-                continue
-            charset = part.get_content_charset() or "utf-8"
-            txt = payload.decode(charset, errors="replace")
-            if ctype == "text/plain":
-                plain_parts.append(txt)
-            elif ctype == "text/html":
-                html_parts.append(txt)
-    else:
-        payload = msg.get_payload(decode=True)
-        if payload:
-            charset = msg.get_content_charset() or "utf-8"
-            txt = payload.decode(charset, errors="replace")
-            if str(msg.get_content_type() or "").lower() == "text/html":
-                html_parts.append(txt)
-            else:
-                plain_parts.append(txt)
+    def collect(part: email.message.Message) -> None:
+        ctype = part.get_content_type()
+        if part.get_content_disposition() == "attachment" or part.get_filename() or ctype.startswith("message/"):
+            return
+        if part.is_multipart():
+            for child in part.get_payload():
+                collect(child)
+            return
+        if ctype not in ("text/plain", "text/html"):
+            return
+        payload = part.get_payload(decode=True)
+        if not payload:
+            return
+        try:
+            text = payload.decode(part.get_content_charset() or "utf-8", errors="replace")
+        except LookupError:
+            text = payload.decode("utf-8", errors="replace")
+        (plain_parts if ctype == "text/plain" else html_parts).append(text)
+
+    collect(msg)
     body = "\n".join(plain_parts).strip()
     if not body and html_parts:
         raw_html = "\n".join(html_parts)
@@ -308,7 +304,7 @@ def mail_read(msg_id: str, folder: str = "INBOX", account: str = "") -> str:
     if not (cfg["address"] and cfg["password"]):
         return _not_configured_msg(cfg)
     mid = str(msg_id or "").strip()
-    if not mid or not re.fullmatch(r"\d+", mid):
+    if not mid or not re.fullmatch(r"[0-9]+", mid):
         return "Почта: укажите числовой id письма (см. action='list')."
     fld = str(folder or "INBOX").strip() or "INBOX"
     conn = None
@@ -317,7 +313,7 @@ def mail_read(msg_id: str, folder: str = "INBOX", account: str = "") -> str:
         typ, _ = conn.select(fld, readonly=True)
         if typ != "OK":
             return f"Почта: не удалось открыть папку «{fld}»."
-        st, msg_data = conn.fetch(mid.encode("ascii"), "(RFC822)")
+        st, msg_data = conn.fetch(mid.encode("ascii"), "(BODY.PEEK[])")
         if st != "OK" or not msg_data or not isinstance(msg_data[0], tuple):
             return f"Почта: письмо id={mid} не найдено."
         msg = email.message_from_bytes(msg_data[0][1])
