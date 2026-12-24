@@ -45,6 +45,7 @@ _PACK_ROOT_FILES = (
     "README.md",
     "README.en.md",
     "requirements.txt",
+    "pytest.ini",
     "run_noah.py",
     "check_voice.py",
     "Noah.ico",

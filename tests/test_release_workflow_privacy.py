@@ -119,9 +119,9 @@ def test_windows_bundle_download_is_a_read_only_draft_gate():
     workflow = yaml.load((ROOT / 'build_exe.yml').read_text(encoding='utf-8'), Loader=yaml.BaseLoader)
     jobs = workflow['jobs']
     verify = jobs['verify_windows_download']
-    assert set(verify['needs']) == {'build', 'build_apk'}
+    assert set(verify['needs']) == {'build', 'build_apk', 'release_checkup'}
     assert verify['permissions'] == {'contents': 'read'}
-    assert 'inputs.publish_release || inputs.upload_artifacts' in verify['if']
+    assert all(f'inputs.{name}' in verify['if'] for name in ('publish_release', 'publish_prerelease', 'upload_artifacts'))
     assert "needs.build_apk.result == 'skipped'" in verify['if']
     download = verify['steps'][1]
     assert download['uses'] == './.github/actions/download-artifact'
@@ -148,5 +148,37 @@ def test_tag_only_mode_excludes_all_build_and_publish_jobs():
     assert jobs['preflight']['if'] == 'inputs.tag_preflight_only'
     assert 'permissions' not in jobs['preflight']
     assert 'scripts/check_release_tag.py' in jobs['preflight']['steps'][-1]['run']
-    for name in ('build', 'build_apk', 'verify_windows_download', 'publish_release'):
+    for name in ('build', 'build_apk', 'release_checkup', 'verify_windows_download', 'publish_release'):
         assert '!inputs.tag_preflight_only' in jobs[name]['if']
+
+
+def test_release_uses_same_revision_checkup_and_requires_explicit_pre_release():
+    def load(name):
+        return yaml.load((ROOT / name).read_text(encoding='utf-8'), Loader=yaml.BaseLoader)
+
+    checkup = load('checkup.yml')
+    assert 'workflow_call' in checkup['on'] and 'push' in checkup['on']
+    workflow = load('build_exe.yml')
+    jobs = workflow['jobs']
+    assert workflow['on']['workflow_dispatch']['inputs']['publish_prerelease']['default'] == 'false'
+    assert jobs['release_checkup']['uses'] == './.github/workflows/checkup.yml'
+    assert "needs.release_checkup.result == 'success'" in jobs['verify_windows_download']['if']
+    publish = jobs['publish_release']
+    assert 'release_checkup' in publish['needs'] and "needs.release_checkup.result == 'success'" in publish['if']
+    assert 'inputs.publish_prerelease' in jobs['build_apk']['if']
+    command = publish['steps'][-1]['run']
+    assert 'flags=(--prerelease --latest=false)' in command and 'flags=(--draft)' in command
+    assert 'test -s flat_assets/NoahMobile.apk' in command
+    assert 'DRAFT_RELEASE' in command and 'new -rc.N tag' in command
+    assert 'release_checkup' in load('build_apk.yml')['jobs']['draft-release']['needs']
+
+
+def test_checkup_discovers_smoke_coverage_and_does_not_accept_no_checks():
+    workflow = yaml.load((ROOT / 'checkup.yml').read_text(encoding='utf-8'), Loader=yaml.BaseLoader)
+    steps = workflow['jobs']['checkup']['steps']
+    ui = next(step for step in steps if 'Windows Aurora navigation' in step.get('name', ''))
+    assert '-m checkup_ui --strict-markers' in ui['run']
+    assert ui['env']['NOAH_REQUIRE_QT_SMOKE'] == '1'
+    swarm = next(step for step in steps if 'Swarm passes' in step.get('name', ''))
+    assert 'scripts/swarm_pass[0-9]*_*.py' in swarm['run'] and 'No Swarm checks discovered' in swarm['run']
+    assert 'exit "$failed"' in swarm['run']

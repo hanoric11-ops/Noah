@@ -39,8 +39,12 @@ jobs:
       run_emulator_test: ${{ inputs.run_emulator_test }}
       upload_artifacts: ${{ inputs.upload_artifacts || inputs.publish_release }}
 
+  release_checkup:
+    if: inputs.publish_release || inputs.upload_artifacts
+    uses: ./.github/workflows/checkup.yml
+
   draft-release:
-    needs: build
+    needs: [build, release_checkup]
     if: github.event_name == 'workflow_dispatch' && github.workflow == 'Build NoahMobile.apk (Android)' && inputs.publish_release
     runs-on: ubuntu-latest
     permissions:

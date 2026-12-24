@@ -26,6 +26,11 @@ on:
         required: false
         type: boolean
         default: false
+      publish_prerelease:
+        description: 'Опубликовать отдельный предрелиз с EXE и debug APK (не Latest)'
+        required: false
+        type: boolean
+        default: false
       release_tag:
         description: 'Тег релиза (например v1.0)'
         required: false
@@ -75,6 +80,10 @@ jobs:
         run: |
           python3 scripts/check_release_tag.py "$PLATFORM" "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY"
           printf 'Tag check passed for the selected checkout and objects visible to this read-only job. Nothing was created.\n' >> "$GITHUB_STEP_SUMMARY"
+
+  release_checkup:
+    if: ${{ !inputs.tag_preflight_only && (inputs.upload_artifacts || inputs.publish_release || inputs.publish_prerelease) }}
+    uses: ./.github/workflows/checkup.yml
 
   build:
     if: ${{ !inputs.tag_preflight_only }}
@@ -294,7 +303,7 @@ jobs:
             build/release-inventory.json data/release/Noah-v*-portable.zip --summary "$GITHUB_STEP_SUMMARY"
 
       - name: Артефакты при ошибке сборки
-        if: failure() && steps.checkout.outcome == 'success' && (inputs.publish_release || inputs.upload_artifacts)
+        if: failure() && steps.checkout.outcome == 'success' && (inputs.publish_release || inputs.publish_prerelease || inputs.upload_artifacts)
         continue-on-error: true
         uses: ./.github/actions/upload-artifact
         with:
@@ -316,7 +325,7 @@ jobs:
         run: echo 'Windows candidate failed. See the failed step and any explicitly requested artifacts.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Артефакты установщика, сборки Windows и Portable ZIP
-        if: inputs.publish_release || inputs.upload_artifacts
+        if: inputs.publish_release || inputs.publish_prerelease || inputs.upload_artifacts
         uses: ./.github/actions/upload-artifact
         with:
           name: Noah-release-bundle
@@ -330,19 +339,19 @@ jobs:
           if-no-files-found: error
 
   build_apk:
-    if: ${{ !inputs.tag_preflight_only && inputs.include_apk }}
+    if: ${{ !inputs.tag_preflight_only && (inputs.include_apk || inputs.publish_prerelease) }}
     uses: ./.github/workflows/build_apk_candidate.yml
     with:
       run_emulator_test: true
-      upload_artifacts: ${{ inputs.publish_release || inputs.upload_artifacts }}
+      upload_artifacts: ${{ inputs.publish_release || inputs.publish_prerelease || inputs.upload_artifacts }}
 
   verify_windows_download:
     name: Verify downloads and stage release payload without publishing
-    needs: [build, build_apk]
+    needs: [build, build_apk, release_checkup]
     if: >-
-      ${{ !cancelled() && !inputs.tag_preflight_only && needs.build.result == 'success' &&
+      ${{ !cancelled() && !inputs.tag_preflight_only && needs.build.result == 'success' && needs.release_checkup.result == 'success' &&
       (needs.build_apk.result == 'success' || needs.build_apk.result == 'skipped') &&
-      (inputs.publish_release || inputs.upload_artifacts) }}
+      (inputs.publish_release || inputs.publish_prerelease || inputs.upload_artifacts) }}
     runs-on: ubuntu-latest
     timeout-minutes: 12
     permissions:
@@ -395,8 +404,8 @@ jobs:
           printf 'Release payload staged and checksums verified; no draft created by this job.\n' >> "$GITHUB_STEP_SUMMARY"
 
   publish_release:
-    needs: [build, build_apk, verify_windows_download]
-    if: always() && !inputs.tag_preflight_only && needs.build.result == 'success' && needs.verify_windows_download.result == 'success' && (needs.build_apk.result == 'success' || needs.build_apk.result == 'skipped') && (inputs.publish_release)
+    needs: [build, build_apk, verify_windows_download, release_checkup]
+    if: always() && !inputs.tag_preflight_only && needs.build.result == 'success' && needs.verify_windows_download.result == 'success' && (needs.build_apk.result == 'success' || needs.build_apk.result == 'skipped') && needs.release_checkup.result == 'success' && (inputs.publish_release || (inputs.publish_prerelease && needs.build_apk.result == 'success'))
     runs-on: windows-latest
     permissions:
       contents: write
@@ -481,13 +490,26 @@ jobs:
           python scripts/stage_release_candidate.py "${args[@]}"
           (cd flat_assets && sha256sum --strict --check SHA256SUMS.txt)
 
-      - name: Создать черновик GitHub Release
+      - name: Create a new draft or explicit prerelease
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REL_TAG: ${{ inputs.release_tag }}
+          DRAFT_RELEASE: ${{ inputs.publish_release }}
+          PUBLIC_PREVIEW: ${{ inputs.publish_prerelease }}
         run: |
           python scripts/check_release_tag.py windows "$REL_TAG" --repo "$GITHUB_REPOSITORY"
-          gh release create "$REL_TAG" flat_assets/* --draft \
-            --target "$GITHUB_SHA" --title "$REL_TAG" \
-            --notes "Кандидат из ${GITHUB_SHA}. Не публиковать до прохождения docs/RELEASE_CHECKLIST.md."
+          if [[ "$PUBLIC_PREVIEW" == true ]]; then
+            if [[ "$DRAFT_RELEASE" == true || ! "$REL_TAG" =~ -rc\.[1-9][0-9]*$ ]]; then
+              echo 'Public preview needs only publish_prerelease=true and a new -rc.N tag.' >&2
+              exit 1
+            fi
+            test -s flat_assets/NoahMobile.apk
+            flags=(--prerelease --latest=false)
+            notes="Тестовая сборка из $GITHUB_SHA. Windows: скачайте Noah-Setup EXE или Noah-win64.zip. Android: скачайте NoahMobile.apk (debug, не для производственного распространения). Checkup, Windows smoke и Android emulator прошли. Обновление со старой версии не подтверждено. Это не стабильный v1.0."
+          else
+            flags=(--draft)
+            notes="Кандидат из $GITHUB_SHA. Не публиковать до прохождения docs/RELEASE_CHECKLIST.md."
+          fi
+          gh release create "$REL_TAG" flat_assets/* "${flags[@]}" \
+            --target "$GITHUB_SHA" --title "$REL_TAG" --notes "$notes"

@@ -401,6 +401,7 @@ def _settings_restart_phase(phase):
         assert cfg["voice"]["wake_enabled"] is False
 
 
+@pytest.mark.checkup_ui
 def test_all_settings_tabs_persist_across_process_restart(tmp_path):
     from pathlib import Path
 
@@ -469,6 +470,7 @@ def test_recommendation_probe_requires_confirmation_and_keeps_selection(panel, m
             p.cb_model.setCurrentText(original_model)
 
 
+@pytest.mark.checkup_ui
 def test_aurora_navigation_preserves_all_existing_pages(panel):
     p, _app = panel
     assert set(p._aurora_buttons) == {"chat", "tools", "settings"}
@@ -507,6 +509,7 @@ def test_aurora_navigation_preserves_all_existing_pages(panel):
     assert p._aurora_buttons["settings"].isChecked()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_uses_existing_chat_draft_and_send_route(panel):
     p, _app = panel
     p.titlebar.start_btn.click()
@@ -525,6 +528,7 @@ def test_aurora_uses_existing_chat_draft_and_send_route(panel):
     assert not p.input.text() and not p._aurora_input.text()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_does_not_send_hidden_attachments(panel, tmp_path):
     p, _app = panel
     file = tmp_path / "notes.txt"
@@ -544,6 +548,7 @@ def test_aurora_does_not_send_hidden_attachments(panel, tmp_path):
         p.input.clear()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_tools_popup_is_localized_and_can_reopen(panel):
     p, app = panel
     previous_language = p._ui_lang
@@ -567,6 +572,7 @@ def test_aurora_tools_popup_is_localized_and_can_reopen(panel):
         p._apply_ui_language(previous_language)
 
 
+@pytest.mark.checkup_ui
 def test_aurora_header_keeps_controls_at_small_window_width(panel):
     from noah.ui.theme import make_qss
 
@@ -627,6 +633,7 @@ def _aurora_restart_phase(phase, exit_route):
 
 
 @pytest.mark.parametrize("exit_route", ["window", "tray"])
+@pytest.mark.checkup_ui
 def test_aurora_panel_choices_persist_across_process_restart(tmp_path, exit_route):
     from pathlib import Path
 
@@ -642,6 +649,7 @@ def test_aurora_panel_choices_persist_across_process_restart(tmp_path, exit_rout
         assert result.returncode == 0, f"{phase}:\n{result.stdout}\n{result.stderr}"
 
 
+@pytest.mark.checkup_ui
 def test_aurora_keyboard_routes_focus_the_composer(panel):
     from PySide6.QtGui import QKeySequence, QShortcut
     from noah.i18n import tr
@@ -658,6 +666,7 @@ def test_aurora_keyboard_routes_focus_the_composer(panel):
     assert p.focusWidget() is p.input
 
 
+@pytest.mark.checkup_ui
 def test_aurora_chat_uses_real_qt_message_cards(panel):
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QColor, QTextTable
@@ -681,6 +690,7 @@ def test_aurora_chat_uses_real_qt_message_cards(panel):
     assert p._aurora_backdrop._scene_dim_target == 181
 
 
+@pytest.mark.checkup_ui
 def test_aurora_tools_directory_exposes_every_legacy_section(panel):
     p, _ = panel
     p._aurora_buttons["tools"].click()
@@ -705,6 +715,7 @@ def test_aurora_tools_directory_exposes_every_legacy_section(panel):
         search.clear()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_tools_keyboard_and_chat_history_toggle(panel):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -737,6 +748,7 @@ def test_aurora_tools_keyboard_and_chat_history_toggle(panel):
     assert not p.chat_side.isHidden()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_section_path_and_empty_search_recovery(panel):
     p, app = panel
     p.show()
@@ -759,6 +771,7 @@ def test_aurora_section_path_and_empty_search_recovery(panel):
     assert p._aurora_tools_empty_card.isHidden()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_history_search_survives_refresh_and_opens_unique_match(panel, monkeypatch):
     p, _ = panel
     rows = [{"session": "a", "title": "План поездки в Хельсинки"},
@@ -784,6 +797,7 @@ def test_aurora_history_search_survives_refresh_and_opens_unique_match(panel, mo
     assert p.recent_list.count() == 2
 
 
+@pytest.mark.checkup_ui
 def test_aurora_history_keyboard_focus_and_preference(panel, monkeypatch):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -816,6 +830,7 @@ def test_aurora_history_keyboard_focus_and_preference(panel, monkeypatch):
         assert saved[0]["ui"]["welcome_wizard_done"] is True
 
 
+@pytest.mark.checkup_ui
 def test_aurora_recent_tools_are_unique_and_do_not_affect_search(panel):
     p, _ = panel
     pages = list(p._aurora_tool_buttons)[:5]
@@ -836,6 +851,7 @@ def test_aurora_recent_tools_are_unique_and_do_not_affect_search(panel):
     assert p._aurora_recent_pages[0] == pages[4]
 
 
+@pytest.mark.checkup_ui
 def test_aurora_history_keyboard_and_selection_survive_refresh(panel):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -862,6 +878,7 @@ def test_aurora_history_keyboard_and_selection_survive_refresh(panel):
     search.clear()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_saved_history_batches_render_and_rejects_stale_sessions(panel, monkeypatch):
     p, _ = panel
     p._current_session = "active"
@@ -879,6 +896,7 @@ def test_aurora_saved_history_batches_render_and_rejects_stale_sessions(panel, m
     assert len(p._chat_records) == 80 and "Message 79" in p.chat_view.toPlainText()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_transcript_export_uses_only_open_completed_messages(panel, tmp_path, monkeypatch):
     from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
@@ -917,6 +935,7 @@ def test_aurora_transcript_export_uses_only_open_completed_messages(panel, tmp_p
     p._clear_chat()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_conversation_options_export_without_history(panel):
     from PySide6.QtWidgets import QApplication
 
@@ -949,6 +968,7 @@ def test_aurora_conversation_options_export_without_history(panel):
     p._clear_chat()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_clear_history_leaves_an_empty_non_exportable_chat(panel, monkeypatch):
     from PySide6.QtWidgets import QMessageBox
 
@@ -967,6 +987,7 @@ def test_aurora_clear_history_leaves_an_empty_non_exportable_chat(panel, monkeyp
     p._sessions_refresh.stop()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_empty_chat_is_not_a_model_reply(panel):
     p, app = panel
     p.show()
@@ -984,6 +1005,7 @@ def test_aurora_empty_chat_is_not_a_model_reply(panel):
     assert view.document().isEmpty() and view._empty_panel.isVisible()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_transcript_preserves_reading_position_during_stream(panel):
     from PySide6.QtTest import QTest
 
@@ -1019,6 +1041,7 @@ def test_aurora_transcript_preserves_reading_position_during_stream(panel):
     assert view.toPlainText() == "" and button.isHidden()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_chat_find_and_response_controls(panel):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -1080,6 +1103,7 @@ def test_aurora_chat_find_and_response_controls(panel):
     assert p._aurora_transcript_find.isHidden() and not search.text()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_catalog_shortcut_keeps_unsent_draft(panel):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -1097,6 +1121,7 @@ def test_aurora_catalog_shortcut_keeps_unsent_draft(panel):
     p.input.clear()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_profile_switch_clears_unsent_draft_and_old_history(panel, tmp_path, monkeypatch):
     from noah.ui import panel_bus_core_state_handlers_mixin as handler
 
@@ -1121,6 +1146,7 @@ def test_aurora_profile_switch_clears_unsent_draft_and_old_history(panel, tmp_pa
         p._handle_bus_profile_changed({"profile": account, "known": [account]}, "profile.changed")
 
 
+@pytest.mark.checkup_ui
 def test_aurora_compact_chat_restores_geometry_after_scale_change(panel, monkeypatch):
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QIcon, QPixmap
@@ -1148,6 +1174,7 @@ def test_aurora_compact_chat_restores_geometry_after_scale_change(panel, monkeyp
         p._reflow_aurora_chat_actions(p._chat_panel.width(), translated=True)
 
 
+@pytest.mark.checkup_ui
 def test_aurora_attachment_tray_keeps_one_draft_and_removes_files_individually(panel, tmp_path, monkeypatch):
     from PySide6.QtWidgets import QFileDialog
 
@@ -1187,6 +1214,7 @@ def test_aurora_attachment_tray_keeps_one_draft_and_removes_files_individually(p
     p.input.clear()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_tool_categories_combine_with_search_and_keep_back_context(panel):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -1224,6 +1252,7 @@ def test_aurora_tool_categories_combine_with_search_and_keep_back_context(panel)
     assert p._aurora_tools_categories.checkedId() == 0 and not search.text()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_settings_search_keyboard_and_live_appearance(panel):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -1264,6 +1293,7 @@ def test_aurora_settings_search_keyboard_and_live_appearance(panel):
     assert p._settings_highlight is None
 
 
+@pytest.mark.checkup_ui
 def test_aurora_background_is_shared_across_sections(panel):
     p, app = panel
     p.show()
@@ -1285,6 +1315,7 @@ def test_aurora_background_is_shared_across_sections(panel):
     backdrop.set_ambient_motion(True)
 
 
+@pytest.mark.checkup_ui
 def test_aurora_background_keeps_proportions_and_can_pause(panel):
     from PySide6.QtTest import QTest
     from noah.ui.panel_components import Backdrop
@@ -1312,6 +1343,7 @@ def test_aurora_background_keeps_proportions_and_can_pause(panel):
         backdrop.close()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_typography_and_controls_fit_across_languages_and_scales(panel, monkeypatch):
     from PySide6.QtCore import QPoint, QSize
     from PySide6.QtGui import QFontInfo
@@ -1373,6 +1405,7 @@ def test_aurora_typography_and_controls_fit_across_languages_and_scales(panel, m
         p._apply_ui_language(base_language)
 
 
+@pytest.mark.checkup_ui
 def test_aurora_flow_rows_center_different_controls_without_double_margins(panel):
     from PySide6.QtCore import QRect
     from PySide6.QtWidgets import QPushButton, QWidget
@@ -1394,6 +1427,7 @@ def test_aurora_flow_rows_center_different_controls_without_double_margins(panel
     assert short.geometry().center().y() == next_row.geometry().center().y()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_tools_starters_open_real_routes_and_do_not_duplicate_search_results(panel):
     p, app = panel
     p.show()
@@ -1419,6 +1453,7 @@ def test_aurora_tools_starters_open_real_routes_and_do_not_duplicate_search_resu
         p._reset_aurora_tools_search()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_settings_shortcuts_and_search_keep_simple_mode(panel):
     p, app = panel
     p.show()
@@ -1452,6 +1487,7 @@ def test_aurora_settings_shortcuts_and_search_keep_simple_mode(panel):
     assert extra.isHidden() and p._settings_revealed is None
 
 
+@pytest.mark.checkup_ui
 def test_aurora_welcome_button_keeps_rounded_geometry_at_126_percent(panel):
     from PySide6.QtCore import QSize
     from noah.ui.theme import make_qss
@@ -1489,6 +1525,7 @@ def test_aurora_welcome_button_keeps_rounded_geometry_at_126_percent(panel):
         p._resize_aurora_composer()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_tools_normalizes_labels_once_per_translation(panel, monkeypatch):
     from noah.ui import panel_shell_controls_mixin as tools
 
@@ -1516,6 +1553,7 @@ def test_aurora_tools_normalizes_labels_once_per_translation(panel, monkeypatch)
         p._reset_aurora_tools_search()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_new_chat_with_history_hidden_and_from_welcome(panel):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -1551,6 +1589,7 @@ def test_aurora_new_chat_with_history_hidden_and_from_welcome(panel):
         p.input.clear()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_followup_is_editable_and_preserves_draft_and_attachments(panel, tmp_path):
     p, app = panel
     p.show()
@@ -1578,6 +1617,7 @@ def test_aurora_followup_is_editable_and_preserves_draft_and_attachments(panel, 
         p._set_chat_followups([])
 
 
+@pytest.mark.checkup_ui
 def test_aurora_history_distinguishes_empty_filtered_and_open_conversation(panel):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -1612,6 +1652,7 @@ def test_aurora_history_distinguishes_empty_filtered_and_open_conversation(panel
     p._fill_sessions([], "")
 
 
+@pytest.mark.checkup_ui
 def test_aurora_attachment_review_keeps_draft_when_a_file_disappears(panel, tmp_path):
     p, app = panel
     p.show()
@@ -1647,6 +1688,7 @@ def test_aurora_attachment_review_keeps_draft_when_a_file_disappears(panel, tmp_
         p._clear_chat()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_artifact_preview_copies_source_and_keeps_transcript_selection(panel):
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QTextCursor
@@ -1679,6 +1721,7 @@ def test_aurora_artifact_preview_copies_source_and_keeps_transcript_selection(pa
     assert not p._last_artifact_raw and all(not button.isEnabled() for button in p._aurora_artifact_actions)
 
 
+@pytest.mark.checkup_ui
 def test_aurora_files_search_keeps_results_scoped_and_requires_explicit_smart_request(panel, tmp_path, monkeypatch):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -1738,6 +1781,7 @@ def test_aurora_files_search_keeps_results_scoped_and_requires_explicit_smart_re
     p._fs_goto("")
 
 
+@pytest.mark.checkup_ui
 def test_aurora_explorer_localizes_headers_without_resetting_navigation(panel, tmp_path, monkeypatch):
     from PySide6.QtCore import Qt
     from noah.i18n.strings import STRINGS
@@ -1780,6 +1824,7 @@ def test_aurora_explorer_localizes_headers_without_resetting_navigation(panel, t
     assert p._fs_root_dir == str(tmp_path.parent)
 
 
+@pytest.mark.checkup_ui
 def test_aurora_explorer_compact_places_menu_preserves_every_destination(panel, monkeypatch):
     from PySide6.QtWidgets import QPushButton
 
@@ -1816,6 +1861,7 @@ def test_aurora_explorer_compact_places_menu_preserves_every_destination(panel, 
         p._apply_ui_language(p.cfg.get('ui', {}).get('lang', 'ru'))
 
 
+@pytest.mark.checkup_ui
 def test_aurora_explorer_address_and_folder_history_are_keyboard_scoped(panel, tmp_path):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -1868,6 +1914,7 @@ def test_aurora_explorer_address_and_folder_history_are_keyboard_scoped(panel, t
     p._switch_page(old_page)
 
 
+@pytest.mark.checkup_ui
 def test_aurora_explorer_context_menu_copies_result_path_without_opening(panel, tmp_path):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -1904,6 +1951,7 @@ def test_aurora_explorer_context_menu_copies_result_path_without_opening(panel, 
         app.clipboard().setText(previous)
 
 
+@pytest.mark.checkup_ui
 def test_aurora_explorer_search_distinguishes_progress_empty_error_and_timeout(panel):
     p, app = panel
     p._switch_page(p.PAGE_FILES)
@@ -1941,6 +1989,7 @@ def test_aurora_explorer_search_distinguishes_progress_empty_error_and_timeout(p
     assert p._files_search_state == 'idle'
 
 
+@pytest.mark.checkup_ui
 def test_aurora_explorer_refresh_preserves_results_and_stops_polling_after_scan(panel):
     p, app = panel
     p._switch_page(p.PAGE_FILES)
@@ -1982,6 +2031,7 @@ def test_aurora_explorer_refresh_preserves_results_and_stops_polling_after_scan(
     p.files_search.clear()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_explorer_folder_scope_requires_explicit_search_and_discards_stale_results(panel, tmp_path):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -2033,6 +2083,7 @@ def test_aurora_explorer_folder_scope_requires_explicit_search_and_discards_stal
     p.files_search.clear()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_reminder_preview_keeps_draft_until_matching_confirmation(panel):
     import time
     from PySide6.QtCore import Qt
@@ -2079,6 +2130,7 @@ def test_aurora_reminder_preview_keeps_draft_until_matching_confirmation(panel):
     assert p.rem_text.text() == '' and p.remind_result.text() == p._aurora_text('remind.saved')
 
 
+@pytest.mark.checkup_ui
 def test_aurora_reminder_archive_and_selection_are_profile_scoped(panel, monkeypatch):
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QMessageBox
@@ -2120,6 +2172,7 @@ def test_aurora_reminder_archive_and_selection_are_profile_scoped(panel, monkeyp
     assert not p.remind_list.count() and not p.notify_list.count()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_reminder_compact_preview_does_not_overlap_the_editor(panel):
     from PySide6.QtCore import QPoint
 
@@ -2143,6 +2196,7 @@ def test_aurora_reminder_compact_preview_does_not_overlap_the_editor(panel):
         p.resize(previous)
 
 
+@pytest.mark.checkup_ui
 def test_aurora_reminder_editor_retains_creation_draft_and_updates_same_id(panel):
     import time
     from PySide6.QtCore import Qt
@@ -2192,6 +2246,7 @@ def test_aurora_reminder_editor_retains_creation_draft_and_updates_same_id(panel
     p._reset_reminders_for_profile()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_reminder_editor_disables_stale_snapshot_and_preserves_edits(panel):
     import time
 
@@ -2225,6 +2280,7 @@ def test_aurora_reminder_editor_disables_stale_snapshot_and_preserves_edits(pane
     assert p._reminder_editor is None and not p.remind_list.count()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_global_search_workflows(panel, monkeypatch):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -2305,6 +2361,7 @@ def test_aurora_global_search_workflows(panel, monkeypatch):
         p._apply_ui_language(original_language)
 
 
+@pytest.mark.checkup_ui
 def test_aurora_global_search_localization_and_bounds(panel):
     from noah.i18n import tr
     from noah.ui.aurora_search import match_score
@@ -2343,6 +2400,7 @@ def test_aurora_global_search_localization_and_bounds(panel):
         p._apply_ui_language(locale)
 
 
+@pytest.mark.checkup_ui
 def test_aurora_global_search_extended_routes_and_scopes(panel, monkeypatch):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -2401,6 +2459,7 @@ def test_aurora_global_search_extended_routes_and_scopes(panel, monkeypatch):
         p._apply_ui_language(original_language)
 
 
+@pytest.mark.checkup_ui
 def test_aurora_contact_book_workflow(panel, monkeypatch):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -2459,6 +2518,7 @@ def test_aurora_contact_book_workflow(panel, monkeypatch):
         p._reset_contacts_for_profile()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_project_repair_workflow(panel, monkeypatch, tmp_path):
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QMessageBox
@@ -2517,6 +2577,7 @@ def test_aurora_project_repair_workflow(panel, monkeypatch, tmp_path):
         p._reset_projects_for_profile()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_memory_workbench(panel, monkeypatch):
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QMessageBox, QInputDialog
@@ -2583,6 +2644,7 @@ def test_aurora_memory_workbench(panel, monkeypatch):
         p._apply_ui_language(locale)
 
 
+@pytest.mark.checkup_ui
 def test_aurora_pinned_sections_are_shared_by_start_and_tools_but_not_profiles(panel, monkeypatch, tmp_path):
     from PySide6.QtWidgets import QPushButton
     from noah.ui import panel_shell_controls_mixin as shell
@@ -2650,6 +2712,7 @@ def test_aurora_pinned_sections_are_shared_by_start_and_tools_but_not_profiles(p
     assert not p._aurora_pinned_pages
 
 
+@pytest.mark.checkup_ui
 def test_aurora_tools_keyboard_moves_between_results_without_accidental_open(panel):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -2675,6 +2738,7 @@ def test_aurora_tools_keyboard_moves_between_results_without_accidental_open(pan
     assert search.hasFocus()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_pinned_welcome_wraps_at_normal_and_large_ui_scales(panel, monkeypatch, tmp_path):
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QLabel
@@ -2715,6 +2779,7 @@ def test_aurora_pinned_welcome_wraps_at_normal_and_large_ui_scales(panel, monkey
         assert greeting.minimumHeight() <= natural.heightForWidth(greeting.width()) + 2
 
 
+@pytest.mark.checkup_ui
 def test_aurora_sections_return_to_origin_and_toggle_pins_without_leaving(panel, monkeypatch, tmp_path):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -2767,6 +2832,7 @@ def test_aurora_sections_return_to_origin_and_toggle_pins_without_leaving(panel,
     assert p._aurora_section_pin.isEnabled()  # unpin still works at capacity
 
 
+@pytest.mark.checkup_ui
 def test_aurora_pinned_filter_search_and_empty_state(panel, monkeypatch, tmp_path):
     from noah.ui import panel_shell_controls_mixin as shell
 
@@ -2800,6 +2866,7 @@ def test_aurora_pinned_filter_search_and_empty_state(panel, monkeypatch, tmp_pat
     assert len(p._matching_aurora_tools()) == 20
 
 
+@pytest.mark.checkup_ui
 def test_aurora_profile_pin_storage_moves_and_clears(panel, monkeypatch, tmp_path):
     from noah.ui import panel_shell_controls_mixin as shell
 
@@ -2840,6 +2907,7 @@ def test_search_agents_discards_other_profiles_delayed_rag_result(panel):
     ("QR с управлением ПК (10 мин)", {"control": True}, False),
     ("QR с управлением ПК (10 мин)", {"control": True}, True),
 ])
+@pytest.mark.checkup_ui
 def test_mobile_qr_dialog_renders_a_real_qr_pixmap(panel, monkeypatch, caption, grant, approve):
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QDialog, QLabel, QMessageBox, QPushButton
@@ -2898,6 +2966,7 @@ def test_mobile_qr_dialog_renders_a_real_qr_pixmap(panel, monkeypatch, caption, 
     assert requests[-1] == ("revoke-screen", {})
 
 
+@pytest.mark.checkup_ui
 def test_mobile_qr_windows_without_webrtc_keeps_basic_pairing_available(panel, monkeypatch):
     from PySide6.QtWidgets import QPushButton
 
@@ -2924,6 +2993,7 @@ def test_mobile_qr_windows_without_webrtc_keeps_basic_pairing_available(panel, m
             button.setToolTip(tooltip)
 
 
+@pytest.mark.checkup_ui
 def test_mobile_qr_control_from_settings_redeems_and_revokes_live_server(panel, monkeypatch, tmp_path):
     import json
     from urllib.parse import parse_qs, urlsplit
@@ -3005,6 +3075,7 @@ def test_mobile_qr_control_from_settings_redeems_and_revokes_live_server(panel, 
         server.stop()
 
 
+@pytest.mark.checkup_ui
 def test_aurora_recovered_reminder_shows_banner_and_one_archive_row(panel, tmp_path, monkeypatch):
     import time
     from types import SimpleNamespace
