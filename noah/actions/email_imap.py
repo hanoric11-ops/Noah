@@ -55,6 +55,7 @@ MAIL_PRESETS: dict[str, dict] = {
     },
 }
 
+_MAX_PREVIEW_MESSAGE_BYTES = 2 * 1024 * 1024
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 
 
@@ -361,7 +362,9 @@ def mail_list(max_results: int = 10, folder: str = "INBOX", unread_only: bool = 
         if validity is None:
             return "Почта: сервер не сообщил UIDVALIDITY; нельзя надёжно определить идентификаторы писем."
         typ, data = conn.uid("SEARCH", None, criteria)
-        if typ != "OK" or not data or not data[0]:
+        if typ != "OK":
+            return f"Почта ({fld}): сервер не выполнил поиск писем."
+        if not data or not data[0]:
             return f"Почта ({fld}): писем не найдено."
         ids = sorted({uid for item in data[0].split() if (uid := _uid_number(item))},
                      key=int, reverse=True)[:limit]
@@ -424,11 +427,17 @@ def mail_read(msg_id: str, folder: str = "INBOX", account: str = "") -> str:
             return f"Почта: не удалось открыть папку «{fld}»."
         if _uid_validity(conn) != validity:
             return "Почта: папка изменилась или выбрана другая папка; обновите список писем."
-        st, msg_data = conn.uid("FETCH", uid, "(UID BODY.PEEK[])")
+        # One extra byte tells us whether the complete message fit. Never
+        # parse an incomplete MIME message as if it were the full body.
+        fetch = f"(UID BODY.PEEK[]<0.{_MAX_PREVIEW_MESSAGE_BYTES + 1}>)"
+        st, msg_data = conn.uid("FETCH", uid, fetch)
         messages = _fetch_literals(msg_data, {uid}) if st == "OK" else {}
         if uid not in messages:
             return f"Почта: письмо id={mid} не найдено."
-        msg = email.message_from_bytes(messages[uid])
+        raw = messages[uid]
+        if len(raw) > _MAX_PREVIEW_MESSAGE_BYTES:
+            return "Почта: письмо больше 2 МиБ; откройте его в почтовом клиенте."
+        msg = email.message_from_bytes(raw)
         subj = _decode_mime(msg.get("Subject")) or "(без темы)"
         frm = _decode_mime(msg.get("From"))
         date_s = str(msg.get("Date") or "")[:40]
