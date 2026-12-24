@@ -64,7 +64,7 @@ def handle_automation(
             elif act == "wf_history":
                 msg_out = json.dumps(eng.history(limit=10), ensure_ascii=False, indent=2)
             elif act == "wf_delete":
-                ok_d = eng.delete_workflow(wf_name)
+                ok_d = ok = eng.delete_workflow(wf_name)
                 wfs = eng.list_workflows()
                 auto_extra["workflows"] = wfs
                 auto_extra["active_workflow"] = wfs[0] if wfs else None

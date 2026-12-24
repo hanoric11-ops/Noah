@@ -241,14 +241,19 @@ class WorkflowEngine:
             self._refresh()
             return [asdict(w) for w in self._data["workflows"]]
 
+    def _find_workflow(self, key: str, *, id_only: bool = False) -> WorkflowDef | None:
+        workflows = self._data["workflows"]
+        target = next((w for w in workflows if w.id.lower() == key), None)
+        if target is None and not id_only:
+            target = next((w for w in workflows if w.name.lower() == key), None)
+        return target
+
     def get_workflow(self, wf_id_or_name: str) -> dict[str, Any] | None:
         key = str(wf_id_or_name or "").strip().lower()
         with self._lock:
             self._refresh()
-            for w in self._data["workflows"]:
-                if w.id.lower() == key or w.name.lower() == key:
-                    return asdict(w)
-        return None
+            w = self._find_workflow(key)
+            return asdict(w) if w is not None else None
 
     def save_workflow(self, wf_dict: dict[str, Any]) -> dict[str, Any]:
         wf = WorkflowDef.from_dict(wf_dict)
@@ -294,45 +299,46 @@ class WorkflowEngine:
         key = str(wf_id_or_name or "").strip().lower()
         with self._lock:
             self._refresh()
-            for w in self._data["workflows"]:
-                if w.id.lower() == key or w.name.lower() == key:
-                    w.steps.append(
-                        WorkflowStep(
-                            id=uuid.uuid4().hex[:8],
-                            title=str(title or action_name or "Шаг").strip(),
-                            kind=str(kind or "action").strip().lower(),
-                            action_name=str(action_name or "").strip(),
-                            args=dict(args or {}),
-                            condition_contains=str(condition_contains or ""),
-                        )
+            w = self._find_workflow(key)
+            if w is not None:
+                w.steps.append(
+                    WorkflowStep(
+                        id=uuid.uuid4().hex[:8],
+                        title=str(title or action_name or "Шаг").strip(),
+                        kind=str(kind or "action").strip().lower(),
+                        action_name=str(action_name or "").strip(),
+                        args=dict(args or {}),
+                        condition_contains=str(condition_contains or ""),
                     )
-                    self._save()
-                    return asdict(w)
+                )
+                self._save()
+                return asdict(w)
         return None
 
     def delete_workflow(self, wf_id_or_name: str) -> bool:
         key = str(wf_id_or_name or "").strip().lower()
         with self._lock:
             self._refresh()
-            before = len(self._data["workflows"])
-            self._data["workflows"] = [
-                w for w in self._data["workflows"]
-                if w.id.lower() != key and w.name.lower() != key
-            ]
-            changed = len(self._data["workflows"]) != before
-            if changed:
-                self._save()
-            return changed
+            w = self._find_workflow(key)
+            if w is None:
+                return False
+            self._data["workflows"].remove(w)
+            prefix = f"{w.id}\0"
+            self._data["file_mtimes"] = {
+                k: v for k, v in self._data["file_mtimes"].items() if not k.startswith(prefix)
+            }
+            self._save()
+            return True
 
     def toggle_workflow(self, wf_id_or_name: str, enabled: bool | None = None) -> dict[str, Any] | None:
         key = str(wf_id_or_name or "").strip().lower()
         with self._lock:
             self._refresh()
-            for w in self._data["workflows"]:
-                if w.id.lower() == key or w.name.lower() == key:
-                    w.enabled = (not w.enabled) if enabled is None else bool(enabled)
-                    self._save()
-                    return asdict(w)
+            w = self._find_workflow(key)
+            if w is not None:
+                w.enabled = (not w.enabled) if enabled is None else bool(enabled)
+                self._save()
+                return asdict(w)
         return None
 
     def _run_step(self, step: WorkflowStep, ctx: dict[str, Any], safe_only: bool) -> tuple[bool, str]:
@@ -401,9 +407,7 @@ class WorkflowEngine:
             self._refresh()
             if self._load_error:
                 return {"ok": False, "status": "store_unavailable", "error": "Хранилище сценариев недоступно.", "step_results": []}
-            target = next((w for w in self._data["workflows"] if w.id.lower() == key), None)
-            if target is None and _expected_trigger is None:
-                target = next((w for w in self._data["workflows"] if w.name.lower() == key), None)
+            target = self._find_workflow(key, id_only=_expected_trigger is not None)
             if target is None:
                 return {"ok": False, "status": "not_found", "error": f"Сценарий «{wf_id_or_name}» не найден.", "step_results": []}
             if target.id in self._store.running:

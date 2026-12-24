@@ -275,3 +275,15 @@ def test_run_prefers_id_to_matching_name(tmp_path):
     result, = engine.poll_triggers(now_ts=4000)
     assert result['wf_id'] == 'scheduled-id'
     assert engine.run_workflow('scheduled-id')['wf_id'] == 'scheduled-id'
+
+
+def test_workflow_management_resolves_id_before_name_and_deletes_only_one(tmp_path):
+    engine = WorkflowEngine(tmp_path)
+    engine.save_workflow({'id': 'other', 'name': 'target'})
+    target = engine.save_workflow({'id': 'target', 'name': 'Named differently'})
+    assert engine.get_workflow('target') == target
+    assert engine.toggle_workflow('target', False)['id'] == 'target'
+    assert engine.add_step('target', title='Test', kind='notify')['id'] == 'target'
+    assert engine.delete_workflow('target')
+    other, = engine.list_workflows()
+    assert other['id'] == 'other' and other['enabled'] and not other['steps']
