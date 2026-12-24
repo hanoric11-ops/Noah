@@ -112,35 +112,30 @@ def poll_due_reminders(
     *,
     journal_log: Callable[..., Any],
 ) -> None:
-    """Mark due reminders complete and publish their notifications."""
-    self = core
-    if self._reminders is None or bus is None:
+    """Archive due reminders and retry publishing from the durable outbox."""
+    store = core._reminders
+    if store is None or bus is None:
         return
+    changed = False
     try:
-        due_items = self._reminders.due()
-    except Exception:
+        for reminder in store.due():
+            reminder_id = reminder["id"]
+            if store.complete_due(reminder_id, reminder["profile"]):
+                changed = True
+                journal_log("напоминания", "triggered", detail=f"#{reminder_id}")
+        for event in store.pending_notifications():
+            if core._reminders is not store or store.profile != event["profile"]:
+                break
+            archive_id = event.pop("archive_id")
+            if not bus.send({"type": "notify.show", **event}, queue_on_failure=False):
+                break
+            store.mark_notification_sent(archive_id, event["profile"])
+            changed = True
+    except Exception as exc:
+        journal_log("напоминания", "delivery_error", detail=type(exc).__name__, level="e")
+    if not changed or core._reminders is not store:
         return
-    if not due_items:
-        return
-    for reminder in due_items:
-        reminder_id = reminder.get("id")
-        reminder_text = str(reminder.get("text", "") or "").strip()
-        reminder_profile = str(reminder.get("profile", "") or "")
-        try:
-            if not self._reminders.complete_due(int(reminder_id), reminder_profile):
-                continue
-        except Exception:
-            continue
-        journal_log("напоминания", "triggered", detail=f"#{reminder_id}")
-        if self._reminders.profile != reminder_profile:
-            continue
-        bus.send({
-            "type": "notify.show",
-            "title": "Напоминание",
-            "text": reminder_text,
-            "id": reminder_id,
-            "profile": reminder_profile,
-        })
+    self = core
     try:
         bus.send({
             "type": "reminders.list",

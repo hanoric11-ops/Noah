@@ -1,0 +1,75 @@
+name: Android-PC transport
+
+on:
+  push:
+    branches: ['main', 'arena/*']
+    paths:
+      - '.github/workflows/mobile-transport.yml'
+      - '.github/actions/setup-python/**'
+      - 'android/**'
+      - 'noah/**'
+      - 'relay/**'
+      - 'requirements.txt'
+      - 'scripts/check_android_qr_pairing.py'
+      - 'tests/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-transport-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  transport:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Checkout
+        id: checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE" 2>/dev/null || true
+          if [ ! -d .git ]; then git init -q .; fi
+          URL="https://github.com/${GITHUB_REPOSITORY}.git"
+          if git remote get-url origin >/dev/null 2>&1; then git remote set-url origin "$URL"; else git remote add origin "$URL"; fi
+          auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\r\n')
+          printf '::add-mask::%s\n' "$auth"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git fetch --depth 1 origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git clean -ffdx
+          git checkout --detach --force "$GITHUB_SHA"
+      - uses: ./.github/actions/setup-python
+        with:
+          python-version: '3.12'
+      - name: Prepare Node.js 24
+        run: |
+          npm install --prefix "$RUNNER_TEMP/noah-node" --no-audit --no-fund node@24.15.0
+          node_bin="$RUNNER_TEMP/noah-node/node_modules/.bin"
+          test "$("$node_bin/node" --version)" = v24.15.0
+          echo "$node_bin" >> "$GITHUB_PATH"
+      - name: Install transport test dependencies
+        run: |
+          python -m pip install 'aiortc>=1.18,<2' 'websockets>=12' Pillow pytest
+          npm ci --prefix tests/fixtures/mobile-turn --ignore-scripts --no-audit --no-fund
+      - name: Verify LAN, TLS relay and live TURN
+        run: |
+          export NOAH_TEST_TURN_MODULE="$PWD/tests/fixtures/mobile-turn/node_modules/turn-server/index.js"
+          export NOAH_DATA_DIR="$RUNNER_TEMP/noah-mobile-transport"
+          python -m pytest -q -rs --junitxml="$RUNNER_TEMP/mobile-transport.xml" \
+            tests/test_mobile_qr_pairing.py tests/test_mobile_screen_video.py \
+            tests/test_screen_turn.py tests/test_android_qr_acceptance_script.py \
+            tests/test_stage4_remote_sync.py::test_lan_qr_session_through_tls_relay
+          python - "$RUNNER_TEMP/mobile-transport.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = list(ET.parse(sys.argv[1]).iter('testcase'))
+          skipped = [case.attrib['name'] for case in cases if case.find('skipped') is not None]
+          if not cases or skipped:
+              raise SystemExit(f'Transport checks must run without skips: {skipped}')
+          PY

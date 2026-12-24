@@ -802,8 +802,9 @@ console.log(JSON.stringify({
   motionSummary,
 }));
 """
-    r = subprocess.run([node, "--input-type=module", "-e", script],
-                       cwd=str(ROOT), capture_output=True, text=True, timeout=45)
+    # Windows CreateProcess limits command lines to 32K; this probe is larger.
+    r = subprocess.run([node, "--input-type=module", "-"], input=script,
+                       cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8", timeout=45)
     assert r.returncode == 0, f"Node probe failed:\n{r.stderr}\n{r.stdout}"
     data = json.loads(r.stdout.strip().splitlines()[-1])
 

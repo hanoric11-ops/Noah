@@ -604,6 +604,14 @@ begin
   UxOptionsPage.Values[2] := True;
 end;
 
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  { Silent installs have no interaction: keep the same defaults without
+    entering the optional custom wizard pages. Normal installs still show them. }
+  Result := WizardSilent and ((PageID = ModelsDirPage.ID) or
+    (PageID = ProfilePage.ID) or (PageID = UxOptionsPage.ID));
+end;
+
 procedure CurPageChanged(CurPageID: Integer);
 var
   CurDef: String;
@@ -691,7 +699,25 @@ def _collect_all_noah_submodules() -> list[str]:
     return sorted(set(mods))
 
 
-def prepare_build_inputs(console: bool = False) -> tuple[list[str], Path, Path]:
+_NATIVE_DLL_NAMES = ("noah_native_io.dll", "noah_native_index.dll", "noah_game_layer.dll", "noah_native_text.dll")
+
+
+def _native_binary_arguments(native_dir: Path) -> list[str]:
+    """Accept only the explicitly requested build's four native DLLs."""
+    from scripts.pack_windows_release import _linked
+
+    if not native_dir.is_dir() or _linked(native_dir):
+        raise ValueError("Native DLL directory is missing or linked.")
+    args = []
+    for name in _NATIVE_DLL_NAMES:
+        file = native_dir / name
+        if _linked(file) or not file.is_file() or not file.stat().st_size:
+            raise ValueError(f"Missing, empty or linked native DLL: {name}")
+        args.extend(("--add-binary", f"{file.resolve()}{os.pathsep}native/build"))
+    return args
+
+
+def prepare_build_inputs(console: bool = False, native_dir: Path | None = None) -> tuple[list[str], Path, Path]:
     """Подготовить артефакты и собрать команду PyInstaller (без запуска сборки)."""
     from noah import __version__ as _v
 
@@ -830,6 +856,8 @@ def prepare_build_inputs(console: bool = False) -> tuple[list[str], Path, Path]:
         if bpath.is_file():
             cmd += ["--add-data", f"bin/{bname}{os.pathsep}bin"]
 
+    if native_dir is not None:
+        cmd.extend(_native_binary_arguments(native_dir))
     cmd.append(str(launcher))
     return cmd, ver_file, cfg_default
 
@@ -852,6 +880,27 @@ def find_iscc() -> Path | None:
     return None
 
 
+def _excluded_media_files(bundle: Path) -> list[Path]:
+    from scripts.pack_windows_release import _linked, is_excluded_media_member
+
+    if _linked(bundle):
+        raise ValueError("linked build output directory")
+    result = []
+    for path in bundle.rglob('*'):
+        if _linked(path):
+            raise ValueError("linked file or directory in build output")
+        if path.is_file() and is_excluded_media_member(path.relative_to(bundle).as_posix()):
+            result.append(path)
+    return result
+
+
+def _strip_excluded_media(bundle: Path) -> int:
+    files = _excluded_media_files(bundle)
+    for path in files:
+        path.unlink()
+    return len(files)
+
+
 def compile_installer(iss_path: Path | None = None, *, require: bool = False) -> tuple[bool, str, Path | None]:
     """Скомпилировать build/Noah_Setup.iss в настоящий Noah-Setup-v<версия>.exe."""
     from noah import __version__ as _v
@@ -863,6 +912,12 @@ def compile_installer(iss_path: Path | None = None, *, require: bool = False) ->
     exe_payload = ROOT / "dist" / "Noah" / "Noah.exe"
     if not exe_payload.is_file():
         return False, f"Внутренний файл Noah.exe не найден для упаковки в инсталлятор: {exe_payload}", None
+
+    try:
+        if _excluded_media_files(exe_payload.parent):
+            return False, "В загрузочном каталоге остались исключённые медиабиблиотеки; пересоберите Noah.exe.", None
+    except (OSError, ValueError):
+        return False, "Невозможно проверить состав загрузочного каталога Windows.", None
 
     iscc = find_iscc()
     if iscc is None:
@@ -890,13 +945,17 @@ def compile_installer(iss_path: Path | None = None, *, require: bool = False) ->
     return True, f"Установщик готов: {setup_exe} ({size_mb:.1f} МБ)", setup_exe
 
 
-def build(console: bool = False, dry_run: bool = False, require_installer: bool = False) -> tuple[bool, str]:
+def build(console: bool = False, dry_run: bool = False, require_installer: bool = False,
+          native_dir: Path | None = None) -> tuple[bool, str]:
     """Сборка внутреннего exe и (при наличии Inno Setup) установочного инсталлятора."""
     launcher = ROOT / "run_noah.py"
     if not launcher.is_file():
         return False, f"Сборка: лаунчер не найден — {launcher}"
 
-    cmd, ver_file, cfg_default = prepare_build_inputs(console=console)
+    try:
+        cmd, ver_file, cfg_default = prepare_build_inputs(console=console, native_dir=native_dir)
+    except ValueError as exc:
+        return False, f"Сборка: {exc}"
     iss_path = write_installer_script()
 
     if dry_run:
@@ -940,6 +999,13 @@ def build(console: bool = False, dry_run: bool = False, require_installer: bool 
 
     exe_bytes = exe.stat().st_size if exe.exists() else 0
     bundle_dir = exe.parent
+    # PyInstaller hooks can collect native libraries even when the owning
+    # Python module is excluded. Strip only the distribution's denylisted files
+    # from this freshly generated output before either installer or ZIP sees it.
+    try:
+        excluded_media_count = _strip_excluded_media(bundle_dir)
+    except (OSError, ValueError):
+        return False, "Сборка остановлена: не удалось исключить медиабиблиотеки из каталога Windows."
     bundle_bytes = (
         sum(p.stat().st_size for p in bundle_dir.rglob("*") if p.is_file())
         if bundle_dir.is_dir()
@@ -974,6 +1040,7 @@ def build(console: bool = False, dry_run: bool = False, require_installer: bool 
         f"Сборка готова: {exe} ({size_mb:.1f} МБ).\n"
         f"{version_note} · целостность: {integrity}\n"
         f"{runtime_note}\n"
+        f"Исключено файлов медиабиблиотек: {excluded_media_count}.\n"
         f"Инсталлятор Inno Setup: {iss_path}\n"
         f"{inst_msg}\n"
         f"Запуск: Noah-Setup-v...exe (установка) или python run_noah.py в исходниках."
@@ -993,6 +1060,7 @@ def main() -> int:
                     help="скомпилировать build/Noah_Setup.iss в dist/Noah-Setup-*.exe")
     ap.add_argument("--require-installer", action="store_true",
                     help="требовать успешную компиляцию инсталлятора (для релизного CI)")
+    ap.add_argument("--native-dir", type=Path, help="bundle the four DLLs from an explicit native Release build")
     ap.add_argument("--clean", action="store_true",
                     help="очистить build/, dist/ и *.spec")
     args = ap.parse_args()
@@ -1016,6 +1084,7 @@ def main() -> int:
         console=args.console,
         dry_run=args.dry_run,
         require_installer=args.require_installer,
+        native_dir=args.native_dir,
     )
     print(report)
     return 0 if ok else 1

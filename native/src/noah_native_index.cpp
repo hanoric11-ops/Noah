@@ -260,51 +260,62 @@ MatchBlock find_longest_match(
     const std::vector<char32_t>& a,
     const std::vector<char32_t>& b,
     std::size_t alo, std::size_t ahi,
-    std::size_t blo, std::size_t bhi
+    std::size_t blo, std::size_t bhi,
+    std::vector<std::size_t>& run
 ) {
     MatchBlock best;
     if (alo >= ahi || blo >= bhi) return best;
 
-    // Length of current run of matches ending at b[j-1].
-    std::vector<std::size_t> prev(bhi - blo, 0);
-    std::vector<std::size_t> cur(bhi - blo, 0);
-
+    // Reuse one row across both recursive regions. The value overwritten at
+    // j becomes the previous diagonal at j+1. Keep ascending i/j and the
+    // strict comparison so equal-length matches retain difflib's tie order.
+    std::fill_n(run.begin(), bhi - blo, 0);
     for (std::size_t i = alo; i < ahi; ++i) {
         const char32_t ca = a[i];
-        std::fill(cur.begin(), cur.end(), 0);
+        std::size_t diagonal = 0;
         for (std::size_t j = blo; j < bhi; ++j) {
-            if (ca != b[j]) continue;
-            const std::size_t k = (i == alo || j == blo) ? 1 : (prev[j - blo - 1] + 1);
-            cur[j - blo] = k;
+            auto& cell = run[j - blo];
+            const std::size_t k = ca == b[j] ? diagonal + 1 : 0;
+            diagonal = cell;
+            cell = k;
             if (k > best.size) {
                 best.a = i + 1 - k;
                 best.b = j + 1 - k;
                 best.size = k;
             }
         }
-        prev.swap(cur);
     }
     return best;
 }
 
-std::size_t matching_blocks_sum(
+std::size_t matching_blocks_sum_region(
     const std::vector<char32_t>& a,
     const std::vector<char32_t>& b,
     std::size_t alo, std::size_t ahi,
-    std::size_t blo, std::size_t bhi
+    std::size_t blo, std::size_t bhi,
+    std::vector<std::size_t>& run
 ) {
-    const MatchBlock m = find_longest_match(a, b, alo, ahi, blo, bhi);
+    const MatchBlock m = find_longest_match(a, b, alo, ahi, blo, bhi, run);
     if (m.size == 0) return 0;
     std::size_t total = m.size;
     if (alo < m.a && blo < m.b) {
-        total += matching_blocks_sum(a, b, alo, m.a, blo, m.b);
+        total += matching_blocks_sum_region(a, b, alo, m.a, blo, m.b, run);
     }
     const std::size_t a_end = m.a + m.size;
     const std::size_t b_end = m.b + m.size;
     if (a_end < ahi && b_end < bhi) {
-        total += matching_blocks_sum(a, b, a_end, ahi, b_end, bhi);
+        total += matching_blocks_sum_region(a, b, a_end, ahi, b_end, bhi, run);
     }
     return total;
+}
+
+std::size_t matching_blocks_sum(
+    const std::vector<char32_t>& a, const std::vector<char32_t>& b,
+    std::vector<std::size_t>& run
+) {
+    if (a.empty() || b.empty()) return 0;
+    if (run.size() < b.size()) run.resize(b.size());
+    return matching_blocks_sum_region(a, b, 0, a.size(), 0, b.size(), run);
 }
 
 std::vector<char32_t> to_codepoints(const std::string_view bytes) {
@@ -381,7 +392,8 @@ NOAH_NATIVE_EXPORT double noah_index_fuzzy_ratio_utf8(
         const std::vector<char32_t> b = to_codepoints(b_view);
         const std::size_t total = a.size() + b.size();
         if (total == 0) return 1.0;
-        const std::size_t matches = matching_blocks_sum(a, b, 0, a.size(), 0, b.size());
+        std::vector<std::size_t> match_run;
+        const std::size_t matches = matching_blocks_sum(a, b, match_run);
         return 2.0 * static_cast<double>(matches) / static_cast<double>(total);
     } catch (...) {
         return -1.0;
@@ -407,6 +419,7 @@ NOAH_NATIVE_EXPORT std::int32_t noah_index_fuzzy_ratio_batch_utf8(
         const std::string_view q_view = query_utf8 ? std::string_view(query_utf8, static_cast<std::size_t>(query_bytes)) : std::string_view{};
         const std::vector<char32_t> q = to_codepoints(q_view);
         const std::size_t q_total = q.size();
+        std::vector<std::size_t> match_run;
         for (std::int32_t i = 0; i < candidate_count; ++i) {
             const std::int32_t off = offsets[i];
             const std::int32_t len = lengths[i];
@@ -421,7 +434,7 @@ NOAH_NATIVE_EXPORT std::int32_t noah_index_fuzzy_ratio_batch_utf8(
                 out_ratios[i] = 1.0;
                 continue;
             }
-            const std::size_t matches = matching_blocks_sum(q, c, 0, q.size(), 0, c.size());
+            const std::size_t matches = matching_blocks_sum(q, c, match_run);
             out_ratios[i] = 2.0 * static_cast<double>(matches) / static_cast<double>(total);
         }
         return candidate_count;
@@ -454,6 +467,7 @@ NOAH_NATIVE_EXPORT std::int32_t noah_index_fuzzy_score_batch_utf8(
     if (candidate_count == 0) return 0;
 
     try {
+        std::vector<std::size_t> match_run;
         const std::string_view query_bytes_view = query_utf8
             ? std::string_view(query_utf8, static_cast<std::size_t>(query_bytes))
             : std::string_view{};
@@ -584,7 +598,7 @@ NOAH_NATIVE_EXPORT std::int32_t noah_index_fuzzy_score_batch_utf8(
             } else {
                 cand_cp.assign(candidate_u32.begin(), candidate_u32.end());
             }
-            const std::size_t matches = matching_blocks_sum(query_cp, cand_cp, 0, query_cp.size(), 0, cand_cp.size());
+            const std::size_t matches = matching_blocks_sum(query_cp, cand_cp, match_run);
             out_ratios[index] = 2.0 * static_cast<double>(matches) / static_cast<double>(denominator);
         }
         return candidate_count;
@@ -622,6 +636,7 @@ NOAH_NATIVE_EXPORT std::int32_t noah_index_fuzzy_score_rows_utf8(
     if (row_count == 0) return 0;
 
     try {
+        std::vector<std::size_t> match_run;
         const std::string_view query_bytes_view = query_utf8
             ? std::string_view(query_utf8, static_cast<std::size_t>(query_bytes))
             : std::string_view{};
@@ -731,7 +746,7 @@ NOAH_NATIVE_EXPORT std::int32_t noah_index_fuzzy_score_rows_utf8(
             } else {
                 cand_cp.assign(candidate_u32.begin(), candidate_u32.end());
             }
-            const std::size_t matches = matching_blocks_sum(query_cp, cand_cp, 0, query_cp.size(), 0, cand_cp.size());
+            const std::size_t matches = matching_blocks_sum(query_cp, cand_cp, match_run);
             return 2.0 * static_cast<double>(matches) / static_cast<double>(denominator);
         };
 
@@ -821,6 +836,7 @@ NOAH_NATIVE_EXPORT std::int32_t noah_index_fuzzy_match_rows_utf8(
     if (row_count == 0 || limit == 0) return 0;
 
     try {
+        std::vector<std::size_t> match_run;
         const std::string_view query_bytes_view = query_utf8
             ? std::string_view(query_utf8, static_cast<std::size_t>(query_bytes))
             : std::string_view{};
@@ -922,7 +938,7 @@ NOAH_NATIVE_EXPORT std::int32_t noah_index_fuzzy_match_rows_utf8(
             } else {
                 cand_cp.assign(candidate_u32.begin(), candidate_u32.end());
             }
-            const std::size_t matches = matching_blocks_sum(query_cp, cand_cp, 0, query_cp.size(), 0, cand_cp.size());
+            const std::size_t matches = matching_blocks_sum(query_cp, cand_cp, match_run);
             return 2.0 * static_cast<double>(matches) / static_cast<double>(denominator);
         };
 

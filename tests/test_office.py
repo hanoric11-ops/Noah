@@ -117,3 +117,55 @@ def test_office_without_libs_skips_honestly(tmp_path, monkeypatch):
     assert "pip install" in out
     out = execute("office", {"action": "status"})
     assert "отсутствуют" in out
+
+
+def test_xlsx_preview_stops_reading_after_output_budget(tmp_path, monkeypatch):
+    import pytest
+
+    from noah.actions import office
+
+    openpyxl = pytest.importorskip('openpyxl')
+    book = openpyxl.Workbook()
+    book.active.title = 'Отчёт'
+    book.active.append(['Кириллица' * 20])
+    later = book.create_sheet('Не читать')
+    later.append(['later'])
+    path = tmp_path / 'report.xlsx'
+    book.save(path)
+    book.close()
+
+    opened = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    monkeypatch.setattr(openpyxl, 'load_workbook', lambda *_args, **_kwargs: opened)
+    monkeypatch.setattr(office, 'LIMIT_CHARS', 25)
+    monkeypatch.setattr(opened.worksheets[1], 'iter_rows', lambda **_: pytest.fail('read beyond budget'))
+    preview = office.office_xlsx_read(str(path))
+    assert preview.split('\n', 1)[1] == ('[Отчёт]\n  ' + 'Кириллица' * 20)[:25] + '… (обрезано)'
+    assert opened._archive.fp is None
+
+
+def test_pdf_preview_stops_extracting_pages_and_closes_file(tmp_path, monkeypatch):
+    import pytest
+
+    from noah.actions import office
+
+    pypdf = pytest.importorskip('pypdf')
+    path = tmp_path / 'report.pdf'
+    path.touch()
+    streams = []
+
+    class FirstPage:
+        def extract_text(self):
+            return 'A' * 100
+
+    class LaterPage:
+        def extract_text(self):
+            pytest.fail('extracted a page beyond the preview budget')
+
+    def reader(stream):
+        streams.append(stream)
+        return types.SimpleNamespace(pages=[FirstPage(), LaterPage()])
+
+    monkeypatch.setattr(pypdf, 'PdfReader', reader)
+    monkeypatch.setattr(office, 'LIMIT_CHARS', 20)
+    assert office.office_pdf_read(str(path)).endswith(' (2 стр.)\n' + 'A' * 20 + '\n… (обрезано)')
+    assert streams[0].closed

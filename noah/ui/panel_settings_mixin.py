@@ -123,6 +123,8 @@ class _PanelSettingsMixin:
 
         gb_voice = self._build_settings_voice_section(iv)
 
+        gb_mobile = self._build_mobile_pairing_section()
+        iv_isl.addWidget(gb_mobile)
         self._build_settings_aurora_section(iv_isl)
         self._build_settings_appearance_section(iv_isl)
 
@@ -255,25 +257,8 @@ class _PanelSettingsMixin:
         btn_pair_mobile.clicked.connect(self._copy_mobile_pairing_clicked)
         _rl_row.addWidget(self.ed_relay_node)
         _rl_row.addWidget(btn_relay_conn)
-        btn_qr_mobile = QPushButton("Подключить телефон по QR")
-        btn_qr_mobile.clicked.connect(self._show_mobile_pairing_qr)
-        btn_revoke_mobile = QPushButton("Отключить QR-телефоны")
-        btn_revoke_mobile.clicked.connect(self._revoke_mobile_pairing)
         _rl_row.addWidget(btn_pair_mobile)
         frl.addRow("ID узла / запуск:", _rl_row)
-        mobile_row = FlowLayout(margin=0, spacing=8)
-        mobile_row.addWidget(btn_qr_mobile)
-        btn_screen_mobile = QPushButton("QR с прямым эфиром (10 мин)")
-        btn_screen_mobile.clicked.connect(lambda: self._show_mobile_pairing_qr(screen=True))
-        btn_control_mobile = QPushButton("QR с управлением ПК (10 мин)")
-        btn_control_mobile.clicked.connect(lambda: self._show_mobile_pairing_qr(control=True))
-        btn_stop_screen_mobile = QPushButton("Остановить экран и управление")
-        btn_stop_screen_mobile.clicked.connect(self._revoke_mobile_screen)
-        mobile_row.addWidget(btn_screen_mobile)
-        mobile_row.addWidget(btn_control_mobile)
-        mobile_row.addWidget(btn_stop_screen_mobile)
-        mobile_row.addWidget(btn_revoke_mobile)
-        frl.addRow("Подключение телефона:", mobile_row)
         self.lbl_relay_status = QLabel("Статус релея: выключен (резерв — Telegram Bot API).")
         self.lbl_relay_status.setObjectName("pageSub")
         self.lbl_relay_status.setWordWrap(True)
@@ -397,6 +382,7 @@ class _PanelSettingsMixin:
         self._reg_i18n(self._settings_tabs, "settings.tab.access", "tab:4")
         self._settings_search_sections = []
         aliases = {
+            gb_mobile: "qr телефон смартфон андроид подключение прямой эфир управление экран phone android pairing screen control",
             gb_relay: "base url https api ключ внешний доступ relay api key funnel ssh",
             gb_bak: "резервная копия восстановление backup restore",
             gb_hosts: "сеть домен разрешения network domain allowlist whitelist",
@@ -419,6 +405,7 @@ class _PanelSettingsMixin:
             ("aurora.settings_name", "users", self.ed_user_name),
             ("aurora.settings_look", "sparkle", self.cb_aurora_motion),
             ("aurora.settings_audio", "mic", gb_voice),
+            ("aurora.settings_mobile", "phone", gb_mobile),
             ("aurora.settings_privacy", "shield", self._privacy_pause_btn),
         ))
         v.addWidget(self._settings_starters)
@@ -462,6 +449,76 @@ class _PanelSettingsMixin:
             self._refresh_models()
         self.cb_settings_simple.toggled.connect(self._schedule_settings_save)
         return w
+
+    def _build_mobile_pairing_section(self) -> QGroupBox:
+        title_key = "aurora.settings_mobile"
+        group = self._reg_i18n(QGroupBox(self._aurora_text(title_key)), title_key, "title")
+        group.setObjectName("mobilePairingSection")
+        column = QVBoxLayout(group)
+        column.setSpacing(9)
+
+        def hint(text):
+            label = QLabel(text)
+            label.setObjectName("pageSub")
+            label.setWordWrap(True)
+            column.addWidget(label)
+            return label
+
+        hint("Для первого подключения телефон и ПК должны быть в одной доверенной локальной сети. "
+             "Откройте в NoahMobile «Сканировать QR» — адрес и токен вводить не нужно.")
+        basic = QPushButton("Подключить телефон по QR")
+        basic.setObjectName("primary")
+        basic.clicked.connect(self._show_mobile_pairing_qr)
+        basic_row = FlowLayout(margin=0, spacing=8)
+        basic_row.addWidget(basic)
+        column.addLayout(basic_row)
+        hint("Обычное подключение: чат и файлы, без доступа к экрану и вводу на ПК.")
+
+        heading = QLabel("Временный доступ к экрану")
+        heading.setObjectName("groupTitle")
+        column.addWidget(heading)
+        hint("Просмотр не даёт управлять ПК. Управление мышью и клавиатурой требует отдельного "
+             "подтверждения на ПК. Доступ к экрану действует до 10 минут после подключения.")
+        screen = QPushButton("QR с прямым эфиром (10 мин)")
+        screen.setObjectName("ghost")
+        screen.clicked.connect(lambda: self._show_mobile_pairing_qr(screen=True))
+        control = QPushButton("QR с управлением ПК (10 мин)")
+        control.setObjectName("ghost")
+        control.clicked.connect(lambda: self._show_mobile_pairing_qr(control=True))
+        grants = FlowLayout(margin=0, spacing=8)
+        grants.addWidget(screen)
+        grants.addWidget(control)
+        column.addLayout(grants)
+        note = self._mobile_screen_availability_note(screen, control)
+        if note is not None:
+            column.addWidget(note)
+
+        stop = QPushButton("Остановить экран и управление")
+        stop.setObjectName("ghost")
+        stop.clicked.connect(self._revoke_mobile_screen)
+        revoke = QPushButton("Отключить QR-телефоны")
+        revoke.setObjectName("danger")
+        revoke.clicked.connect(self._revoke_mobile_pairing)
+        actions = FlowLayout(margin=0, spacing=8)
+        actions.addWidget(stop)
+        actions.addWidget(revoke)
+        column.addLayout(actions)
+        hint("Остановить экран — сохранить чат и файлы. Отключить телефоны — завершить все QR-сеансы.")
+        return group
+
+    @staticmethod
+    def _mobile_screen_availability_note(*buttons: QPushButton) -> QLabel | None:
+        from noah.remote.screen_rtc import screen_rtc_unavailable_reason
+
+        reason = screen_rtc_unavailable_reason()
+        if not reason:
+            return None
+        for button in buttons:
+            button.setEnabled(False)
+            button.setToolTip(reason)
+        note = QLabel(reason)
+        note.setWordWrap(True)
+        return note
 
     def _build_settings_starters(self, actions) -> QWidget:
         panel = QWidget()

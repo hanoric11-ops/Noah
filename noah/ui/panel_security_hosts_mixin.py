@@ -99,15 +99,25 @@ class _PanelSecurityHostsMixin:
         dialog = QDialog(self)
         dialog.setWindowTitle("Подключить телефон к Ною")
         layout = QVBoxLayout(dialog)
-        scope = ("После подключения телефон сможет переключаться на HTTPS-релей вне дома. "
-                 if result.get("via_relay") else "Этот QR работает только в локальной сети. ")
+        layout.setContentsMargins(22, 18, 22, 16)
+        layout.setSpacing(9)
+        dialog.setMinimumWidth(390)
         if result.get("control"):
-            scope += "Телефон сможет управлять мышью и вводом на ПК 10 минут. "
+            title, permission = "Управление ПК · до 10 минут", "Экран, мышь и клавиатура после подключения."
         elif result.get("screen"):
-            scope += "Телефон сможет смотреть прямой эфир первого монитора 10 минут после подключения. "
-        intro = QLabel("Откройте NoahMobile → «Сканировать QR». Для первого подключения "
-                       "телефон и ПК должны быть в одной доверенной Wi-Fi сети. "
-                       + scope + "Не пересылайте и не сохраняйте QR.")
+            title, permission = "Просмотр экрана · до 10 минут", "Только прямой эфир первого монитора, без управления."
+        else:
+            title, permission = "Подключение телефона", "Чат и файлы. Экран и управление не разрешены."
+        heading = QLabel(title)
+        heading.setObjectName("groupTitle")
+        heading.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(heading)
+        scope = QLabel(permission)
+        scope.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        scope.setWordWrap(True)
+        layout.addWidget(scope)
+        intro = QLabel("На телефоне: NoahMobile → «Сканировать QR». Для первого подключения нужна общая локальная сеть.")
+        intro.setObjectName("pageSub")
         intro.setWordWrap(True)
         layout.addWidget(intro)
         qr = QLabel()
@@ -116,10 +126,17 @@ class _PanelSecurityHostsMixin:
         qr.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(qr)
         counter = QLabel()
+        counter.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(counter)
+        hint = QLabel(("После сопряжения чат и файлы доступны через настроенный HTTPS-релей. "
+                       if result.get("via_relay") else "Этот код подключает телефон только в локальной сети. ")
+                      + "Не пересылайте и не сохраняйте QR.")
+        hint.setObjectName("pageSub")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
         close = QPushButton("Закрыть")
         close.clicked.connect(dialog.accept)
-        layout.addWidget(close)
+        layout.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
         from time import monotonic
         deadline = monotonic() + int(result.get("expires_in") or 120)
         timer = QTimer(dialog)
@@ -128,7 +145,7 @@ class _PanelSecurityHostsMixin:
         def update():
             import math
             remaining = max(0, math.ceil(deadline - monotonic()))
-            counter.setText(f"Действует: {remaining} сек." if remaining else "Код истёк. Откройте окно снова.")
+            counter.setText(f"Одноразовый код · осталось {remaining} сек." if remaining else "Код истёк. Откройте окно снова.")
             if not remaining:
                 qr.clear()
                 timer.stop()

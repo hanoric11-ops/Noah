@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "build_exe.py"
 
@@ -113,6 +115,8 @@ def test_installer_assets_disclaimer_and_prefs_integration(tmp_path, monkeypatch
         for token in (
             f"Noah-Setup-v{__version__}",
             "LicenseAcceptedRadio.Checked := False",
+            "function ShouldSkipPage(PageID: Integer): Boolean",
+            "Result := WizardSilent and",
             "ModelsDirPage",
             "ProfilePage",
             "UxOptionsPage",
@@ -278,9 +282,39 @@ def test_runtime_smoke_rejects_incomplete_packaged_catalog(tmp_path, monkeypatch
     folder.mkdir(parents=True)
     manifest = folder.parent / 'MANIFEST.md'
     manifest.write_text('- **example**\n', encoding='utf-8')
-    assert run_noah._run_smoke_check() == 1
+    report = tmp_path / "smoke.txt"
+    # A PyInstaller windowed process does not have a standard output stream.
+    with monkeypatch.context() as patch:
+        patch.setattr(run_noah.sys, "stdout", None)
+        result = run_noah._run_smoke_check(report)
+    assert result == 1
+    assert "Bundled skill catalog does not match" in report.read_text(encoding="utf-8")
     (folder / 'SKILL.md').write_text('---\nname: example\ndescription: test\n---\nBody', encoding='utf-8')
-    assert run_noah._run_smoke_check() == 0
+    assert run_noah._run_smoke_check(report) == 0
+    assert report.read_text(encoding="utf-8").startswith("SMOKE OK:")
+    from noah import native_core
+
+    with monkeypatch.context() as patch:
+        patch.setenv("NOAH_SMOKE_REQUIRE_NATIVE", "1")
+        patch.setattr(native_core, "native_status", lambda: {})
+        assert run_noah._run_smoke_check(report) == 1
+        assert "required ABI symbols did not load" in report.read_text(encoding="utf-8")
+        patch.setattr(native_core, "native_status", lambda: dict.fromkeys(
+            ("io_loaded", "index_loaded", "game_loaded", "text_loaded",
+             "index_fuzzy_ratio_batch_loaded"), True))
+        patch.setattr(native_core, "fuzzy_ratio_batch", lambda *_: [1.0, 5 / 6, 0.0])
+        assert run_noah._run_smoke_check(report) == 0
+        assert "Native C++ modules and fuzzy search: OK" in report.read_text(encoding="utf-8")
+
+    import qrcode
+
+    def unavailable(_value):
+        raise ImportError("fixture-private-detail")
+
+    monkeypatch.setattr(qrcode, "make", unavailable)
+    assert run_noah._run_smoke_check(report) == 1
+    text = report.read_text(encoding="utf-8")
+    assert "QR rendering failed: ImportError" in text and "fixture-private-detail" not in text
 
 
 def test_windows_and_source_release_ignore_build_machine_config(tmp_path, monkeypatch):
@@ -309,3 +343,44 @@ def test_windows_and_source_release_ignore_build_machine_config(tmp_path, monkey
         assert not any(name.endswith(('/local-notes.txt', '/REPOSITORY_SECURITY.md')) for name in names)
         configs = [name for name in names if name.endswith('/config.json')]
         assert len(configs) == 1 and b'PRIVATE_FIXTURE' not in zf.read(configs[0])
+
+
+def test_windows_installer_rejects_excluded_native_media_before_compiling(tmp_path, monkeypatch):
+    from scripts import build_exe
+
+    monkeypatch.setattr(build_exe, 'ROOT', tmp_path)
+    bundle = tmp_path / 'dist' / 'Noah'
+    native = bundle / '_internal' / 'PySide6'
+    native.mkdir(parents=True)
+    (bundle / 'Noah.exe').touch()
+    (native / 'Qt6Core.dll').touch()
+    codec = native / 'avcodec-61.dll'
+    codec.touch()
+    iss = tmp_path / 'Noah.iss'
+    iss.touch()
+    monkeypatch.setattr(build_exe, 'find_iscc', lambda: pytest.fail('compiler must not start'))
+    assert build_exe._excluded_media_files(bundle) == [codec]
+    ok, message, setup = build_exe.compile_installer(iss, require=True)
+    assert not ok and setup is None and 'медиабиблиотеки' in message
+    assert codec.exists()
+
+    assert build_exe._strip_excluded_media(bundle) == 1
+    assert not codec.exists() and (native / 'Qt6Core.dll').is_file()
+    assert build_exe._strip_excluded_media(bundle) == 0
+
+
+def test_native_packaging_requires_explicit_complete_bundle(tmp_path):
+    import os
+
+    import pytest
+
+    from scripts import build_exe as be
+
+    with pytest.raises(ValueError, match='noah_native_io.dll'):
+        be._native_binary_arguments(tmp_path)
+    for name in be._NATIVE_DLL_NAMES:
+        (tmp_path / name).write_bytes(b'dll fixture')
+    (tmp_path / 'unrelated.dll').touch()
+    args = be._native_binary_arguments(tmp_path)
+    assert args[::2] == ['--add-binary'] * 4
+    assert args[1::2] == [f'{tmp_path / name}{os.pathsep}native/build' for name in be._NATIVE_DLL_NAMES]

@@ -472,3 +472,18 @@ def test_fileindex_scan_rows_match_python_normalization(tmp_path):
         assert rows2 == rows
     finally:
         index.close()
+
+
+def test_native_batch_fuzzy_ratio_reuses_workspace_without_changing_ties():
+    import random
+    from noah import native_core
+
+    _ensure_built()
+    native_core.reload_native()
+    rng = random.Random(2026)
+    alphabet = 'abба🙂é'
+    candidates = ['a' * 200 + 'b', '', 'ababa', 'babab']
+    candidates += [''.join(rng.choices(alphabet, k=rng.randrange(80))) for _ in range(300)]
+    for query in ('ababa', 'babab', 'a' * 205, '🙂éбаaba'):
+        expected = [difflib.SequenceMatcher(None, query, s, autojunk=False).ratio() for s in candidates]
+        assert native_core.fuzzy_ratio_batch(query, candidates) == expected

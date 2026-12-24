@@ -22,8 +22,9 @@ class _DummyBus:
     def __init__(self):
         self.sent: list[dict] = []
 
-    def send(self, msg: dict) -> None:
+    def send(self, msg: dict, *, queue_on_failure: bool = True) -> bool:
         self.sent.append(msg)
+        return True
 
 
 def _make_core(tmp_path: Path, monkeypatch):

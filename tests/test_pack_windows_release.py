@@ -85,3 +85,24 @@ def test_verifier_rejects_duplicate_case_insensitive_entries(candidate):
         zf.writestr('Noah/NOAH.EXE', b'duplicate')
     with pytest.raises(ValueError, match='duplicate'):
         verify(output, root)
+
+
+def test_cli_keeps_rejected_member_only_in_opt_in_diagnostics(candidate, monkeypatch, capsys):
+    import sys
+    from scripts.pack_windows_release import main
+
+    _, bundle, output = candidate
+    private_name = 'PRIVATE_FIXTURE.env'
+    (bundle / private_name).write_text('PRIVATE_VALUE', encoding='utf-8')
+    report = output.with_suffix('.json')
+    monkeypatch.setattr(sys, 'argv', ['pack_windows_release.py', str(output), '--bundle', str(bundle),
+                                     '--diagnostics', str(report)])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert 'possible personal configuration' in err
+    assert private_name not in err and 'PRIVATE_VALUE' not in err
+    assert json.loads(report.read_text(encoding='utf-8'))['member'] == 'Noah/' + private_name
+    assert 'PRIVATE_VALUE' not in report.read_text(encoding='utf-8')
+    assert not output.exists()

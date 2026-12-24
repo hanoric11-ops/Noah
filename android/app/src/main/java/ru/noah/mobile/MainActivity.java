@@ -88,12 +88,13 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     private static final int REQ_FILE_CHOOSER = 43;
     private static final int REQ_TG_FILE = 44;
     private static final int REQ_AUDIO_PERM = 45;
+    private static final int REQ_QR_SCAN = 46;
 
     private static final String MODE_AUTO = "auto";
     private static final String MODE_LAN = "lan";
     private static final String MODE_RELAY = "relay";
     private static final String MODE_TG = "telegram";
-    private static final String APP_VERSION = "1.0";
+    private static final String APP_VERSION = BuildConfig.VERSION_NAME;
 
     private SharedPreferences prefs;
     private WebView web;
@@ -101,6 +102,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     private boolean ttsReady = false;
     private ValueCallback<Uri[]> fileCallback;
     private PermissionRequest pendingWebPermission;
+    private boolean qrScanInProgress;
     private final ExecutorService bg = Executors.newCachedThreadPool();
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final AtomicInteger connectEpoch = new AtomicInteger(0);
@@ -211,6 +213,17 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         Toast.makeText(this, getString(R.string.config_applied), Toast.LENGTH_SHORT).show();
         connectWithBestTransport();
         return true;
+    }
+
+    private void openQrScanner() {
+        if (qrScanInProgress || isFinishing() || isDestroyed()) return;
+        qrScanInProgress = true;
+        try {
+            startActivityForResult(new Intent(this, QrScannerActivity.class), REQ_QR_SCAN);
+        } catch (RuntimeException error) {
+            qrScanInProgress = false;
+            showSetup("Не удалось открыть сканер QR. Проверьте доступ к камере и попробуйте снова.");
+        }
     }
 
     private void confirmPairingQr(String raw) {
@@ -393,10 +406,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         btnScan.setAllCaps(false);
         btnScan.setTextColor(Color.WHITE);
         btnScan.setBackground(makeCardBg("#573EB0", "#967AF2", 14, 1));
-        btnScan.setOnClickListener(v -> new com.google.zxing.integration.android.IntentIntegrator(this)
-                .setDesiredBarcodeFormats(com.google.zxing.integration.android.IntentIntegrator.QR_CODE)
-                .setPrompt("Наведите камеру на QR на экране Ноя")
-                .setBeepEnabled(false).initiateScan());
+        btnScan.setOnClickListener(v -> openQrScanner());
         LinearLayout.LayoutParams scanParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         scanParams.topMargin = dp(12);
@@ -1427,10 +1437,16 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
 
-        com.google.zxing.integration.android.IntentResult qrResult =
-                com.google.zxing.integration.android.IntentIntegrator.parseActivityResult(requestCode, resultCode, data);
-        if (qrResult != null) {
-            if (qrResult.getContents() != null) confirmPairingQr(qrResult.getContents());
+        if (requestCode == REQ_QR_SCAN) {
+            qrScanInProgress = false;
+            if (data != null && !isFinishing() && !isDestroyed()) {
+                if (resultCode == RESULT_OK) {
+                    confirmPairingQr(data.getStringExtra(QrScannerActivity.EXTRA_QR));
+                } else {
+                    String error = data.getStringExtra(QrScannerActivity.EXTRA_ERROR);
+                    if (error != null) showSetup(error);
+                }
+            }
             return;
         }
 

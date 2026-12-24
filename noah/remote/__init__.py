@@ -800,6 +800,12 @@ input[type=text]:focus,textarea:focus,select:focus{{outline:none;border-color:va
 #quick{{display:flex;flex-wrap:wrap;gap:7px}}
 #quick button,.pill{{padding:7px 13px;border:1px solid var(--border);border-radius:18px;background:rgba(15,23,42,.92);color:var(--fg);cursor:pointer;font-size:12.5px;font-weight:500;transition:.14s}}
 #quick button:hover,.pill:hover{{border-color:rgba(56,189,248,.52);background:rgba(23,34,53,.95)}}
+#mobileScreen{{margin-top:14px;padding-top:12px;border-top:1px solid var(--border)}}
+#mobileScreenNote,#mobileScreenRevoked{{color:var(--muted);font-size:12.5px;line-height:1.45;margin-top:8px}}
+#mobileLiveVideo{{display:block;margin:10px 0 0;border-radius:12px}}
+#mobileLiveVideo.hidden{{display:none}}
+#mobileInputText{{min-width:0;flex:1}}
+#mobileScreen button:disabled{{opacity:.5;cursor:default}}
 .pill.acc{{background:linear-gradient(135deg,var(--acc),#4f46e5);color:#ffffff;border-color:rgba(103,232,249,.55);font-weight:700}}
 .pill.ok{{background:var(--ok);color:#06231a;border-color:var(--ok);font-weight:700}}
 .pill.danger{{background:#dc2626;color:#fff;border-color:#ef4444;font-weight:600}}
@@ -832,6 +838,11 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
   </div>
 </div>
 <div class="statusRow"><span class="dot"></span><div id="status">подключение…</div></div>
+<div id="pairedSessionUnavailable" class="card hidden" role="status">
+  <b>QR-сессия больше недоступна</b>
+  <p>Чтобы снова подключить чат и файлы, откройте «Сканировать QR» в NoahMobile и отсканируйте новый код с ПК.</p>
+  <button id="pairedSessionSettings" class="pill hidden" onclick="window.NoahAndroid.openSettings()">Открыть настройки подключения</button>
+</div>
 <div id="confirmBanner" class="hidden"></div>
 
 <div class="tabs">
@@ -934,9 +945,16 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
       <button class="pill" onclick="loadSyncSnapshot()">↻ Синхронизировать</button>
     </div>
     <div class="grid2" id="monGrid"></div>
+    <div id="mobileScreenRevoked" class="hidden" role="status">Доступ к экрану завершён. Чат и файлы остаются доступны.</div>
     <div id="mobileScreen" class="hidden">
-      <button class="pill acc" onclick="startMobileVideo()">▶ Прямой эфир</button>
-      <button class="pill" onclick="stopMobileVideo()">■ Остановить</button>
+      <div class="row" style="justify-content:space-between;margin-top:0">
+        <b>Экран ПК</b><span id="mobileScreenScope" class="tag base"></span>
+      </div>
+      <div class="row">
+        <button id="mobileScreenStart" class="pill acc" onclick="startMobileVideo()">▶ Прямой эфир</button>
+        <button id="mobileScreenStop" class="pill" onclick="stopMobileVideo()" disabled>■ Остановить</button>
+      </div>
+      <div id="mobileScreenNote" role="status"></div>
       <video id="mobileLiveVideo" tabindex="0" aria-label="Экран ПК" class="hidden" autoplay muted playsinline style="width:100%;aspect-ratio:16/9;background:#000"></video>
       <div id="mobileControl" class="hidden">
         <div class="row"><input id="mobileInputText" type="text" maxlength="32" aria-label="Текст для ПК" placeholder="Текст для ПК">
@@ -953,7 +971,6 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
           <button class="pill" onclick="sendMobileInput({{kind:'shortcut',name:'paste'}})">Вставить</button>
         </div>
       </div>
-      <div id="mobileScreenNote" aria-live="polite"></div>
     </div>
     <div class="row">
       <span>Профиль:</span>
@@ -1415,6 +1432,8 @@ function stopMobileVideo(message = 'Просмотр остановлен.') {{
     document.getElementById('mobileControl').classList.add('hidden');
     _lastPointer = null;
   }}
+  document.getElementById('mobileScreenStart').disabled = false;
+  document.getElementById('mobileScreenStop').disabled = true;
   document.getElementById('mobileScreenNote').textContent = message;
 }}
 async function startMobileVideo() {{
@@ -1428,6 +1447,8 @@ async function startMobileVideo() {{
   const abort = new AbortController();
   const active = {{pc:null, abort}};
   _liveVideo = active;
+  document.getElementById('mobileScreenStart').disabled = true;
+  document.getElementById('mobileScreenStop').disabled = false;
   const timer = setTimeout(() => {{
     if (_liveVideo === active && active.pc?.connectionState !== 'connected') stopMobileVideo('Не удалось подключить экран ПК.');
   }}, 18000);
@@ -1504,7 +1525,27 @@ document.addEventListener('visibilitychange', () => {{
   if (document.hidden && _liveVideo) stopMobileVideo();
 }});
 
+let _mobileAccessRequested = 0;
+let _mobileAccessApplied = 0;
+function applyMobileScreenAccess(d, request) {{
+  if (!PAIRED || typeof d.screen_allowed !== 'boolean' || request < _mobileAccessApplied) return;
+  _mobileAccessApplied = request;
+  _mobileInputAllowed = d.control_allowed === true;
+  const screen = document.getElementById('mobileScreen');
+  const revoked = document.getElementById('mobileScreenRevoked');
+  const allowed = d.screen_allowed === true;
+  if (allowed) {{
+    revoked.classList.add('hidden');
+    document.getElementById('mobileScreenScope').textContent = _mobileInputAllowed ? 'Экран и управление' : 'Только просмотр';
+  }} else if (!screen.classList.contains('hidden')) {{
+    revoked.classList.remove('hidden');
+    if (_liveVideo) stopMobileVideo();
+  }}
+  screen.classList.toggle('hidden', !allowed);
+}}
+
 async function loadSyncSnapshot() {{
+  const accessRequest = ++_mobileAccessRequested;
   try {{
     const d = await apiGet('/api/sync?session=' + encodeURIComponent(_curSession || ''));
     if (!d.ok) return;
@@ -1551,9 +1592,7 @@ async function loadSyncSnapshot() {{
     }});
 
     if (PAIRED) {{
-      _mobileInputAllowed = d.control_allowed === true;
-      document.getElementById('mobileScreen').classList.toggle('hidden', !d.screen_allowed);
-      if (!d.screen_allowed && _liveVideo) stopMobileVideo();
+      applyMobileScreenAccess(d, accessRequest);
       return;
     }}
 
@@ -2387,15 +2426,32 @@ async function requestRemoteProactive() {{
 // ---------- Устойчивый live-polling с exponential backoff ----------
 let _pollBackoffMs = 4000;
 let _pairedPollFailures = 0;
+function showPairedSessionUnavailable(unavailable) {{
+  if (!PAIRED) return;
+  const banner = document.getElementById('pairedSessionUnavailable');
+  banner.classList.toggle('hidden', !unavailable);
+  const settings = document.getElementById('pairedSessionSettings');
+  settings.classList.toggle('hidden', !window.NoahAndroid || typeof window.NoahAndroid.openSettings !== 'function');
+  const dot = document.querySelector('.dot');
+  if (dot && unavailable) dot.style.background = 'var(--bad)';
+  document.getElementById('status').textContent = unavailable ? 'QR-сессия недоступна' : 'Подключено по QR';
+}}
+
 async function pollEventsLoop() {{
   try {{
     if (!PAIRED) {{
       const c = await apiGet('/api/confirms');
       renderConfirms(c.items || []);
     }}
-    const response = await fetch('/api/events?since=' + _lastEvTs, {{headers: _authHdr()}});
+    const accessRequest = ++_mobileAccessRequested;
+    const response = await fetch('/api/events?since=' + _lastEvTs, {{headers: _authHdr(), cache: 'no-store'}});
     if (!response.ok) {{
       if (response.status < 500) {{
+        if (PAIRED && response.status === 401) {{
+          applyMobileScreenAccess({{screen_allowed:false, control_allowed:false}}, accessRequest);
+          document.getElementById('mobileScreenRevoked').classList.add('hidden');
+          showPairedSessionUnavailable(true);
+        }}
         _pairedPollFailures = 0;
         _pollBackoffMs = 16000;
         return;
@@ -2403,6 +2459,8 @@ async function pollEventsLoop() {{
       throw new Error('poll failed: ' + response.status);
     }}
     const ev = await response.json();
+    applyMobileScreenAccess(ev, accessRequest);
+    showPairedSessionUnavailable(false);
     _pairedPollFailures = 0;
     (ev.events || []).forEach(it => {{
       _lastEvTs = Math.max(_lastEvTs, Number(it.ts || 0));
@@ -2440,7 +2498,8 @@ class _Handler(BaseHTTPRequestHandler):
         tok = self.headers.get("X-Noah-Token") or ""
         q = parse_qs(parsed.query)
         mobile_token = tok or (q.get("token", [""])[0] if parsed.path == "/" else "")
-        if mobile_token and self.state.mobile_pairing.accepts(mobile_token):
+        pairing = getattr(self.state, "mobile_pairing", None)
+        if mobile_token and pairing is not None and pairing.accepts(mobile_token):
             if not mobile_route_allowed(self.command, parsed.path):
                 return False
             self._paired_mobile_token = mobile_token
@@ -2869,8 +2928,14 @@ class _Handler(BaseHTTPRequestHandler):
                 since = float(q.get("since", ["0"])[0] or 0.0)
             except ValueError:
                 since = 0.0
-            events = [] if getattr(self, "_paired_mobile_token", "") else self.state.events_since(since)
-            self._json(200, {"ok": True, "events": events})
+            mobile = getattr(self, "_paired_mobile_token", "")
+            if mobile:
+                pairing = self.state.mobile_pairing
+                self._json(200, {"ok": True, "events": [],
+                                 "screen_allowed": pairing.screen_allowed(mobile),
+                                 "control_allowed": pairing.screen_allowed(mobile, control=True)})
+            else:
+                self._json(200, {"ok": True, "events": self.state.events_since(since)})
             return
         if parsed.path == "/api/mobile-screen/ice":
             if not self._token_ok(parsed):
@@ -3281,6 +3346,10 @@ class _Handler(BaseHTTPRequestHandler):
             if control and not pairing.screen_allowed(token, control=True):
                 self._json(403, {"ok": False, "message": "Требуется отдельный QR для управления ПК."})
                 return
+            from noah.remote.screen_rtc import screen_rtc_unavailable_reason
+            if reason := screen_rtc_unavailable_reason():
+                self._json(409, {"ok": False, "message": reason})
+                return
             try:
                 answer = self.state.screen_rtc.answer(body["sdp"], self.client_address[0],
                                                       lambda: pairing.screen_allowed(token),
@@ -3307,6 +3376,13 @@ class _Handler(BaseHTTPRequestHandler):
                 self.state.mobile_pairing.revoke_all()
                 self._json(200, {"ok": True})
                 return
+            control = body.get("control") is True
+            screen = body.get("screen") is True or control
+            if screen:
+                from noah.remote.screen_rtc import screen_rtc_unavailable_reason
+                if reason := screen_rtc_unavailable_reason():
+                    self._json(409, {"ok": False, "error": reason})
+                    return
             from ipaddress import IPv4Address, IPv4Network
             networks = tuple(IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
             hosts = [host for host in lan_ip_candidates() if ":" not in host
@@ -3314,9 +3390,6 @@ class _Handler(BaseHTTPRequestHandler):
             if not hosts:
                 self._json(409, {"ok": False, "error": "Не найден LAN-адрес ПК. Подключитесь к Wi-Fi или Ethernet."})
                 return
-            screen = isinstance(body, dict) and body.get("screen") is True
-            control = isinstance(body, dict) and body.get("control") is True
-            screen = screen or control
             code, seconds = self.state.mobile_pairing.issue(screen=screen, control=control)
             fields = {"pair": code, "lan": f"{hosts[0]}:{self.server.server_port}"}
             from noah.remote.relay_client import external_api_relay_base

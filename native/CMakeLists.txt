@@ -23,3 +23,13 @@ foreach(tgt IN ITEMS noah_native_io noah_native_index noah_game_layer noah_nativ
     target_include_directories(${tgt} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
     set_target_properties(${tgt} PROPERTIES PREFIX "")
 endforeach()
+
+option(BUILD_TESTING "Build the native ABI and behavior smoke test" OFF)
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(noah_native_smoke tests/smoke.cpp)
+    target_include_directories(noah_native_smoke PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_link_libraries(noah_native_smoke PRIVATE noah_native_io noah_native_index noah_game_layer noah_native_text)
+    add_test(NAME noah_native_smoke COMMAND noah_native_smoke)
+    set_tests_properties(noah_native_smoke PROPERTIES TIMEOUT 15)
+endif()

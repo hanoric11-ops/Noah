@@ -100,7 +100,7 @@ def main() -> int:
         ui_patch = {"show_avatar": True}
         if is_offscreen:
             ui_patch["avatar_renderer"] = "qpainter"
-        with live_hub_and_core(cfg_patch={"ui": ui_patch}) as (port, _hub, core):
+        with live_hub_and_core(cfg_patch={"ui": ui_patch, "voice": {"engine": "off"}}) as (port, _hub, core):
             win = Panel(port=port)
             win.resize(1280, 820)
             win.show()
@@ -116,33 +116,36 @@ def main() -> int:
                 _pump(app, 250)
                 win.grab().save(str(art / "pass1_home.png"))
 
-                # 1. Все хаб-кнопки бокового меню + все верхние подвкладки (все 22 страницы)
+                # 1. Видимая навигация Aurora: диалог, настройки и каталог разделов.
                 def _check_all_nav():
-                    clicked = []
-                    visited_pages = set()
-                    for btn in win.nav_buttons:
-                        idx = int(btn.property("page"))
-                        QTest.mouseClick(btn, Qt.LeftButton)
+                    def click_page(button, index):
+                        assert button.isVisible() and button.isEnabled(), f"page {index}: button unavailable"
+                        QTest.mouseClick(button, Qt.LeftButton)
                         _pump(app, 60)
-                        assert win.stack.currentIndex() == idx, f"page {idx} did not activate"
-                        pg = win.stack.currentWidget()
-                        assert pg.width() >= 200 and pg.height() >= 200, f"page {idx} collapsed: {pg.size()}"
-                        clicked.append((idx, btn.property("label")))
-                        visited_pages.add(idx)
-                        for sb in list(getattr(win, "_subtab_buttons", []) or []):
-                            sidx = int(sb.property("page"))
-                            QTest.mouseClick(sb, Qt.LeftButton)
-                            _pump(app, 50)
-                            assert win.stack.currentIndex() == sidx, f"subtab {sidx} did not activate"
-                            spg = win.stack.currentWidget()
-                            assert spg.width() >= 200 and spg.height() >= 200, f"subpage {sidx} collapsed: {spg.size()}"
-                            visited_pages.add(sidx)
-                    assert len(visited_pages) == 22, f"visited only {sorted(visited_pages)}"
-                    QTest.mouseClick(win.nav_buttons[0], Qt.LeftButton)
-                    _pump(app, 60)
-                    return f"прокликано {len(clicked)} хабов и все {len(visited_pages)} страниц меню"
+                        assert win.stack.currentIndex() == index, f"page {index} did not activate"
+                        page = win.stack.currentWidget()
+                        assert page.width() >= 200 and page.height() >= 200, f"page {index} collapsed: {page.size()}"
 
-                rep.check("Клик по всем разделам боковой навигации", _check_all_nav)
+                    primary = win._aurora_buttons
+                    click_page(primary["chat"], win.PAGE_CHAT)
+                    click_page(primary["settings"], win.PAGE_SETTINGS)
+                    click_page(primary["tools"], win.PAGE_AURORA_TOOLS)
+                    expected = set(range(win.PAGE_AURORA)) - {win.PAGE_CHAT, win.PAGE_SETTINGS}
+                    assert set(win._aurora_tool_buttons) == expected
+                    for index in sorted(expected):
+                        if win.stack.currentIndex() != win.PAGE_AURORA_TOOLS:
+                            click_page(primary["tools"], win.PAGE_AURORA_TOOLS)
+                        button = win._aurora_tool_buttons[index]
+                        scroll = button.parentWidget()
+                        while scroll is not None and not isinstance(scroll, QScrollArea):
+                            scroll = scroll.parentWidget()
+                        assert scroll is not None, f"page {index}: tool is outside the scroll area"
+                        scroll.ensureWidgetVisible(button)
+                        _pump(app, 20)
+                        click_page(button, index)
+                    return f"проверено {len(expected) + 2} разделов и каталог инструментов"
+
+                rep.check("Клик по всем разделам через навигацию Aurora", _check_all_nav)
 
                 # 2. Все 12 плашек командного центра (PAGE_HOME)
                 def _check_all_home_tiles():

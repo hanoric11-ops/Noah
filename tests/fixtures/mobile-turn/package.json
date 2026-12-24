@@ -1,0 +1,8 @@
+{
+  "name": "noah-mobile-turn-test-fixture",
+  "private": true,
+  "dependencies": {
+    "lemon-tls": "0.12.2",
+    "turn-server": "0.10.0"
+  }
+}

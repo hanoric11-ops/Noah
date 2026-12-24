@@ -515,11 +515,15 @@ def _worker_stdio() -> tuple[object, object, list[object]]:
     output_stream = sys.stdout
     owned: list[object] = []
     missing = [fd for fd, stream in ((0, input_stream), (1, output_stream)) if stream is None]
-    if not missing:
-        return input_stream, output_stream, owned
+    # The parent speaks UTF-8 regardless of the inherited console code page.
+    # Read raw bytes so malformed input is rejected per line by serve().
+    if input_stream is not None:
+        input_stream = getattr(input_stream, "buffer", input_stream)
+    if output_stream is not None and hasattr(output_stream, "reconfigure"):
+        output_stream.reconfigure(encoding="utf-8", errors="strict", newline="\n")
 
     for fd in missing:
-        mode = "r" if fd == 0 else "w"
+        mode = "rb" if fd == 0 else "w"
         if os.name == "nt":
             import ctypes
             import msvcrt
@@ -535,12 +539,8 @@ def _worker_stdio() -> tuple[object, object, list[object]]:
             descriptor = msvcrt.open_osfhandle(int(handle), flags)
         else:
             descriptor = fd
-        stream = os.fdopen(
-            descriptor,
-            mode,
-            encoding="utf-8",
-            errors="replace",
-        )
+        stream = (os.fdopen(descriptor, mode) if fd == 0 else
+                  os.fdopen(descriptor, mode, encoding="utf-8", errors="strict", newline="\n"))
         owned.append(stream)
         if fd == 0:
             input_stream = stream

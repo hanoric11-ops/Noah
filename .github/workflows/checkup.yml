@@ -2,6 +2,11 @@
 name: Noah Checkup
 
 on:
+  workflow_call:
+    inputs:
+      upload_reports:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       upload_reports:
@@ -122,7 +127,7 @@ jobs:
         run: |
           echo "NOAH_DATA_DIR=$RUNNER_TEMP/noah-data" >> "$GITHUB_ENV"
           python -m pip install --upgrade pip
-          pip install -r requirements.txt || pip install requests websockets send2trash psutil mss Pillow PySide6 sounddevice numpy onnxruntime ruaccent
+          pip install -r requirements.txt || pip install requests websockets send2trash psutil mss Pillow 'qrcode>=8.2,<9' PySide6 sounddevice numpy onnxruntime ruaccent
           pip install pytest pyflakes python-docx openpyxl python-pptx pypdf
 
       - name: Windows Aurora navigation and settings persistence
@@ -132,7 +137,7 @@ jobs:
           NOAH_REQUIRE_QT_SMOKE: "1"
         run: |
           report="$RUNNER_TEMP/noah-windows-ui-smoke.xml"
-          if python -m pytest -q tests/test_panel_smoke.py -k 'aurora or all_settings_tabs_persist' --junitxml="$report"; then
+          if python -m pytest -q tests/test_panel_smoke.py -m checkup_ui --strict-markers --junitxml="$report"; then
             exit 0
           else
             status=$?
@@ -192,9 +197,16 @@ jobs:
         run: |
           mkdir -p ci_artifacts
           failed=0
-          for p in swarm_pass1_ui.py swarm_pass2_chat.py swarm_pass3_fuzz.py swarm_pass4_integrations.py swarm_pass5_contracts.py; do
+          shopt -s nullglob
+          passes=(scripts/swarm_pass[0-9]*_*.py)
+          if (( ${#passes[@]} == 0 )); then
+            echo '::error::No Swarm checks discovered.'
+            exit 1
+          fi
+          for script in "${passes[@]}"; do
+            p=${script##*/}
             echo "=== Running $p ==="
-            if python "scripts/$p" 2>&1 | tee "ci_artifacts/${p%.py}.log"; then
+            if python "$script" 2>&1 | tee "ci_artifacts/${p%.py}.log"; then
               continue
             else
               rc=$?
@@ -209,7 +221,8 @@ jobs:
         shell: bash
         run: |
           {
-            echo "## Noah Cloud Checkup (self-hosted · noah)"
+            echo "## Noah Checkup (hosted Windows)"
+            printf 'Checkout: `%s`\n' "$GITHUB_SHA"
             echo ""
             if [ -f pytest_out.txt ]; then
               echo "### Pytest"

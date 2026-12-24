@@ -9,6 +9,10 @@
 **Настольный ИИ-помощник с локальными моделями, голосом, памятью и инструментами ПК.**
 Приложение работает на Windows и Linux, Android используется как пульт. Для автономной работы нужны заранее установленные локальные движки и модели.
 
+**Готовый [тестовый предрелиз v1.0-rc.2](https://github.com/hanoric11-ops/Noah/releases/tag/v1.0-rc.2)** · [Установщик Windows (.exe)](https://github.com/hanoric11-ops/Noah/releases/download/v1.0-rc.2/Noah-Setup-v1.0.exe) · [Переносимая Windows-сборка (.zip)](https://github.com/hanoric11-ops/Noah/releases/download/v1.0-rc.2/Noah-win64.zip) · [Android 1.0.2 (.apk, debug)](https://github.com/hanoric11-ops/Noah/releases/download/v1.0-rc.2/NoahMobile.apk)
+
+EXE и APK скачиваются напрямую, без распаковки ZIP из Actions. [Контрольные суммы SHA-256](https://github.com/hanoric11-ops/Noah/releases/download/v1.0-rc.2/SHA256SUMS.txt) · [Сборка и Checkup одного коммита](https://github.com/hanoric11-ops/Noah/actions/runs/51538929116). Ниже — ссылки на стабильный v1.0.
+
 <br/>
 
 <p align="center">
@@ -31,7 +35,7 @@
   </a>
 </p>
 
-> **Кнопки выше ведут на опубликованный релиз v1.0.** Изменения этой ветки ещё не входят в эти установщики.
+> **Опубликованный v1.0:** кнопки выше ведут на установщик Windows, ZIP с исходниками (в релизе назван Portable ZIP) и APK для Android. [Контрольные суммы](https://github.com/hanoric11-ops/Noah/releases/download/v1.0/SHA256SUMS.txt). Эти файлы не содержат изменений текущей ветки.
 
 
 </div>
@@ -252,9 +256,13 @@ python .\scripts\build_exe.py
 <details>
 <summary><b>📱 Android + Удалённый доступ (VPS-релей)</b></summary>
 
-1. Установите [`NoahMobile.apk`](https://github.com/hanoric11-ops/Noah/releases/download/v1.0/NoahMobile.apk) на смартфон (Android 7.0+).
-2. На компьютере откройте вкладку **«Настройки → Мобильный пульт»** (сервер на порту `8800`) и отсканируйте QR-код / укажите адрес ПК и токен доступа в приложении.
-3. Чтобы управлять домашним компьютером через мобильный интернет без белого IP, поднимите лёгкий `relay/noah_relay.py` на любом минимальном VPS по инструкции в [`relay/README.md`](relay/README.md) (или используйте встроенный Telegram-мост).
+**Опубликованный v1.0 (Android 7.0+):** установите [APK из релиза](https://github.com/hanoric11-ops/Noah/releases/download/v1.0/NoahMobile.apk) и пользуйтесь инструкциями подключения этой версии. В ней нет нового одноразового QR-сопряжения и прямого управления, описанных ниже.
+
+**Проверка Android 1.0.2 (Android 7.0+):**
+
+1. [Скачайте `NoahMobile.apk` напрямую](https://github.com/hanoric11-ops/Noah/releases/download/v1.0-rc.2/NoahMobile.apk). Сборка может не установиться поверх APK с другой подписью. Не удаляйте своё приложение, пока не проверите, как сохранить настройки.
+2. На ПК запустите Ноя из [соответствующего коммита кандидата](https://github.com/hanoric11-ops/Noah/commit/bcabde12dabbd79e5e0ed9aaaa260897068ffac2), а не из опубликованного установщика v1.0. Подключите оба устройства к одной локальной сети. В настройках мобильного пульта на ПК нажмите **«Подключить телефон по QR»**, затем отсканируйте код и подтвердите в NoahMobile. Адрес и токен вручную вводить не нужно.
+3. Для эфира и управления выдаются отдельные временные разрешения на ПК. Для мобильной сети нужен совместимый HTTPS-релей, а для эфира и ввода вне LAN — ещё и TURN. См. [настройку релея](relay/README.md) и [приёмку на реальных устройствах](docs/ANDROID_PC_ACCEPTANCE.md). QR-сопряжение прошло в эмуляторе; физическая камера, ввод на ПК и мобильная сеть ещё не проверены.
 
 </details>
 

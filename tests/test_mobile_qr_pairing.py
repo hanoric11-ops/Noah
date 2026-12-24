@@ -1,6 +1,8 @@
 import concurrent.futures
 import http.client
 import json
+
+import pytest
 from urllib.parse import parse_qs, urlsplit
 
 from noah.remote import RemoteServer, _RemoteState
@@ -23,7 +25,8 @@ def test_pairing_rotates_expires_and_is_consumed_once():
     assert not pairing.accepts(tokens[0])
 
 
-def test_mobile_qr_loopback_has_no_owner_token_and_only_mobile_routes(monkeypatch, tmp_path):
+@pytest.mark.parametrize("windows_package", [False, True])
+def test_mobile_qr_loopback_has_no_owner_token_and_only_mobile_routes(monkeypatch, tmp_path, windows_package):
     monkeypatch.setattr("noah.remote_share.app_data_dir", lambda: tmp_path)
     monkeypatch.setattr(_RemoteState, "start", lambda self: None)
     monkeypatch.setattr(_RemoteState, "stop", lambda self: None)
@@ -48,6 +51,12 @@ def test_mobile_qr_loopback_has_no_owner_token_and_only_mobile_routes(monkeypatc
     try:
         server.start()
         assert request("/api/mobile-pairing/issue", body={})[0] == 401
+        if windows_package:
+            reason = "Screen unavailable in this Windows package"
+            monkeypatch.setattr("noah.remote.screen_rtc.screen_rtc_unavailable_reason", lambda: reason)
+            for grant in ({"screen": True}, {"control": True}):
+                status, raw = request("/api/mobile-pairing/issue", token="fixture-owner-token", body=grant)
+                assert status == 409 and json.loads(raw) == {"ok": False, "error": reason}
         status, raw = request("/api/mobile-pairing/issue", token="fixture-owner-token", body={})
         assert status == 200 and "fixture-owner-token" not in raw
         uri = urlsplit(json.loads(raw)["uri"])
@@ -79,7 +88,9 @@ def test_mobile_qr_loopback_has_no_owner_token_and_only_mobile_routes(monkeypatc
         }
         assert json.loads(request("/api/sync", token="fixture-owner-token")[1])["memory"] == "owner-only"
         server.state.push_event({"type": "notify.show", "text": "owner-only"})
-        assert json.loads(request("/api/events", token=token)[1])["events"] == []
+        assert json.loads(request("/api/events", token=token)[1]) == {
+            "ok": True, "events": [], "screen_allowed": False, "control_allowed": False,
+        }
         assert "owner-only" in request("/api/events", token="fixture-owner-token")[1]
         assert request("/api/chat", token=token, body={"text": "fixture"})[0] == 200
         for path in ("/api/keys", "/api/pairing", "/v1/models", "/api/screenshot", "/api/monitor"):
@@ -171,7 +182,16 @@ def test_paired_poll_reconnect_threshold_and_auth_failure():
 const assert = require('node:assert/strict');
 const PAIRED = true;
 const _authHdr = () => ({});
-const document = {querySelector: () => null};
+const classes = new Map();
+const document = {
+  querySelector: () => null,
+  getElementById: id => ({classList: {
+    toggle: (_name, hidden) => classes.set(id, hidden),
+    add: () => classes.set(id, true),
+  }}),
+};
+let _mobileAccessRequested = 0, accessUpdates = 0;
+function applyMobileScreenAccess(_ev, request) { assert.equal(request, _mobileAccessRequested); accessUpdates++; }
 let _lastEvTs = 0, reconnects = 0, scheduled = 0, result = 200;
 const window = {NoahAndroid: {reconnectPairedTransport: () => reconnects++}};
 function setTimeout(_fn, _delay) { scheduled++; }
@@ -195,9 +215,12 @@ let _pollBackoffMs = 4000;
   assert.equal(reconnects, 1);
   result = 401;
   await pollEventsLoop();
+  assert.equal(classes.get('pairedSessionUnavailable'), false);
   await pollEventsLoop();
   assert.equal(reconnects, 1);
   assert.equal(scheduled, 7);
+  assert.equal(accessUpdates, 3);
+  assert.equal(classes.get('pairedSessionUnavailable'), false);
 })().catch(e => { console.error(e); process.exitCode = 1; });
 '''
     subprocess.run([node, "-e", harness], check=True, capture_output=True, text=True)

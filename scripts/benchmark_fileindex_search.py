@@ -29,6 +29,8 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rows", type=int, default=50_000,
                         help="synthetic index row count (default: 50000)")
+    parser.add_argument("--scope", choices=("outside", "inside", "mixed"), default="outside",
+                        help="whether synthetic rows are in the configured search roots")
     parser.add_argument("--query", default=DEFAULT_QUERY,
                         help="alphabetic query with no direct match (default: %(default)s)")
     parser.add_argument("--iterations", type=int, default=1,
@@ -79,12 +81,16 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     with tempfile.TemporaryDirectory(prefix="noah-fileindex-search-") as temp_dir:
-        index = FileIndex(Path(temp_dir) / "search.db", cfg={"index_enabled": False})
+        base = Path(temp_dir)
+        roots = [base / f"allowed-{n:02d}" for n in range(10)]
+        index = FileIndex(base / "search.db", cfg={"index_enabled": False, "index_roots": roots})
         try:
             rows = []
             for row_id in range(args.rows):
                 name = f"documento_{row_id:06d}.txt"
-                parent = f"/synthetic/docs-{row_id % 100:03d}"
+                allowed = args.scope == "inside" or (args.scope == "mixed" and row_id % 2 == 0)
+                root = roots[row_id % len(roots)] if allowed else base / "outside"
+                parent = str(root / f"docs-{row_id % 100:03d}")
                 rows.append((
                     f"{parent}/{name}", name, name.lower(), ".txt",
                     parent, parent.lower(), 128, float(row_id),
@@ -104,7 +110,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             print("FileIndex fuzzy name-search benchmark (synthetic SQLite data)")
             print(
-                f"rows={args.rows}, query={query!r}, results={result_count}, "
+                f"rows={args.rows}, scope={args.scope}, query={query!r}, results={result_count}, "
                 f"iterations/repeat={args.iterations}, repeats={args.repeats}, "
                 f"warmup={args.warmup}"
             )

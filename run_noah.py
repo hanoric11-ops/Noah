@@ -648,7 +648,7 @@ def _release_single_instance(lp: "_Path | None") -> None:
         pass
 
 
-def _run_smoke_check() -> int:
+def _run_smoke_check(report: _Path | None = None) -> int:
     """Быстрая самопроверка собранного Noah.exe (импорты, ресурсы _MEIPASS, версия)."""
     import importlib
     from noah import RESOURCE_DIR
@@ -700,17 +700,54 @@ def _run_smoke_check() -> int:
                 catalog_errors.append(f"Invalid skill: {name}")
     except Exception as exc:
         catalog_errors.append(f"Catalog check failed: {exc}")
-    if missing_mods or missing_res or catalog_errors:
-        print("SMOKE FAIL")
-        if missing_mods:
-            print("Missing modules:", "; ".join(missing_mods))
-        if missing_res:
-            print("Missing resources:", "; ".join(missing_res))
-        if catalog_errors:
-            print("Catalog errors:", "; ".join(catalog_errors))
-        return 1
-    print(f"SMOKE OK: Noah v{_NOAH_VERSION}")
-    return 0
+    qr_error = ""
+    try:
+        from io import BytesIO
+        import qrcode
+
+        image = BytesIO()
+        qrcode.make("noah-smoke-check").save(image, format="PNG")
+        if not image.getvalue().startswith(b"\x89PNG\r\n\x1a\n"):
+            qr_error = "QR renderer did not produce a PNG"
+    except Exception as exc:
+        qr_error = f"QR rendering failed: {type(exc).__name__}"
+    native_error = ""
+    native_required = os.environ.get("NOAH_SMOKE_REQUIRE_NATIVE") == "1"
+    if native_required:
+        try:
+            from noah import native_core
+
+            required_native = ("io_loaded", "index_loaded", "game_loaded", "text_loaded",
+                               "index_fuzzy_ratio_batch_loaded")
+            native_status = native_core.native_status()
+            if not all(native_status.get(name) for name in required_native):
+                native_error = "Packaged C++ libraries or required ABI symbols did not load"
+            elif native_core.fuzzy_ratio_batch("report", ["report", "reprot", "xyz"]) != [1.0, 5 / 6, 0.0]:
+                native_error = "Packaged C++ fuzzy search failed the reference cases"
+        except Exception as exc:
+            native_error = f"Packaged C++ check failed: {type(exc).__name__}"
+    failed = bool(missing_mods or missing_res or catalog_errors or qr_error or native_error)
+    lines = ["SMOKE FAIL" if failed else f"SMOKE OK: Noah v{_NOAH_VERSION}"]
+    if missing_mods:
+        lines.append("Missing modules: " + "; ".join(missing_mods))
+    if missing_res:
+        lines.append("Missing resources: " + "; ".join(missing_res))
+    if catalog_errors:
+        lines.append("Catalog errors: " + "; ".join(catalog_errors))
+    if qr_error:
+        lines.append(qr_error)
+    if native_error:
+        lines.append(native_error)
+    elif native_required:
+        lines.append("Native C++ modules and fuzzy search: OK")
+    text = "\n".join(lines) + "\n"
+    if report is not None:
+        # PyInstaller's windowed bootloader can leave sys.stdout unset even
+        # when the parent has redirected output. Return evidence via a file.
+        report.write_text(text, encoding="utf-8")
+    if sys.stdout is not None:
+        print(text, end="")
+    return int(failed)
 
 
 def main() -> None:
@@ -728,13 +765,16 @@ def main() -> None:
     parser.add_argument("--hidden", action="store_true", help="скрытый старт: панель спрятана, Ной в трее")
     parser.add_argument("--version", action="store_true", help="показать версию Ной и выйти")
     parser.add_argument("--smoke-check", action="store_true", help="проверить импорты и встроенные ресурсы и выйти")
+    parser.add_argument("--smoke-report", type=_Path, help="записать результат --smoke-check в UTF-8 файл")
     args = parser.parse_args()
+    if args.smoke_report is not None and not args.smoke_check:
+        parser.error("--smoke-report requires --smoke-check")
 
     if args.version:
         print(f"Noah v{_NOAH_VERSION}")
         sys.exit(0)
     if args.smoke_check:
-        sys.exit(_run_smoke_check())
+        sys.exit(_run_smoke_check(args.smoke_report))
 
     # ─── v0.9.17: чёрный ящик включается ДО всего остального.
     journal.install_excepthook()

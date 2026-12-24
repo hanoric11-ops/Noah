@@ -28,7 +28,11 @@ def test_release_inventory_rejects_unsafe_or_case_duplicate_zip_paths(tmp_path, 
     path = tmp_path / 'unsafe.apk'
     with zipfile.ZipFile(path, 'w') as zf:
         zf.writestr('a.dll', 'test')
-        zf.writestr(name, 'test')
+        # ZipInfo normalizes backslashes on Windows before writing. Preserve the
+        # malformed member name verbatim so every platform tests the same bytes.
+        member = zipfile.ZipInfo(name)
+        member.filename = name
+        zf.writestr(member, 'test')
     with pytest.raises(ValueError, match='archive member'):
         inventory(path)
 

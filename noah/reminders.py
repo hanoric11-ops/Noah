@@ -287,6 +287,11 @@ class ReminderStore:
                 profile TEXT
             )
         """)
+        cols = [r[1] for r in self._conn.execute("PRAGMA table_info(notifications)")]
+        if "pending_reminder_id" not in cols:
+            self._conn.execute("ALTER TABLE notifications ADD COLUMN pending_reminder_id INTEGER")
+        self._conn.execute("CREATE INDEX IF NOT EXISTS notifications_pending "
+                           "ON notifications (profile, id) WHERE pending_reminder_id IS NOT NULL")
         self._conn.commit()
 
     def add(self, text: str, due_ts: float) -> int:
@@ -334,11 +339,28 @@ class ReminderStore:
             if not cur.rowcount:
                 return False
             self._conn.execute(
-                "INSERT INTO notifications (ts, title, text, profile) "
-                "SELECT ?, ?, text, profile FROM reminders WHERE id = ? AND profile = ?",
+                "INSERT INTO notifications (ts, title, text, profile, pending_reminder_id) "
+                "SELECT ?, ?, text, profile, id FROM reminders WHERE id = ? AND profile = ?",
                 (now, "Напоминание", int(reminder_id), profile),
             )
             return True
+
+    def pending_notifications(self, limit: int = 20) -> list[dict]:
+        """Read this profile's durable reminder outbox in arrival order."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, title, text, profile, pending_reminder_id FROM notifications "
+                "WHERE profile = ? AND pending_reminder_id IS NOT NULL ORDER BY id LIMIT ?",
+                (self.profile, int(limit)),
+            ).fetchall()
+        return [dict(zip(("archive_id", "title", "text", "profile", "id"), row)) for row in rows]
+
+    def mark_notification_sent(self, archive_id: int, profile: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE notifications SET pending_reminder_id = NULL WHERE id = ? AND profile = ?",
+                (archive_id, profile),
+            )
 
     def update_pending(self, reminder_id: int, text: str, due_ts: float, *, profile: str,
                        expected_text: str, expected_due_ts: float) -> bool:
