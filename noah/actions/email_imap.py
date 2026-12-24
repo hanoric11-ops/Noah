@@ -251,6 +251,19 @@ def mail_status(account: str = "") -> str:
                 pass
 
 
+def _uid_number(raw: object) -> str | None:
+    if isinstance(raw, bytes):
+        raw = raw.decode("ascii", errors="replace")
+    if isinstance(raw, str) and re.fullmatch(r"[1-9][0-9]{0,9}", raw) and int(raw) <= 4294967295:
+        return raw
+    return None
+
+
+def _uid_validity(conn: imaplib.IMAP4) -> str | None:
+    _, values = conn.response("UIDVALIDITY")
+    return _uid_number(values[0]) if values else None
+
+
 def mail_list(max_results: int = 10, folder: str = "INBOX", unread_only: bool = False,
               account: str = "") -> str:
     """Список последних писем из папки по IMAP (safe)."""
@@ -268,20 +281,26 @@ def mail_list(max_results: int = 10, folder: str = "INBOX", unread_only: bool = 
         typ, _ = conn.select(fld, readonly=True)
         if typ != "OK":
             return f"Почта: не удалось открыть папку «{fld}»."
-        typ, data = conn.search(None, criteria)
+        validity = _uid_validity(conn)
+        if validity is None:
+            return "Почта: сервер не сообщил UIDVALIDITY; нельзя надёжно определить идентификаторы писем."
+        typ, data = conn.uid("SEARCH", None, criteria)
         if typ != "OK" or not data or not data[0]:
             return f"Почта ({fld}): писем не найдено."
         ids = data[0].split()[-limit:]
         rows: list[str] = []
         for msg_id in reversed(ids):
-            st, msg_data = conn.fetch(msg_id, "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])")
+            uid = _uid_number(msg_id)
+            if uid is None:
+                continue
+            st, msg_data = conn.uid("FETCH", uid, "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])")
             if st != "OK" or not msg_data or not isinstance(msg_data[0], tuple):
                 continue
             hdr = email.message_from_bytes(msg_data[0][1])
             subj = _decode_mime(hdr.get("Subject")) or "(без темы)"
             frm = _decode_mime(hdr.get("From"))
             date_s = str(hdr.get("Date") or "")[:32]
-            sid = msg_id.decode("ascii", errors="ignore")
+            sid = f"{validity}:{uid}"
             rows.append(f"• id={sid} | От: {frm[:60]} | Тема: {subj[:90]} ({date_s})")
         if not rows:
             return f"Почта ({fld}): не удалось прочитать заголовки."
@@ -304,8 +323,9 @@ def mail_read(msg_id: str, folder: str = "INBOX", account: str = "") -> str:
     if not (cfg["address"] and cfg["password"]):
         return _not_configured_msg(cfg)
     mid = str(msg_id or "").strip()
-    if not mid or not re.fullmatch(r"[0-9]+", mid):
-        return "Почта: укажите числовой id письма (см. action='list')."
+    validity, sep, uid = mid.partition(":")
+    if not sep or not _uid_number(validity) or not _uid_number(uid):
+        return "Почта: скопируйте полный id письма из нового списка (формат UIDVALIDITY:UID)."
     fld = str(folder or "INBOX").strip() or "INBOX"
     conn = None
     try:
@@ -313,7 +333,9 @@ def mail_read(msg_id: str, folder: str = "INBOX", account: str = "") -> str:
         typ, _ = conn.select(fld, readonly=True)
         if typ != "OK":
             return f"Почта: не удалось открыть папку «{fld}»."
-        st, msg_data = conn.fetch(mid.encode("ascii"), "(BODY.PEEK[])")
+        if _uid_validity(conn) != validity:
+            return "Почта: папка изменилась или выбрана другая папка; обновите список писем."
+        st, msg_data = conn.uid("FETCH", uid, "(BODY.PEEK[])")
         if st != "OK" or not msg_data or not isinstance(msg_data[0], tuple):
             return f"Почта: письмо id={mid} не найдено."
         msg = email.message_from_bytes(msg_data[0][1])
@@ -423,7 +445,7 @@ register(Action(
             "to": {"type": "string", "description": "Адрес получателя (для send)."},
             "subject": {"type": "string", "description": "Тема письма (для send)."},
             "text": {"type": "string", "description": "Текст письма (для send)."},
-            "msg_id": {"type": "string", "description": "ID письма (для read)."},
+            "msg_id": {"type": "string", "description": "Полный id из list (UIDVALIDITY:UID); используйте тот же аккаунт и папку."},
             "folder": {"type": "string", "description": "Папка IMAP (по умолчанию INBOX)."},
             "max_results": {"type": "integer", "description": "Сколько писем показать (для list)."},
             "unread_only": {"type": "boolean", "description": "Только непрочитанные (для list)."},
