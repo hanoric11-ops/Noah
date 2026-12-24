@@ -113,3 +113,21 @@ def test_android_artifact_roundtrip_is_read_only_and_can_be_skipped():
     assert 'verify android' in verify['run'] and 'apksigner' in verify['run']
     for action in ROOT.parent.glob('actions/*/action.yml'):
         assert yaml.load(action.read_text(encoding='utf-8'), Loader=yaml.BaseLoader)['runs']['using'] == 'node24'
+
+
+def test_windows_bundle_download_is_a_read_only_draft_gate():
+    workflow = yaml.load((ROOT / 'build_exe.yml').read_text(encoding='utf-8'), Loader=yaml.BaseLoader)
+    jobs = workflow['jobs']
+    verify = jobs['verify_windows_download']
+    assert verify['needs'] == 'build'
+    assert verify['permissions'] == {'contents': 'read'}
+    assert verify['if'] == 'inputs.publish_release || inputs.upload_artifacts'
+    download = verify['steps'][1]
+    assert download['uses'] == './.github/actions/download-artifact'
+    assert download['with']['name'] == 'Noah-release-bundle'
+    final = verify['steps'][2]
+    assert final['env']['CANDIDATE_DIR'] == download['with']['path']
+    assert all(script in final['run'] for script in ('verify_windows_candidate_bundle.py',
+                                                    'pack_windows_release.py', 'verify_source_release.py'))
+    assert 'verify_windows_download' in jobs['publish_release']['needs']
+    assert "needs.verify_windows_download.result == 'success'" in jobs['publish_release']['if']

@@ -99,7 +99,7 @@ jobs:
             GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git fetch --depth 1 origin "$GITHUB_SHA"
           test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
           git clean -ffdx
-          git checkout --detach --force "$GITHUB_SHA"
+          git -c core.autocrlf=false checkout --detach --force "$GITHUB_SHA"
 
       - name: Prepare Python 3.12 with uv (Windows)
         if: runner.os == 'Windows'
@@ -301,9 +301,46 @@ jobs:
       run_emulator_test: true
       upload_artifacts: ${{ inputs.publish_release || inputs.upload_artifacts }}
 
+  verify_windows_download:
+    name: Verify downloaded Windows candidate
+    needs: build
+    if: inputs.publish_release || inputs.upload_artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout verified revision
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git init -q
+          auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\r\n')
+          printf '::add-mask::%s\n' "$auth"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git fetch --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
+      - name: Download the Windows release bundle
+        uses: ./.github/actions/download-artifact
+        with:
+          name: Noah-release-bundle
+          path: ${{ runner.temp }}/noah-windows-candidate
+      - name: Verify downloaded layout, manifest and ZIP contents
+        env:
+          CANDIDATE_DIR: ${{ runner.temp }}/noah-windows-candidate
+        run: |
+          python3 scripts/verify_windows_candidate_bundle.py "$CANDIDATE_DIR"
+          python3 scripts/pack_windows_release.py "$CANDIDATE_DIR/dist/Noah-win64.zip"
+          python3 scripts/verify_source_release.py "$CANDIDATE_DIR"/data/release/Noah-v*-portable.zip
+          printf 'Downloaded Windows bundle: layout, manifest and both ZIPs verified.\n' >> "$GITHUB_STEP_SUMMARY"
+
   publish_release:
-    needs: [build, build_apk]
-    if: always() && needs.build.result == 'success' && (needs.build_apk.result == 'success' || needs.build_apk.result == 'skipped') && (inputs.publish_release)
+    needs: [build, build_apk, verify_windows_download]
+    if: always() && needs.build.result == 'success' && needs.verify_windows_download.result == 'success' && (needs.build_apk.result == 'success' || needs.build_apk.result == 'skipped') && (inputs.publish_release)
     runs-on: windows-latest
     permissions:
       contents: write
