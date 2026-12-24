@@ -296,3 +296,30 @@ def test_n8n_status_reports_managed_process_exit(monkeypatch):
     status = n8n.detect_n8n()
     assert not status['managed_running'] and status['managed_exit_code'] == 7
     assert 'завершился (код 7)' in n8n.format_n8n_status(status)
+
+
+def test_automation_panel_lists_all_workflows_and_reads_execution_status(monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    from noah.core_handlers.automation import handle_automation
+
+    requests, events = [], []
+
+    def api(_cfg, path, *, params):
+        requests.append((path, params))
+        if path.endswith('/workflows'):
+            return 200, json.dumps({'data': [{'id': 'wf1', 'name': 'Draft', 'active': False},
+                                             {'id': 'wf2', 'name': 'Running', 'active': True}]})
+        return 200, json.dumps({'data': [{'id': 'ex1', 'status': 'success', 'data': 'fixture-private'}]})
+
+    monkeypatch.setattr(n8n, '_api', api)
+    bus = SimpleNamespace(send=events.append)
+    handle_automation(None, bus, {'action': 'workflows'}, 'automation.action')
+    assert 'Draft' in events[-1]['message'] and 'Running' in events[-1]['message']
+    handle_automation(None, bus, {'action': 'executions', 'workflow_id': 'wf2'}, 'automation.action')
+    assert 'success' in events[-1]['message'] and 'fixture-private' not in events[-1]['message']
+    handle_automation(None, bus, {'action': 'executions'}, 'automation.action')
+    assert 'Укажите ID' in events[-1]['message']
+    assert requests == [('/api/v1/workflows', {'limit': 100}),
+                        ('/api/v1/executions', {'workflowId': 'wf2', 'includeData': 'false', 'limit': 5})]

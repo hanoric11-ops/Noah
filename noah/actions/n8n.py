@@ -216,10 +216,12 @@ def _status_label(value: object, *, limit: int = 120) -> str:
     return " ".join(str(value).split())[:limit] or "?"
 
 
-def list_workflows(active: bool = True) -> str:
+def list_workflows(active: bool | None = True) -> str:
     """Список рабочих потоков n8n (только чтение)."""
     cfg = _cfg()
-    params = {"active": str(bool(active)).lower(), "limit": 100}
+    params: dict[str, str | int] = {"limit": 100}
+    if active is not None:
+        params["active"] = str(active).lower()
     items: list[dict] = []
     seen_ids: set[str] = set()
     seen_cursors: set[str] = set()
@@ -320,9 +322,15 @@ def executions(workflow_id: str = "", limit: int = 5) -> str:
     cfg = _cfg()
     wid = str(workflow_id or "").strip()
     if not wid:
-        return "Ошибка: не задан id потока."
+        return "Укажите ID потока n8n из списка рабочих потоков."
+    if len(wid) > 128 or any(ord(char) < 32 or ord(char) == 127 for char in wid):
+        return "Некорректный ID потока n8n."
+    try:
+        page_limit = max(1, min(int(limit or 5), 50))
+    except (TypeError, ValueError, OverflowError):
+        return "Некорректный лимит истории n8n: ожидается число от 1 до 50."
     code, text = _api(cfg, "/api/v1/executions",
-                      params={"workflowId": wid, "includeData": "false", "limit": max(1, min(int(limit or 5), 50))})
+                      params={"workflowId": wid, "includeData": "false", "limit": page_limit})
     items, error = _status_rows(code, text, "data")
     if error:
         return error
@@ -638,7 +646,7 @@ def trigger_local_rule(rule_id_or_trigger: str, payload: dict | None = None) -> 
 # ---------------------------------------------------------------- единый фасад `n8n` (v0.34.0 + 3.7)
 
 def n8n(action: str = "workflows", name_or_id: str = "", workflow_id: str = "",
-        active: bool = True, limit: int = 5, trigger: str = "manual",
+        active: bool | None = True, limit: int = 5, trigger: str = "manual",
         action_name: str = "", args_json: str = "", mode: str = "start") -> str:
     """Единый фасад n8n и локального движка правил автоматизации."""
     a = str(action or "workflows").strip().lower()
@@ -699,7 +707,7 @@ register(Action(
             "action": {"type": "string", "description": "status/setup/workflows/run/executions/rules/add_rule/delete_rule/trigger_rule.", "default": "workflows"},
             "name_or_id": {"type": "string", "description": "Поток или имя/id локального правила."},
             "workflow_id": {"type": "string", "description": "Поток для executions."},
-            "active": {"type": "boolean", "description": "Только активные потоки."},
+            "active": {"type": "boolean", "description": "true — активные потоки; false — остановленные."},
             "limit": {"type": "integer", "description": "Лимит результатов."},
             "trigger": {"type": "string", "description": "Триггер локального правила (webhook/manual/schedule/keyword).", "default": "manual"},
             "action_name": {"type": "string", "description": "Имя действия Ноя для правила.", "default": ""},

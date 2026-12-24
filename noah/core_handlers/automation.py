@@ -102,9 +102,11 @@ def handle_automation(
                 auto_extra["kanban"] = _eng_st.kanban_board()
             except Exception:
                 pass
-        elif act in ("setup", "workflows", "rules", "add_rule", "delete_rule", "trigger_rule"):
+        elif act in ("setup", "workflows", "executions", "rules", "add_rule", "delete_rule", "trigger_rule"):
             msg_out = _n8n_fn(
                 action=act,
+                active=None if act == "workflows" else True,
+                workflow_id=str(message.get("workflow_id", "") or ""),
                 name_or_id=str(message.get("name", "") or ""),
                 trigger=str(message.get("trigger", "manual") or "manual"),
                 action_name=str(message.get("action_name", "") or ""),

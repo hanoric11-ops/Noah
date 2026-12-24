@@ -53,6 +53,8 @@ def _exercise(base: str, root: Path, process: subprocess.Popen) -> None:
     from noah import config
     from noah.actions import n8n
     from noah.actions.registry import execute
+    from noah.core_handlers.automation import handle_automation
+    from types import SimpleNamespace
     from noah.workflow_builder import WorkflowEngine
 
     cfg = {"base": base, "key": "", "timeout": 3}
@@ -151,7 +153,15 @@ def _exercise(base: str, root: Path, process: subprocess.Popen) -> None:
             if time.monotonic() > deadline:
                 raise RuntimeError("n8n did not report a successful execution")
             time.sleep(0.25)
-        print("PASS: real webhook required confirmation and recorded a successful execution", flush=True)
+        events: list[dict] = []
+        bus = SimpleNamespace(send=events.append)
+        handle_automation(None, bus, {"action": "workflows"}, "automation.action")
+        if any(name not in events[-1]["message"] for name in (exported["name"], hook["name"])):
+            raise RuntimeError("Automation panel readback is missing the active or inactive workflow")
+        handle_automation(None, bus, {"action": "executions", "workflow_id": hook_id}, "automation.action")
+        if " — success" not in events[-1]["message"]:
+            raise RuntimeError("Automation panel readback did not include the successful execution")
+        print("PASS: real webhook required confirmation and its result is visible in Automation", flush=True)
 
 
 def _check_cli_import(executable: str, root: Path, env: dict[str, str]) -> None:
