@@ -30,7 +30,15 @@ LIMIT_PDF_PAGES = 200
 LIMIT_CHARS = 20000
 
 
-def _save_office_file(path: str, write: Callable[[BinaryIO], object]) -> None:
+def _office_revision(path: str | Path) -> tuple[int, int, int, int, int]:
+    info = Path(path).lstat()
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("для редактирования нужен обычный файл, не ссылка")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _save_office_file(path: str, write: Callable[[BinaryIO], object], *,
+                      original: tuple[int, int, int, int, int] | None = None) -> None:
     """Serialize beside the destination, then replace only on success."""
     target = Path(path)
     if target.is_symlink():
@@ -49,6 +57,13 @@ def _save_office_file(path: str, write: Callable[[BinaryIO], object]) -> None:
             stream.close()  # Windows needs the handle closed before replace.
             if mode is not None and os.name != "nt":
                 temporary.chmod(mode)
+            if original is not None:
+                try:
+                    current = _office_revision(target)
+                except (FileNotFoundError, ValueError):
+                    current = None
+                if current != original:
+                    raise ValueError("файл изменился после открытия; повторите редактирование с актуальной версией")
             os.replace(temporary, target)
         finally:
             stream.close()
@@ -264,6 +279,7 @@ def office_docx_edit(
         p = _resolve_path(path)
         if not os.path.isfile(p):
             return f"Office: файл не найден — {p}"
+        original = _office_revision(p)
         doc = Document(p)
         replaced = 0
         src = str(replace_from or "")
@@ -289,7 +305,7 @@ def office_docx_edit(
             if line.strip():
                 doc.add_paragraph(line.strip())
                 added += 1
-        _save_office_file(p, doc.save)
+        _save_office_file(p, doc.save, original=original)
         return (
             f"Office: документ .docx обновлён — {p} "
             f"(заменено блоков: {replaced}, добавлено абзацев: {added})."
@@ -380,6 +396,7 @@ def office_xlsx_edit(
         if not os.path.isfile(p):
             return f"Office: файл не найден — {p}"
         macro_enabled = Path(p).suffix.lower() == ".xlsm"
+        original = _office_revision(p)
         wb = openpyxl.load_workbook(p, keep_vba=macro_enabled)
         try:
             if sheet and sheet in wb.sheetnames:
@@ -420,7 +437,7 @@ def office_xlsx_edit(
                 ws.append(parsed_row)
                 rows_added += 1
 
-            _save_office_file(p, wb.save)
+            _save_office_file(p, wb.save, original=original)
         finally:
             wb.close()
             if wb.vba_archive is not None:
@@ -510,6 +527,7 @@ def office_pptx_edit(
         p = _resolve_path(path)
         if not os.path.isfile(p):
             return f"Office: файл не найден — {p}"
+        original = _office_revision(p)
         prs = Presentation(p)
         idx = int(slide_index or 0)
         if add_slide or idx <= 0 or idx > len(prs.slides):
@@ -534,7 +552,7 @@ def office_pptx_edit(
                         sh.text_frame.text = str(content).strip()[:2000]
                         placed = True
                         break
-        _save_office_file(p, prs.save)
+        _save_office_file(p, prs.save, original=original)
         return f"Office: презентация .pptx обновлена — {p} ({action_note})."
     except Exception as exc:
         return f"Office (pptx_edit): ошибка — {type(exc).__name__}: {exc}"
@@ -702,7 +720,7 @@ def office_pdf_merge(path: str, inputs: str = "") -> str:
 
 def _parse_page_spec(spec: str, total_pages: int) -> list[int]:
     """Разобрать '1-3,5' в 0-based индексы страниц."""
-    pages: list[int] = []
+    pages: dict[int, None] = {}
     for part in str(spec or "").split(","):
         tok = part.strip()
         if not tok:
@@ -710,18 +728,18 @@ def _parse_page_spec(spec: str, total_pages: int) -> list[int]:
         if "-" in tok:
             a_s, b_s = tok.split("-", 1)
             a, b = int(a_s.strip()), int(b_s.strip())
+            # Intersect before iterating, even if the requested endpoint is huge.
             if a <= b:
-                rng = range(a, b + 1)
+                rng = range(max(1, a), min(b, total_pages) + 1)
             else:
-                rng = range(a, b - 1, -1)
+                rng = range(min(a, total_pages), max(1, b) - 1, -1)
             for pno in rng:
-                if 1 <= pno <= total_pages and (pno - 1) not in pages:
-                    pages.append(pno - 1)
+                pages.setdefault(pno - 1, None)
         else:
             pno = int(tok)
-            if 1 <= pno <= total_pages and (pno - 1) not in pages:
-                pages.append(pno - 1)
-    return pages
+            if 1 <= pno <= total_pages:
+                pages.setdefault(pno - 1, None)
+    return list(pages)
 
 
 def office_pdf_split(path: str, pages: str = "1", out_path: str = "") -> str:

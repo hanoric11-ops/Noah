@@ -317,3 +317,38 @@ def test_xlsm_edit_preserves_vba_project_without_running_it(tmp_path):
     assert 'существующий файл' in office.office_xlsx_create(str(xlsm))
     with ZipFile(xlsm) as result:
         assert result.read('xl/vbaProject.bin') == project
+
+
+def test_word_edit_does_not_overwrite_newer_version(tmp_path, monkeypatch):
+    import pytest
+
+    from noah.actions import office
+
+    docx = pytest.importorskip('docx')
+    from docx.document import Document
+
+    path = tmp_path / 'report.docx'
+    original = docx.Document()
+    original.add_paragraph('Original')
+    original.save(path)
+    concurrent = docx.Document()
+    concurrent.add_paragraph('Newer edit from Word')
+    save = Document.save
+
+    def save_with_concurrent_write(document, target):
+        save(document, target)
+        save(concurrent, path)
+
+    monkeypatch.setattr(Document, 'save', save_with_concurrent_write)
+    result = office.office_docx_edit(str(path), append='Noah edit')
+    assert 'файл изменился после открытия' in result
+    assert [p.text for p in docx.Document(path).paragraphs] == ['Newer edit from Word']
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_pdf_page_ranges_are_clipped_and_keep_requested_order():
+    from noah.actions.office import _parse_page_spec
+
+    assert _parse_page_spec('2,1000000000000-1,1-1000000000000,2', 3) == [1, 2, 0]
+    assert _parse_page_spec('1000000000000-999999999999,8-9', 3) == []
+    assert _parse_page_spec('1-1000000000000', 0) == []
