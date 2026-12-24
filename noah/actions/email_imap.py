@@ -18,7 +18,9 @@ import email
 from email.header import decode_header
 from email.message import EmailMessage
 from email.utils import parseaddr
+import hashlib
 import imaplib
+import json
 import re
 import smtplib
 import ssl
@@ -278,6 +280,13 @@ def _uid_validity(conn: imaplib.IMAP4) -> str | None:
     return _uid_number(values[0]) if values else None
 
 
+def _mailbox_scope(cfg: dict, folder: str) -> str:
+    """Fingerprint the mailbox location, not its credentials or permissions."""
+    fields = (str(cfg.get("imap_host", "")).lower(), cfg.get("imap_port"),
+              cfg.get("address"), "INBOX" if folder.upper() == "INBOX" else folder)
+    return hashlib.sha256(json.dumps(fields, ensure_ascii=True).encode("ascii")).hexdigest()[:24]
+
+
 def mail_list(max_results: int = 10, folder: str = "INBOX", unread_only: bool = False,
               account: str = "") -> str:
     """Список последних писем из папки по IMAP (safe)."""
@@ -305,6 +314,7 @@ def mail_list(max_results: int = 10, folder: str = "INBOX", unread_only: bool = 
             return f"Почта ({fld}): писем не найдено."
         ids = data[0].split()[-limit:]
         rows: list[str] = []
+        scope = _mailbox_scope(cfg, fld)
         for msg_id in reversed(ids):
             uid = _uid_number(msg_id)
             if uid is None:
@@ -316,7 +326,7 @@ def mail_list(max_results: int = 10, folder: str = "INBOX", unread_only: bool = 
             subj = _decode_mime(hdr.get("Subject")) or "(без темы)"
             frm = _decode_mime(hdr.get("From"))
             date_s = str(hdr.get("Date") or "")[:32]
-            sid = f"{validity}:{uid}"
+            sid = f"{scope}:{validity}:{uid}"
             rows.append(f"• id={sid} | От: {frm[:60]} | Тема: {subj[:90]} ({date_s})")
         if not rows:
             return f"Почта ({fld}): не удалось прочитать заголовки."
@@ -341,10 +351,14 @@ def mail_read(msg_id: str, folder: str = "INBOX", account: str = "") -> str:
     if not (cfg["address"] and cfg["password"]):
         return _not_configured_msg(cfg)
     mid = str(msg_id or "").strip()
-    validity, sep, uid = mid.partition(":")
-    if not sep or not _uid_number(validity) or not _uid_number(uid):
-        return "Почта: скопируйте полный id письма из нового списка (формат UIDVALIDITY:UID)."
+    fields = mid.split(":", 2)
+    if (len(fields) != 3 or not re.fullmatch(r"[0-9a-f]{24}", fields[0])
+            or not _uid_number(fields[1]) or not _uid_number(fields[2])):
+        return "Почта: скопируйте полный id письма из нового списка."
+    scope, validity, uid = fields
     fld = str(folder or "INBOX").strip() or "INBOX"
+    if scope != _mailbox_scope(cfg, fld):
+        return "Почта: id относится к другому ящику или папке; обновите список писем."
     conn = None
     try:
         conn = _imap_connect(cfg)
@@ -465,7 +479,7 @@ register(Action(
             "to": {"type": "string", "description": "Адрес получателя (для send)."},
             "subject": {"type": "string", "description": "Тема письма (для send)."},
             "text": {"type": "string", "description": "Текст письма (для send)."},
-            "msg_id": {"type": "string", "description": "Полный id из list (UIDVALIDITY:UID); используйте тот же аккаунт и папку."},
+            "msg_id": {"type": "string", "description": "Полный id из list; используйте тот же аккаунт и папку."},
             "folder": {"type": "string", "description": "Папка IMAP (по умолчанию INBOX)."},
             "max_results": {"type": "integer", "description": "Сколько писем показать (для list)."},
             "unread_only": {"type": "boolean", "description": "Только непрочитанные (для list)."},

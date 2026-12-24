@@ -1,3 +1,4 @@
+import re
 from email import message_from_bytes
 from email.message import EmailMessage
 
@@ -41,15 +42,21 @@ def test_list_and_read_use_stable_uid_and_reject_old_generation(monkeypatch):
     monkeypatch.setattr(email_imap, '_imap_connect', lambda _: Inbox())
     assert 'полный id' in email_imap.mail_read('7')
     assert not calls
-    assert 'id=42:91' in email_imap.mail_list(max_results=1, unread_only=True)
+    listing = email_imap.mail_list(max_results=1, unread_only=True)
+    ref = re.search(r'id=([0-9a-f]{24}:42:91) ', listing)[1]
     assert calls == [('INBOX', True), ('SEARCH', None, 'UNSEEN'),
                      ('FETCH', '91', '(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])'), 'logout']
     calls.clear()
-    assert email_imap.mail_read('42:91').endswith('Body')
+    assert email_imap.mail_read(ref).endswith('Body')
     assert calls == [('INBOX', True), ('FETCH', '91', '(BODY.PEEK[])'), 'logout']
     calls.clear()
+    assert 'другому ящику или папке' in email_imap.mail_read(ref, folder='Archive')
+    with monkeypatch.context() as patch:
+        patch.setattr(email_imap, '_cfg', lambda _: dict(enabled=True, address='other', password='fixture'))
+        assert 'другому ящику или папке' in email_imap.mail_read(ref)
+    assert not calls
     generation = b'43'
-    assert 'обновите список' in email_imap.mail_read('42:91')
+    assert 'обновите список' in email_imap.mail_read(ref)
     assert calls == [('INBOX', True), 'logout']
 
 
@@ -98,10 +105,10 @@ def test_imap_uid_roundtrip_over_loopback(monkeypatch):
         monkeypatch.setattr(email_imap, '_cfg', lambda _: dict(enabled=True, address='fixture', password='fixture'))
         monkeypatch.setattr(email_imap, '_imap_connect', connect)
         try:
-            assert 'id=808:142' in email_imap.mail_list()
-            assert email_imap.mail_read('808:142').endswith('Message body')
+            ref = re.search(r'id=([0-9a-f]{24}:808:142) ', email_imap.mail_list())[1]
+            assert email_imap.mail_read(ref).endswith('Message body')
             generation = b'809'
-            assert 'обновите список' in email_imap.mail_read('808:142')
+            assert 'обновите список' in email_imap.mail_read(ref)
         finally:
             server.shutdown()
             thread.join(timeout=3)
