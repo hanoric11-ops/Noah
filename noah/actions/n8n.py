@@ -156,20 +156,27 @@ def _ping(cfg: dict) -> bool:
 
 # --------------------------------------------------------------- список потоков
 
-def _status_rows(code: int, text: str, *fields: str) -> tuple[list[dict], str]:
+def _status_page(code: int, text: str, *fields: str) -> tuple[list[dict], object, str]:
     if code == 0:
-        return [], text
+        return [], None, text or "n8n API недоступен."
     if not 200 <= code < 300:
-        return [], f"n8n не подтвердил запрос (HTTP {code})."
+        return [], None, f"n8n не подтвердил запрос (HTTP {code})."
     try:
         data = json.loads(text)
     except (TypeError, ValueError, RecursionError):
-        return [], f"n8n ответил (HTTP {code}), но не прислал JSON."
+        return [], None, f"n8n ответил (HTTP {code}), но не прислал JSON."
+    cursor = None
     if isinstance(data, dict):
+        cursor = data.get("nextCursor")
         data = next((data[field] for field in fields if field in data), None)
     if not isinstance(data, list) or any(not isinstance(row, dict) for row in data):
-        return [], "n8n вернул неожиданный формат списка."
-    return data, ""
+        return [], None, "n8n вернул неожиданный формат списка."
+    return data, cursor, ""
+
+
+def _status_rows(code: int, text: str, *fields: str) -> tuple[list[dict], str]:
+    rows, _, error = _status_page(code, text, *fields)
+    return rows, error
 
 
 def probe_connection(base_url: str, api_key: str) -> tuple[bool, str]:
@@ -194,12 +201,41 @@ def _status_label(value: object, *, limit: int = 120) -> str:
 def list_workflows(active: bool = True) -> str:
     """Список рабочих потоков n8n (только чтение)."""
     cfg = _cfg()
-    code, text = _api(cfg, "/api/v1/workflows",
-                      params={"active": str(bool(active)).lower(), "limit": 100})
-    items, error = _status_rows(code, text, "data", "workflows")
-    if error:
-        return error
-    if not items:
+    params = {"active": str(bool(active)).lower(), "limit": 100}
+    items: list[dict] = []
+    seen_ids: set[str] = set()
+    seen_cursors: set[str] = set()
+    partial = ""
+    for _ in range(5):
+        code, text = _api(cfg, "/api/v1/workflows", params=params)
+        page, cursor, error = _status_page(code, text, "data", "workflows")
+        if error:
+            if not items:
+                return error
+            partial = error
+            break
+        for workflow in page:
+            raw_id = workflow.get("id")
+            if isinstance(raw_id, (str, int)) and not isinstance(raw_id, bool):
+                identity = str(raw_id)
+                if identity in seen_ids:
+                    continue
+                seen_ids.add(identity)
+            if len(items) >= 500:
+                partial = "достигнут лимит в 500 потоков."
+                break
+            items.append(workflow)
+        if partial or cursor is None or cursor == "":
+            break
+        if (not isinstance(cursor, str) or len(cursor) > 2048 or cursor in seen_cursors
+                or any(ord(char) < 32 or ord(char) == 127 for char in cursor)):
+            partial = "сервер вернул некорректный или повторяющийся курсор."
+            break
+        seen_cursors.add(cursor)
+        params = {**params, "cursor": cursor}
+    else:
+        partial = "достигнут лимит в 5 страниц."
+    if not items and not partial:
         return "n8n отвечает, но потоков нет (или не заданы права для списка)."
     lines = [f"Рабочие потоки n8n ({len(items)}):"]
     for w in items:
@@ -207,6 +243,8 @@ def list_workflows(active: bool = True) -> str:
         name = _status_label(w.get("name") or wid)
         act = "активный" if w.get("active") else "остановлен"
         lines.append(f"  • {wid} — {name} [{act}]")
+    if partial:
+        lines.append(f"Список неполный: {partial}")
     lines.append("")
     lines.append("Запустить поток: действие n8n_run_configured с явно настроенным именем.")
     return "\n".join(lines)

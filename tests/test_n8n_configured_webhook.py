@@ -135,3 +135,64 @@ def test_connection_probe_requires_workflows_api_not_just_http(monkeypatch):
             server.shutdown()
             worker.join(timeout=2)
     assert [path for path, _ in calls] == ['/api/v1/workflows?limit=1'] * 3
+
+
+def test_workflow_list_follows_cursor_on_same_endpoint_and_deduplicates(monkeypatch):
+    import json
+    from urllib.parse import parse_qs, urlsplit
+
+    calls = []
+    cursor = 'opaque+/=& value'
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            url = urlsplit(self.path)
+            params = parse_qs(url.query)
+            calls.append((url.path, params, self.headers.get('X-N8N-API-KEY')))
+            if 'cursor' in params:
+                data = {'data': [{'id': '1', 'name': 'First'}, {'id': '2', 'name': 'Second'}], 'nextCursor': None}
+            else:
+                data = {'data': [{'id': '1', 'name': 'First'}], 'nextCursor': cursor}
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(data).encode())
+
+    with HTTPServer(('127.0.0.1', 0), Handler) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        monkeypatch.setattr(n8n, '_cfg', lambda: {
+            'base': f'http://127.0.0.1:{server.server_port}', 'key': 'fixture', 'timeout': 2,
+        })
+        try:
+            result = n8n.list_workflows()
+        finally:
+            server.shutdown()
+            worker.join(timeout=2)
+    assert result.count('First') == 1 and 'Second' in result and 'неполный' not in result
+    assert calls == [
+        ('/api/v1/workflows', {'active': ['true'], 'limit': ['100']}, 'fixture'),
+        ('/api/v1/workflows', {'active': ['true'], 'limit': ['100'], 'cursor': [cursor]}, 'fixture'),
+    ]
+
+
+def test_workflow_list_retains_partial_results_when_cursor_repeats_or_request_fails(monkeypatch):
+    first = (200, '{"data": [{"id":"1", "name":"First"}], "nextCursor":"fixture-cursor"}')
+    for second, diagnostic in ((first, 'повторяющийся'), ((503, ''), '503')):
+        replies = iter([first, second])
+        monkeypatch.setattr(n8n, '_api', lambda *_a, **_kw: next(replies))
+        result = n8n.list_workflows()
+        assert result.count('First') == 1 and 'Список неполный' in result and diagnostic in result
+        assert 'fixture-cursor' not in result
+
+
+def test_workflow_list_stops_at_five_pages(monkeypatch):
+    calls = []
+
+    def api(_cfg, _path, *, params):
+        calls.append(params.get('cursor'))
+        page = len(calls)
+        return 200, f'{{"data":[{{"id":"{page}"}}],"nextCursor":"{page}"}}'
+
+    monkeypatch.setattr(n8n, '_api', api)
+    assert 'лимит в 5 страниц' in n8n.list_workflows()
+    assert calls == [None, '1', '2', '3', '4']
