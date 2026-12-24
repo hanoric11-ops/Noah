@@ -104,3 +104,34 @@ def test_n8n_rest_blocks_key_for_remote_plain_http_and_policy_errors(monkeypatch
                         lambda *a: (_ for _ in ()).throw(OSError('fixture-key')))
     code, message = n8n._api(cfg, '/api/v1/executions')
     assert code == 0 and 'fixture-key' not in message
+
+
+def test_connection_probe_requires_workflows_api_not_just_http(monkeypatch):
+    calls = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            key = self.headers.get('X-N8N-API-KEY')
+            calls.append((self.path, key))
+            code, content = {
+                'fixture-valid': (200, b'{"data": []}'),
+                'fixture-html': (200, b'<html>service landing page</html>'),
+            }.get(key, (401, b'fixture private diagnostics'))
+            self.send_response(code)
+            self.end_headers()
+            self.wfile.write(content)
+
+    with HTTPServer(('127.0.0.1', 0), Handler) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        base = f'http://127.0.0.1:{server.server_port}'
+        try:
+            assert n8n.probe_connection(base, 'fixture-valid') == (True, '')
+            ok, message = n8n.probe_connection(base, 'fixture-html')
+            assert not ok and 'JSON' in message
+            ok, message = n8n.probe_connection(base, 'fixture-invalid')
+            assert not ok and '401' in message and 'private diagnostics' not in message
+        finally:
+            server.shutdown()
+            worker.join(timeout=2)
+    assert [path for path, _ in calls] == ['/api/v1/workflows?limit=1'] * 3

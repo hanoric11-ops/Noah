@@ -172,6 +172,19 @@ def _status_rows(code: int, text: str, *fields: str) -> tuple[list[dict], str]:
     return data, ""
 
 
+def probe_connection(base_url: str, api_key: str) -> tuple[bool, str]:
+    """Verify that the proposed settings can actually read the n8n API."""
+    cfg = {"base": base_url.strip().rstrip("/") or DEFAULT_BASE,
+           "key": api_key.strip(), "timeout": 5}
+    code, text = _api(cfg, "/api/v1/workflows", params={"limit": 1})
+    if code in (401, 403):
+        return False, f"n8n API не разрешил чтение (HTTP {code}). Проверьте API-ключ и его права."
+    _, error = _status_rows(code, text, "data", "workflows")
+    if error or not 200 <= code < 300:
+        return False, error or "n8n API недоступен."
+    return True, ""
+
+
 def _status_label(value: object, *, limit: int = 120) -> str:
     if not isinstance(value, (str, int)):
         return "?"
