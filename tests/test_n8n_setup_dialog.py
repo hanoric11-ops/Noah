@@ -163,3 +163,38 @@ def test_automatic_run_does_not_replace_selected_workflow_or_paint_other_results
     assert not graphs and len(banners) == 1 and panel._active_wf_name == 'Selected'
     handle(panel, {**details, 'last_run': {'wf_id': 'picked'}}, 'automation.result')
     assert graphs == [(selected, {'wf_id': 'picked'})] and len(banners) == 2
+
+
+def test_kanban_response_preserves_selected_canvas(tmp_path, monkeypatch):
+    pytest.importorskip('PySide6')
+    import noah
+    from noah.core_handlers.automation import handle_automation
+    from noah.ui.panel_bus_feature_result_handlers_mixin import _PanelBusFeatureResultHandlersMixin
+    from noah.workflow_builder import WorkflowEngine
+
+    monkeypatch.setattr(noah, 'DATA_DIR', tmp_path)
+    wf = WorkflowEngine(tmp_path).save_workflow({'name': 'Selected'})
+    boards, graphs = [], []
+    panel = SimpleNamespace(_active_wf_name=wf['name'], _fill_kanban_board=boards.append,
+                            wf_canvas=SimpleNamespace(set_workflow=lambda *args: graphs.append(args)))
+    replies = []
+    bus = SimpleNamespace(send=replies.append)
+
+    def action(command, **payload):
+        handle_automation(None, bus, {'action': command, **payload}, 'automation.action')
+        reply = replies[-1]
+        _PanelBusFeatureResultHandlersMixin._handle_bus_automation_result(panel, reply, reply['type'])
+        assert panel._active_wf_name == wf['name'] and not graphs
+        return reply
+
+    assert not action('wf_create_template', template_id='missing')['ok']
+    assert not action('wf_add_step', name='missing')['ok']
+    assert not action('wf_delete', name='missing')['ok']
+    assert not action('wf_kanban_add', title='  ')['ok']
+    result = action('wf_kanban_add', title='Card')
+    assert result['ok'] and boards[-1]['total'] == 1
+    card_id = result['kanban']['card']['id']
+    assert not action('wf_kanban_move', card_id=card_id, column='bad-column')['ok']
+    assert action('wf_kanban_move', card_id=card_id, column='plan')['ok']
+    assert action('wf_kanban_delete', card_id=card_id)['ok'] and boards[-1]['total'] == 0
+    assert not action('wf_kanban_delete', card_id=card_id)['ok']
