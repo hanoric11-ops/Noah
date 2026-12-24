@@ -55,3 +55,46 @@ def test_cli_does_not_report_unexpected_names_or_host_paths(download, monkeypatc
     message = capsys.readouterr().err
     assert 'failed layout or manifest verification' in message
     assert 'private-name' not in message and str(download) not in message
+
+
+def test_stage_payload_has_only_verified_files_and_a_complete_checksum_list(download, tmp_path):
+    from scripts.release_inventory import _file_digest
+    from scripts.stage_release_candidate import stage
+
+    mobile = tmp_path.parent / 'android-artifact'
+    mobile.mkdir()
+    apk = mobile / 'NoahMobile.apk'
+    apk.write_bytes(b'fixture apk')
+    manifest.create('android', mobile / 'android-candidate.json', [apk], tmp_path)
+    for with_mobile in (False, True):
+        destination = tmp_path.parent / ('preview-with-apk' if with_mobile else 'preview-windows')
+        names = stage(download, destination, android=mobile if with_mobile else None, root=tmp_path)
+        assert set(names) == {file.name for file in destination.iterdir()}
+        assert ('NoahMobile.apk' in names) == with_mobile
+        checksums = (destination / 'SHA256SUMS.txt').read_text(encoding='ascii').splitlines()
+        assert checksums == [f'{_file_digest(destination / name)}  {name}' for name in sorted(set(names) - {'SHA256SUMS.txt'})]
+        with pytest.raises(ValueError, match='already exists'):
+            stage(download, destination, root=tmp_path)
+
+
+def test_staging_rejects_invalid_android_without_leaving_a_partial_payload(download, tmp_path):
+    from scripts.stage_release_candidate import stage
+
+    mobile = tmp_path.parent / 'broken-android'
+    mobile.mkdir()
+    apk = mobile / 'NoahMobile.apk'
+    apk.write_bytes(b'fixture apk')
+    manifest.create('android', mobile / 'android-candidate.json', [apk], tmp_path)
+    apk.write_bytes(b'altered apk')
+    destination = tmp_path.parent / 'preview'
+    with pytest.raises(ValueError, match='artifact content'):
+        stage(download, destination, android=mobile, root=tmp_path)
+    assert not destination.exists()
+
+
+def test_staging_refuses_destination_inside_download(download, tmp_path):
+    from scripts.stage_release_candidate import stage
+
+    with pytest.raises(ValueError, match='inside a downloaded bundle'):
+        stage(download, download / 'staged', root=tmp_path)
+    assert not (download / 'staged').exists()

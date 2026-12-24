@@ -66,7 +66,7 @@ def test_windows_and_android_drafts_verify_downloaded_manifest_before_gh_release
         assert text.index('release_candidate_manifest.py verify') < text.index('gh release create')
         assert 'ls-remote --exit-code' not in text
         assert 'existing_tag=$(GIT_CONFIG_COUNT=1' in text
-    assert 'release_candidate_manifest.py verify android' in windows
+    assert 'stage_release_candidate.py' in windows
 
 
 def test_combined_and_standalone_builds_use_same_read_only_android_candidate():
@@ -119,9 +119,10 @@ def test_windows_bundle_download_is_a_read_only_draft_gate():
     workflow = yaml.load((ROOT / 'build_exe.yml').read_text(encoding='utf-8'), Loader=yaml.BaseLoader)
     jobs = workflow['jobs']
     verify = jobs['verify_windows_download']
-    assert verify['needs'] == 'build'
+    assert set(verify['needs']) == {'build', 'build_apk'}
     assert verify['permissions'] == {'contents': 'read'}
-    assert verify['if'] == 'inputs.publish_release || inputs.upload_artifacts'
+    assert 'inputs.publish_release || inputs.upload_artifacts' in verify['if']
+    assert "needs.build_apk.result == 'skipped'" in verify['if']
     download = verify['steps'][1]
     assert download['uses'] == './.github/actions/download-artifact'
     assert download['with']['name'] == 'Noah-release-bundle'
@@ -131,3 +132,9 @@ def test_windows_bundle_download_is_a_read_only_draft_gate():
                                                     'pack_windows_release.py', 'verify_source_release.py'))
     assert 'verify_windows_download' in jobs['publish_release']['needs']
     assert "needs.verify_windows_download.result == 'success'" in jobs['publish_release']['if']
+
+    staging = verify['steps'][-1]['run']
+    draft_step = next(step for step in jobs['publish_release']['steps']
+                      if 'stage_release_candidate.py' in step.get('run', ''))
+    assert 'stage_release_candidate.py' in staging and 'gh release' not in staging
+    assert 'sha256sum --strict --check SHA256SUMS.txt' in staging and 'sha256sum --strict --check SHA256SUMS.txt' in draft_step['run']

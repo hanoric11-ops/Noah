@@ -149,3 +149,20 @@ EXE, переустановки и удаления приложения, зат
 ```sh
 python scripts/verify_windows_candidate_bundle.py path/to/Noah-release-bundle
 ```
+
+Тот же прогон с `publish_release=false` теперь репетирует подготовку папки
+для черновика: `stage_release_candidate.py` собирает **только** проверенные
+файлы Windows и, если включён, Android из того же коммита. Затем CI проверяет
+все записи `SHA256SUMS.txt` по готовой папке. Существующая папка назначения,
+изменённый входной файл или несовпадение SHA останавливают сборку комплекта.
+Черновик использует ту же команду, но создаётся только по отдельному флагу.
+Локальную копию итоговой папки можно получить так:
+
+```sh
+python scripts/stage_release_candidate.py --windows path/to/Noah-release-bundle \
+  --android path/to/NoahMobile-apk --output path/to/new-release-folder
+```
+
+Запустите команду из checkout, соответствующего манифестам. Для комплекта
+без Android опустите `--android`. По окончании тестового прогона временная
+папка не выгружается повторно: исходные артефакты остаются в Actions.

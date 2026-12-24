@@ -14,14 +14,21 @@ if str(ROOT) not in sys.path:
 from scripts import release_candidate_manifest as manifest
 
 
-def verify(bundle: Path, root: Path = ROOT) -> dict:
-    _, version = manifest._identity(root, 'windows')
-    locations = {
+WINDOWS_MANIFEST = 'build/windows-candidate.json'
+
+
+def artifact_locations(version: str) -> set[str]:
+    return {
         f'dist/Noah-Setup-v{version}.exe', 'dist/Noah-win64.zip',
         'build/Noah_Setup.iss', 'build/release-inventory.json',
         f'data/release/Noah-v{version}-portable.zip',
     }
-    manifest_path = 'build/windows-candidate.json'
+
+
+def verify(bundle: Path, root: Path = ROOT) -> dict:
+    _, version = manifest._identity(root, 'windows')
+    locations = artifact_locations(version)
+    manifest_path = WINDOWS_MANIFEST
     expected = locations | {manifest_path}
     directories = {parent.as_posix() for name in expected for parent in Path(name).parents} - {'.'}
 

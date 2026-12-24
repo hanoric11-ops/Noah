@@ -302,9 +302,12 @@ jobs:
       upload_artifacts: ${{ inputs.publish_release || inputs.upload_artifacts }}
 
   verify_windows_download:
-    name: Verify downloaded Windows candidate
-    needs: build
-    if: inputs.publish_release || inputs.upload_artifacts
+    name: Verify downloads and stage release payload without publishing
+    needs: [build, build_apk]
+    if: >-
+      ${{ !cancelled() && needs.build.result == 'success' &&
+      (needs.build_apk.result == 'success' || needs.build_apk.result == 'skipped') &&
+      (inputs.publish_release || inputs.upload_artifacts) }}
     runs-on: ubuntu-latest
     timeout-minutes: 12
     permissions:
@@ -337,6 +340,24 @@ jobs:
           python3 scripts/pack_windows_release.py "$CANDIDATE_DIR/dist/Noah-win64.zip"
           python3 scripts/verify_source_release.py "$CANDIDATE_DIR"/data/release/Noah-v*-portable.zip
           printf 'Downloaded Windows bundle: layout, manifest and both ZIPs verified.\n' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Download Android candidate for the combined payload
+        if: needs.build_apk.result == 'success'
+        uses: ./.github/actions/download-artifact
+        with:
+          name: NoahMobile-apk
+          path: ${{ runner.temp }}/noah-android-candidate
+      - name: Stage the draft payload without creating a release
+        env:
+          CANDIDATE_DIR: ${{ runner.temp }}/noah-windows-candidate
+          ANDROID_DIR: ${{ runner.temp }}/noah-android-candidate
+          APK_RESULT: ${{ needs.build_apk.result }}
+        run: |
+          args=(--windows "$CANDIDATE_DIR" --output "$RUNNER_TEMP/noah-staged-release")
+          if [ "$APK_RESULT" = success ]; then args+=(--android "$ANDROID_DIR"); fi
+          python3 scripts/stage_release_candidate.py "${args[@]}"
+          (cd "$RUNNER_TEMP/noah-staged-release" && sha256sum --strict --check SHA256SUMS.txt)
+          printf 'Release payload staged and checksums verified; no draft created by this job.\n' >> "$GITHUB_STEP_SUMMARY"
 
   publish_release:
     needs: [build, build_apk, verify_windows_download]
@@ -420,25 +441,10 @@ jobs:
         env:
           APK_RESULT: ${{ needs.build_apk.result }}
         run: |
-          mkdir -p flat_assets
-          bundle=release_assets/Noah-release-bundle
-          cp "$bundle"/dist/Noah-Setup-v*.exe "$bundle"/dist/Noah-win64.zip \
-             "$bundle"/build/Noah_Setup.iss "$bundle"/build/release-inventory.json \
-             "$bundle"/data/release/Noah-v*-portable.zip flat_assets/
-          python scripts/release_candidate_manifest.py verify windows "$bundle/build/windows-candidate.json" flat_assets/*
-          cp "$bundle/build/windows-candidate.json" flat_assets/
-          if [ "$APK_RESULT" = success ]; then
-            apk=release_assets/NoahMobile-apk
-            python scripts/release_candidate_manifest.py verify android "$apk/android-candidate.json" "$apk/NoahMobile.apk"
-            cp "$apk/NoahMobile.apk" "$apk/android-candidate.json" flat_assets/
-          fi
-          (
-            cd flat_assets
-            sha256sum -- * > ../SHA256SUMS.txt
-            mv ../SHA256SUMS.txt .
-            sha256sum --check SHA256SUMS.txt
-          )
-          ls -lh flat_assets/
+          args=(--windows release_assets/Noah-release-bundle --output flat_assets)
+          if [ "$APK_RESULT" = success ]; then args+=(--android release_assets/NoahMobile-apk); fi
+          python scripts/stage_release_candidate.py "${args[@]}"
+          (cd flat_assets && sha256sum --strict --check SHA256SUMS.txt)
 
       - name: Создать черновик GitHub Release
         shell: bash
