@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import base64
 import email
 from email.header import decode_header
 from email.message import EmailMessage
@@ -280,6 +281,32 @@ def _uid_validity(conn: imaplib.IMAP4) -> str | None:
     return _uid_number(values[0]) if values else None
 
 
+def _mailbox_arg(folder: str) -> str:
+    """Encode and quote an IMAP mailbox name (modified UTF-7, RFC 3501)."""
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in folder):
+        raise ValueError("invalid IMAP folder")
+    if folder.upper() == "INBOX":
+        return "INBOX"
+    parts: list[str] = []
+    non_ascii: list[str] = []
+
+    def flush() -> None:
+        if non_ascii:
+            data = "".join(non_ascii).encode("utf-16-be")
+            parts.append("&" + base64.b64encode(data).decode("ascii").rstrip("=").replace("/", ",") + "-")
+            non_ascii.clear()
+
+    for char in folder:
+        if ord(char) > 127:
+            non_ascii.append(char)
+            continue
+        flush()
+        parts.append("&-" if char == "&" else char)
+    flush()
+    encoded = "".join(parts).replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{encoded}"'
+
+
 def _mailbox_scope(cfg: dict, folder: str) -> str:
     """Fingerprint the mailbox location, not its credentials or permissions."""
     fields = (str(cfg.get("imap_host", "")).lower(), cfg.get("imap_port"),
@@ -318,12 +345,16 @@ def mail_list(max_results: int = 10, folder: str = "INBOX", unread_only: bool = 
     if not (cfg["address"] and cfg["password"]):
         return _not_configured_msg(cfg)
     limit = max(1, min(int(max_results or 10), 50))
-    fld = str(folder or "INBOX").strip() or "INBOX"
+    fld = str(folder or "INBOX")
     criteria = "UNSEEN" if unread_only else "ALL"
+    try:
+        mailbox = _mailbox_arg(fld)
+    except (ValueError, UnicodeError):
+        return "Почта: недопустимое имя папки IMAP."
     conn = None
     try:
         conn = _imap_connect(cfg)
-        typ, _ = conn.select(fld, readonly=True)
+        typ, _ = conn.select(mailbox, readonly=True)
         if typ != "OK":
             return f"Почта: не удалось открыть папку «{fld}»."
         validity = _uid_validity(conn)
@@ -378,13 +409,17 @@ def mail_read(msg_id: str, folder: str = "INBOX", account: str = "") -> str:
             or not _uid_number(fields[1]) or not _uid_number(fields[2])):
         return "Почта: скопируйте полный id письма из нового списка."
     scope, validity, uid = fields
-    fld = str(folder or "INBOX").strip() or "INBOX"
+    fld = str(folder or "INBOX")
     if scope != _mailbox_scope(cfg, fld):
         return "Почта: id относится к другому ящику или папке; обновите список писем."
+    try:
+        mailbox = _mailbox_arg(fld)
+    except (ValueError, UnicodeError):
+        return "Почта: недопустимое имя папки IMAP."
     conn = None
     try:
         conn = _imap_connect(cfg)
-        typ, _ = conn.select(fld, readonly=True)
+        typ, _ = conn.select(mailbox, readonly=True)
         if typ != "OK":
             return f"Почта: не удалось открыть папку «{fld}»."
         if _uid_validity(conn) != validity:

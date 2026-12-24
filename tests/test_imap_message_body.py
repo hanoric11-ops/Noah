@@ -105,13 +105,14 @@ def test_imap_uid_roundtrip_over_loopback(monkeypatch):
         monkeypatch.setattr(email_imap, '_cfg', lambda _: dict(enabled=True, address='fixture', password='fixture'))
         monkeypatch.setattr(email_imap, '_imap_connect', connect)
         try:
-            ref = re.search(r'id=([0-9a-f]{24}:808:142) ', email_imap.mail_list())[1]
-            assert email_imap.mail_read(ref).endswith('Message body')
+            ref = re.search(r'id=([0-9a-f]{24}:808:142) ', email_imap.mail_list(folder='台北 & Archive'))[1]
+            assert email_imap.mail_read(ref, folder='台北 & Archive').endswith('Message body')
             generation = b'809'
-            assert 'обновите список' in email_imap.mail_read(ref)
+            assert 'обновите список' in email_imap.mail_read(ref, folder='台北 & Archive')
         finally:
             server.shutdown()
             thread.join(timeout=3)
+    assert [arg for verb, arg in wire if verb == b'EXAMINE'] == [b'"&U,BTFw- &- Archive"'] * 3
     assert [arg for verb, arg in wire if verb == b'UID'] == [
         b'SEARCH ALL', b'FETCH 142 (UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])', b'FETCH 142 (UID BODY.PEEK[])',
     ]
@@ -308,3 +309,17 @@ def test_mail_list_batches_headers_and_handles_unordered_partial_fetch(monkeypat
     assert listing.index('newer') < listing.index('older')
     assert 'unrelated' not in listing and ':3:7 ' not in listing
     assert fetches == [('20,11,7', '(UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])')]
+
+
+def test_mailbox_names_quote_spaces_backslashes_and_quotes():
+    assert email_imap._mailbox_arg('inbox') == 'INBOX'
+    assert email_imap._mailbox_arg(r'Work & "A"\Reports') == r'"Work &- \"A\"\\Reports"'
+    assert email_imap._mailbox_arg('台北') == '"&U,BTFw-"'
+
+
+def test_invalid_mailbox_name_is_rejected_without_connecting(monkeypatch):
+    import pytest
+
+    monkeypatch.setattr(email_imap, '_cfg', lambda _: dict(enabled=True, address='fixture', password='fixture'))
+    monkeypatch.setattr(email_imap, '_imap_connect', lambda _: pytest.fail('unexpected connection'))
+    assert 'недопустимое имя' in email_imap.mail_list(folder='Work\rArchive')
