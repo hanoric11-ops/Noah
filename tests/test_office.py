@@ -141,3 +141,31 @@ def test_xlsx_preview_stops_reading_after_output_budget(tmp_path, monkeypatch):
     preview = office.office_xlsx_read(str(path))
     assert preview.split('\n', 1)[1] == ('[Отчёт]\n  ' + 'Кириллица' * 20)[:25] + '… (обрезано)'
     assert opened._archive.fp is None
+
+
+def test_pdf_preview_stops_extracting_pages_and_closes_file(tmp_path, monkeypatch):
+    import pytest
+
+    from noah.actions import office
+
+    pypdf = pytest.importorskip('pypdf')
+    path = tmp_path / 'report.pdf'
+    path.touch()
+    streams = []
+
+    class FirstPage:
+        def extract_text(self):
+            return 'A' * 100
+
+    class LaterPage:
+        def extract_text(self):
+            pytest.fail('extracted a page beyond the preview budget')
+
+    def reader(stream):
+        streams.append(stream)
+        return types.SimpleNamespace(pages=[FirstPage(), LaterPage()])
+
+    monkeypatch.setattr(pypdf, 'PdfReader', reader)
+    monkeypatch.setattr(office, 'LIMIT_CHARS', 20)
+    assert office.office_pdf_read(str(path)).endswith(' (2 стр.)\n' + 'A' * 20 + '\n… (обрезано)')
+    assert streams[0].closed

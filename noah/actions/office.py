@@ -458,18 +458,30 @@ def office_pdf_read(path: str) -> str:
         p = _resolve_path(path)
         if not os.path.isfile(p):
             return f"Office: файл не найден — {p}"
-        reader = PdfReader(p)
-        n = min(len(reader.pages), LIMIT_PDF_PAGES)
-        parts = []
-        for i in range(n):
-            try:
-                parts.append(reader.pages[i].extract_text() or "")
-            except Exception:
-                parts.append("")
-        text = "\n".join(parts).strip()
-        suffix = (f"\n… (обрезано: {len(reader.pages)} страниц)"
-                  if len(reader.pages) > LIMIT_PDF_PAGES else "")
-        return f"Office (pdf): {p} ({len(reader.pages)} стр.)\n{text[:LIMIT_CHARS]}{suffix}"
+        with open(p, "rb") as stream:
+            reader = PdfReader(stream)
+            total = len(reader.pages)
+            parts: list[str] = []
+            remaining = LIMIT_CHARS
+            truncated = total > LIMIT_PDF_PAGES
+            text_truncated = False
+            for i in range(min(total, LIMIT_PDF_PAGES)):
+                try:
+                    page_text = reader.pages[i].extract_text() or ""
+                except Exception:
+                    continue
+                if not page_text.strip():
+                    continue
+                chunk = "\n" + page_text if parts else page_text.lstrip()
+                parts.append(chunk[:remaining])
+                if len(chunk) > remaining:
+                    text_truncated = True
+                    break
+                remaining -= len(chunk)
+        text = "".join(parts).rstrip()
+        suffix = (f"\n… (обрезано: {total} страниц)" if truncated else
+                  "\n… (обрезано)" if text_truncated else "")
+        return f"Office (pdf): {p} ({total} стр.)\n{text}{suffix}"
     except Exception as exc:
         return f"Office (pdf): ошибка — {type(exc).__name__}: {exc}"
 
