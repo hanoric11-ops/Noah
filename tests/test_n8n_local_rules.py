@@ -59,3 +59,21 @@ def test_rules_do_not_overwrite_unreadable_store(rules_path):
     assert not n8n.delete_local_rule('old')['ok']
     assert not n8n.trigger_local_rule('old')['ok']
     assert rules_path.read_bytes() == original
+
+
+def test_parallel_successful_rules_update_counter_without_lost_increment(rules_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    started = Barrier(2)
+
+    def safe_action():
+        started.wait(timeout=3)
+        return 'done'
+
+    monkeypatch.setitem(REGISTRY, 'fixture_parallel', Action('fixture_parallel', '', {}, 'safe', safe_action))
+    assert n8n.add_local_rule('parallel', 'parallel', 'fixture_parallel')['ok']
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        runs = [pool.submit(n8n.trigger_local_rule, 'parallel') for _ in range(2)]
+        assert all(run.result(timeout=5)['ok'] for run in runs)
+    assert n8n.list_local_rules()[0]['runs'] == 2
