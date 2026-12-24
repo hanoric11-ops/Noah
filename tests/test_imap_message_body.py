@@ -2,6 +2,8 @@ import re
 from email import message_from_bytes
 from email.message import EmailMessage
 
+import pytest
+
 from noah.actions import email_imap
 
 
@@ -164,14 +166,13 @@ def test_imap_starttls_must_succeed_before_credentials_are_sent(monkeypatch):
     assert calls == ['starttls', 'shutdown']
 
 
-def test_imap_and_smtp_over_verified_tls(tmp_path, monkeypatch):
+@pytest.mark.parametrize("implicit_tls", [True, False], ids=["implicit", "starttls"])
+def test_imap_and_smtp_over_verified_tls(tmp_path, monkeypatch, implicit_tls):
     import shutil
     import ssl
     import subprocess
     from socketserver import StreamRequestHandler, ThreadingTCPServer
     from threading import Thread
-
-    import pytest
 
     openssl = shutil.which('openssl')
     if not openssl:
@@ -191,19 +192,49 @@ def test_imap_and_smtp_over_verified_tls(tmp_path, monkeypatch):
             sock, addr = super().get_request()
             try:
                 sock.settimeout(3)
-                return tls.wrap_socket(sock, server_side=True), addr
+                return (tls.wrap_socket(sock, server_side=True) if implicit_tls else sock), addr
             except OSError:
                 sock.close()
                 raise
 
-    class Handler(StreamRequestHandler):
+    class MailHandler(StreamRequestHandler):
+        def setup(self):
+            super().setup()
+            self.encrypted = implicit_tls
+
+        def upgrade(self):
+            self.rfile.close()
+            try:
+                self.connection = tls.wrap_socket(self.connection, server_side=True)
+            except OSError:
+                return False
+            self.rfile = self.connection.makefile('rb')
+            self.wfile = type(self.wfile)(self.connection)
+            self.encrypted = True
+            return True
+
+        def finish(self):
+            try:
+                super().finish()
+            finally:
+                if self.encrypted and not implicit_tls:
+                    self.connection.close()
+
+    class Handler(MailHandler):
         def handle(self):
             self.wfile.write(b'* OK fixture\r\n')
             while line := self.rfile.readline():
                 tag, verb, *_ = line.split()
                 seen.append(verb)
                 if verb == b'CAPABILITY':
-                    self.wfile.write(b'* CAPABILITY IMAP4rev1\r\n')
+                    self.wfile.write(b'* CAPABILITY IMAP4rev1' + (b'' if self.encrypted else b' STARTTLS') + b'\r\n')
+                elif verb == b'STARTTLS':
+                    self.wfile.write(tag + b' OK start TLS\r\n')
+                    if not self.upgrade():
+                        break
+                    continue
+                elif verb == b'LOGIN':
+                    assert self.encrypted
                 elif verb == b'LOGOUT':
                     self.wfile.write(b'* BYE fixture\r\n')
                 self.wfile.write(tag + b' OK completed\r\n')
@@ -216,14 +247,15 @@ def test_imap_and_smtp_over_verified_tls(tmp_path, monkeypatch):
         monkeypatch.setattr('noah.supervisor.guard_outbound_url', lambda *_a, **_kw: (True, ''))
         monkeypatch.setattr(ssl, 'create_default_context', lambda: client_context)
         cfg = dict(imap_host='localhost', imap_port=server.server_address[1], timeout=3,
-                   use_ssl=True, address='fixture', password='fixture')
+                   use_ssl=implicit_tls, address='fixture', password='fixture')
         try:
             with pytest.raises(ssl.SSLCertVerificationError):
                 email_imap._imap_connect({**cfg, 'imap_host': '127.0.0.1'})
-            assert not seen
+            assert seen == ([] if implicit_tls else [b'CAPABILITY', b'STARTTLS'])
+            seen.clear()
             client = email_imap._imap_connect(cfg)
             client.logout()
-            assert seen == [b'CAPABILITY', b'LOGIN', b'LOGOUT']
+            assert seen == ([b'CAPABILITY'] if implicit_tls else [b'CAPABILITY', b'STARTTLS', b'CAPABILITY']) + [b'LOGIN', b'LOGOUT']
         finally:
             server.shutdown()
             worker.join(timeout=3)
@@ -232,14 +264,19 @@ def test_imap_and_smtp_over_verified_tls(tmp_path, monkeypatch):
 
     submitted = []
 
-    class Submission(StreamRequestHandler):
+    class Submission(MailHandler):
         def handle(self):
             self.wfile.write(b'220 localhost fixture\r\n')
             while line := self.rfile.readline():
                 verb = line.split()[0].upper()
                 if verb == b'EHLO':
-                    self.wfile.write(b'250-localhost\r\n250 AUTH PLAIN\r\n')
+                    self.wfile.write(b'250-localhost\r\n' + (b'250 AUTH PLAIN\r\n' if self.encrypted else b'250 STARTTLS\r\n'))
+                elif verb == b'STARTTLS':
+                    self.wfile.write(b'220 start TLS\r\n')
+                    if not self.upgrade():
+                        return
                 elif verb == b'AUTH':
+                    assert self.encrypted
                     self.wfile.write(b'235 authenticated\r\n')
                 elif verb in (b'MAIL', b'RCPT'):
                     self.wfile.write(b'250 OK\r\n')
@@ -265,7 +302,7 @@ def test_imap_and_smtp_over_verified_tls(tmp_path, monkeypatch):
         monkeypatch.setattr(email_imap.smtplib, 'SMTP_SSL',
                             lambda host, _port, **kw: smtp_ssl(host, server.server_address[1], **kw))
         settings = {'email': {'enabled': True, 'address': 'sender@example.test', 'password': 'fixture',
-                              'smtp_host': 'localhost', 'smtp_port': 465}}
+                              'smtp_host': 'localhost', 'smtp_port': 465 if implicit_tls else server.server_address[1]}}
         monkeypatch.setattr('noah.config.load', lambda **_: settings)
         args = dict(action='send', to='recipient@example.test', subject='Проверка', text='Тестовое письмо')
         try:
