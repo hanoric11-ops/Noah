@@ -11,7 +11,21 @@
 ## 2. Сборка без личного раннера
 
 - `Build Noah.exe (Windows)` запускается вручную на `windows-latest` по умолчанию; личный Windows-раннер только по явному выбору. Если hosted-сборки недоступны из-за лимита, используйте локальную сборку по README. Тег не запускает сборку или публикацию. GitHub Actions может создать только новый черновик и не перезаписывает артефакты существующего релиза. Для Windows и APK используйте один объединённый запуск, а не два независимых черновика.
-- Выполнить `python scripts/prepare_release.py --check` и `python scripts/build_exe.py --require-installer` на чистой Windows. Запустить `dist/Noah/Noah.exe --version` и `--smoke-check`.
+- На чистой Windows выполнить `python scripts/prepare_release.py --check` и собрать тот же вариант, что использует Windows CI (PowerShell, Visual Studio с C++ и CMake):
+
+  ```powershell
+  cmake -S native -B build/native-windows -A x64 -DBUILD_TESTING=ON
+  cmake --build build/native-windows --config Release --parallel
+  ctest --test-dir build/native-windows -C Release --output-on-failure --no-tests=error
+  python scripts/build_exe.py --require-installer --native-dir build/native-windows/Release
+  $env:NOAH_SMOKE_REQUIRE_NATIVE = '1'
+  & .\dist\Noah\Noah.exe --version
+  Remove-Item build/noah_exe_smoke.txt -ErrorAction SilentlyContinue
+  Start-Process .\dist\Noah\Noah.exe -ArgumentList '--smoke-check --smoke-report build/noah_exe_smoke.txt' -Wait
+  Get-Content build/noah_exe_smoke.txt
+  ```
+
+  Используйте чистый каталог `build` и проверьте, что отчёт начинается с `SMOKE OK:` и содержит `Native C++ modules and fuzzy search: OK`. Оставьте переменную установленной для smoke-теста **этого** установщика; для проверки ранее выпущенных сборок, не включавших DLL, уберите её (`Remove-Item Env:NOAH_SMOKE_REQUIRE_NATIVE`). Локальная сборка без `--native-dir` по-прежнему поддерживается, но не подтверждает работу C++ в пакете.
 - На отдельной чистой машине проверить установку, повторную установку, обновление с предыдущего реального установщика и удаление. Предыдущий автоматический запуск Windows для `3ccad0d4` упал на smoke-тесте установщика; не считать его успешным релизом.
 - В интерфейсе проверить выбор модели с Ollama/llama.cpp, случай без llmfit и случай с официальным llmfit 1.1.26. Не заявлять замер на железе по расчётной скорости. Для APK отдельно проверить сборку из того же SHA, версию и подключение к доверенному адресу.
 
