@@ -3146,3 +3146,39 @@ def test_n8n_execution_history_button_sends_selected_workflow_id(panel):
         assert msg['action'] == 'executions' and msg['workflow_id'] == 'wf-fixture'
     finally:
         window.auto_rule_name.setText(old_name)
+
+
+def test_kanban_qt_move_keeps_card_and_workflow_selected(panel, tmp_path, monkeypatch):
+    import noah
+    from noah.core_handlers.automation import handle_automation
+    from noah.workflow_builder import WorkflowEngine
+    from types import SimpleNamespace
+
+    window, _app = panel
+    monkeypatch.setattr(noah, 'DATA_DIR', tmp_path)
+    wf = WorkflowEngine(tmp_path).save_workflow({'name': 'Qt workflow'})
+    replies = SimpleNamespace(send=lambda msg: window._handle_bus_automation_result(msg, msg['type']))
+
+    def respond(message):
+        handle_automation(None, replies, message, 'automation.action')
+
+    respond({'action': 'wf_list'})
+    assert window._active_wf_name == wf['name']
+    assert window.wf_canvas._wf['id'] == wf['id']
+    window.kb_col_cmb.setCurrentIndex(window.kb_col_cmb.findData('idea'))
+    window.kb_title_ed.setText('Qt card')
+    window._kanban_add_clicked()
+    respond(window.bus.sent[-1])
+    window._kanban_lists['idea'].setCurrentRow(0)
+    card_id = window._kanban_selected_card_id()
+    assert card_id
+    window.kb_col_cmb.setCurrentIndex(window.kb_col_cmb.findData('plan'))
+    window._kanban_move_clicked()
+    respond(window.bus.sent[-1])
+    assert window._kanban_lists['idea'].count() == 0
+    assert window._kanban_lists['plan'].currentItem().text() == 'Qt card'
+    assert window._kanban_selected_card_id() == card_id
+    window._kanban_del_clicked()
+    respond(window.bus.sent[-1])
+    assert window._kanban_lists['plan'].count() == 0
+    assert window._active_wf_name == wf['name'] and window.wf_canvas._wf['id'] == wf['id']
