@@ -309,6 +309,8 @@ jobs:
           apk=android/app/build/outputs/apk/debug/NoahMobile.apk
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify "$apk"
           python3 scripts/release_candidate_manifest.py create android "$(dirname "$apk")/android-candidate.json" "$apk"
+          python3 scripts/release_candidate_manifest.py verify android "$(dirname "$apk")/android-candidate.json" "$apk" \
+            --summary "$GITHUB_STEP_SUMMARY"
 
       - name: Артефакт NoahMobile.apk
         if: inputs.upload_artifacts

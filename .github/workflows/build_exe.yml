@@ -254,6 +254,9 @@ jobs:
           python scripts/release_candidate_manifest.py create windows build/windows-candidate.json \
             dist/Noah-Setup-v*.exe dist/Noah-win64.zip build/Noah_Setup.iss \
             build/release-inventory.json data/release/Noah-v*-portable.zip
+          python scripts/release_candidate_manifest.py verify windows build/windows-candidate.json \
+            dist/Noah-Setup-v*.exe dist/Noah-win64.zip build/Noah_Setup.iss \
+            build/release-inventory.json data/release/Noah-v*-portable.zip --summary "$GITHUB_STEP_SUMMARY"
 
       - name: Артефакты при ошибке сборки
         if: failure() && steps.checkout.outcome == 'success' && (inputs.publish_release || inputs.upload_artifacts)

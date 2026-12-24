@@ -8,7 +8,7 @@ on:
         type: boolean
         default: false
       upload_artifacts:
-        description: Upload compiled libraries (disable for compile-only checks)
+        description: Upload compiled libraries (disable for checks without downloads)
         type: boolean
         default: false
   push:
@@ -16,6 +16,9 @@ on:
     paths:
       - 'native/**'
       - '.github/workflows/build_native.yml'
+
+permissions:
+  contents: read
 
 jobs:
   build-native:
@@ -108,17 +111,21 @@ jobs:
           if (-not $instance) {
             throw 'Install VS 2026 or VS 2022 with Desktop development with C++ (MSVC x64/x86 and Windows SDK).'
           }
-          cmake -S native -B native/build -G $generator -A x64 "-DCMAKE_GENERATOR_INSTANCE=$instance"
+          cmake -S native -B native/build -G $generator -A x64 -DBUILD_TESTING=ON "-DCMAKE_GENERATOR_INSTANCE=$instance"
           exit $LASTEXITCODE
 
       - name: Configure CMake (Linux)
         if: runner.os == 'Linux'
         shell: bash
-        run: cmake -S native -B native/build -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S native -B native/build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 
       - name: Build shared libraries
         shell: bash
         run: cmake --build native/build --config Release
+
+      - name: Run native ABI and behavior smoke test
+        shell: bash
+        run: ctest --test-dir native/build -C Release --output-on-failure --no-tests=error
 
       - name: Upload native artifacts
         if: github.event_name != 'workflow_dispatch' || inputs.upload_artifacts

@@ -68,3 +68,30 @@ def test_android_and_windows_use_separate_version_sources(tmp_path, monkeypatch)
     monkeypatch.setattr(manifest.subprocess, 'run', lambda *a, **kw: SimpleNamespace(stdout='a' * 40))
     assert manifest._identity(tmp_path, 'windows')[1] == '1.0'
     assert manifest._identity(tmp_path, 'android')[1] == '1.0.1'
+
+
+def test_cli_summary_only_appends_verified_artifacts(source, monkeypatch, capsys):
+    apk = source / 'NoahMobile.apk'
+    apk.write_bytes(b'fixture data')
+    path = source / 'android-candidate.json'
+    expected = manifest.create('android', path, [apk], source)
+    summary = source / 'summary.md'
+    summary.write_text('Existing check\n', encoding='utf-8')
+
+    def run(output):
+        monkeypatch.setattr(manifest.sys, 'argv', ['manifest', 'verify', 'android', str(path),
+                                                   str(apk), '--summary', str(output)])
+        return manifest.main()
+
+    assert run(summary) == 0
+    text = summary.read_text(encoding='utf-8')
+    assert text.startswith('Existing check\n## Android candidate 1.0\n')
+    assert expected['revision'] in text and expected['artifacts'][apk.name]['sha256'] in text
+    assert str(source) not in text
+    with pytest.raises(SystemExit, match='1'):
+        run(path)
+    assert 'summary must not modify' in capsys.readouterr().err
+    apk.write_bytes(b'modified payload')
+    with pytest.raises(SystemExit, match='1'):
+        run(summary)
+    assert summary.read_text(encoding='utf-8') == text

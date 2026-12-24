@@ -80,3 +80,19 @@ def test_combined_and_standalone_builds_use_same_read_only_android_candidate():
         parent = workflow(name)
         assert parent['jobs'][job]['uses'] == './.github/workflows/build_apk_candidate.yml'
         assert 'inputs.publish_release' in parent['jobs'][job]['with']['upload_artifacts']
+
+
+def test_read_only_candidate_builds_verify_before_upload_and_native_tests_before_shipping():
+    for name, platform, artifact in (
+        ('build_exe.yml', 'windows', 'Noah-release-bundle'),
+        ('build_apk_candidate.yml', 'android', 'NoahMobile-apk'),
+    ):
+        text = (ROOT / name).read_text(encoding='utf-8')
+        start = text.index(f'release_candidate_manifest.py create {platform}')
+        verify = text.index(f'release_candidate_manifest.py verify {platform}', start)
+        summary = text.index('--summary "$GITHUB_STEP_SUMMARY"', verify)
+        assert start < verify < summary < text.index(f'name: {artifact}', summary)
+    native = (ROOT / 'build_native.yml').read_text(encoding='utf-8')
+    assert native.count('-DBUILD_TESTING=ON') == 2
+    assert native.index('ctest --test-dir native/build') < native.index('name: Upload native artifacts')
+    assert '--no-tests=error' in native
