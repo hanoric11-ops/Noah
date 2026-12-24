@@ -127,19 +127,19 @@ jobs:
             GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git fetch --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
           test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
           git checkout --detach "$GITHUB_SHA"
-      - name: Install Wine 11 WoW64 and virtual display
+      - name: Install Wine 12 RC2 WoW64 and virtual display
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils libgl1 libfreetype6 libfontconfig1
+          sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils libgl1 libfreetype6 libfontconfig1 libicu74
           wine_home=$(mktemp -d "$RUNNER_TEMP/noah-wine-toolchain.XXXXXX")
-          asset=wine-11.0-amd64-wow64.tar.xz
-          gh release download 11.0 --repo Kron4ek/Wine-Builds --pattern "$asset" --dir "$wine_home"
-          printf '39574efa1132c3ca0d5c77dd2eddbe4a49cca0d6cc2c290ff4924493a1c40314  %s\n' "$asset" |
+          asset=wine-12.0-rc2-amd64-wow64.tar.xz
+          gh release download 12.0-rc2 --repo Kron4ek/Wine-Builds --pattern "$asset" --dir "$wine_home"
+          printf 'f4b0b25f0814bbef17e272bca8bb689629540927802cfaef94675b9395233421  %s\n' "$asset" |
             (cd "$wine_home" && sha256sum --strict --check -)
           tar -xJf "$wine_home/$asset" -C "$wine_home"
-          bin="$wine_home/wine-11.0-amd64-wow64/bin"
+          bin="$wine_home/wine-12.0-rc2-amd64-wow64/bin"
           test -x "$bin/wine" && test -x "$bin/wineserver"
           "$bin/wine" --version
           echo "$bin" >> "$GITHUB_PATH"
