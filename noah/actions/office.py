@@ -703,23 +703,25 @@ def office_pdf_merge(path: str, inputs: str = "") -> str:
     try:
         from pypdf import PdfWriter
         out_p = _resolve_path(path)
-        Path(out_p).parent.mkdir(parents=True, exist_ok=True)
-        raw_list = [s.strip() for s in str(inputs or "").replace("|", ",").split(",") if s.strip()]
+        raw = str(inputs or "")
+        raw_list = [item.strip() for item in raw.split("|" if "|" in raw else ",") if item.strip()]
         if len(raw_list) < 2:
             return "Office (pdf_merge): передайте минимум 2 входных PDF через ',' или '|'."
-        writer = PdfWriter()
-        merged_count = 0
-        for item in raw_list:
-            src = _resolve_path(item)
+        sources = [_resolve_path(item) for item in raw_list]
+        for src in sources:
             if not os.path.isfile(src):
                 return f"Office (pdf_merge): входной файл не найден — {src}"
-            writer.append(src)
-            merged_count += 1
+            if os.path.exists(out_p) and os.path.samefile(src, out_p):
+                return "Office (pdf_merge): выходной файл совпадает с входным; файлы не изменены."
+        Path(out_p).parent.mkdir(parents=True, exist_ok=True)
+        writer = PdfWriter()
         try:
+            for src in sources:
+                writer.append(src)
             _save_office_file(out_p, writer.write)
         finally:
             writer.close()
-        return f"Office: объединено {merged_count} PDF в {out_p}"
+        return f"Office: объединено {len(sources)} PDF в {out_p}"
     except Exception as exc:
         return f"Office (pdf_merge): ошибка — {type(exc).__name__}: {exc}"
 
@@ -757,23 +759,26 @@ def office_pdf_split(path: str, pages: str = "1", out_path: str = "") -> str:
         src = _resolve_path(path)
         if not os.path.isfile(src):
             return f"Office: файл не найден — {src}"
-        reader = PdfReader(src)
-        indices = _parse_page_spec(pages, len(reader.pages))
-        if not indices:
-            return f"Office (pdf_split): не выбрано ни одной корректной страницы из {len(reader.pages)}."
         if out_path:
             dst = _resolve_path(out_path)
         else:
             sp = Path(src)
             dst = str(sp.with_name(f"{sp.stem}_pages.pdf"))
-        Path(dst).parent.mkdir(parents=True, exist_ok=True)
-        writer = PdfWriter()
-        for idx in indices:
-            writer.add_page(reader.pages[idx])
-        try:
-            _save_office_file(dst, writer.write)
-        finally:
-            writer.close()
+        if os.path.exists(dst) and os.path.samefile(src, dst):
+            return "Office (pdf_split): выходной файл совпадает с входным; файл не изменён."
+        with open(src, "rb") as stream:
+            reader = PdfReader(stream)
+            indices = _parse_page_spec(pages, len(reader.pages))
+            if not indices:
+                return f"Office (pdf_split): не выбрано ни одной корректной страницы из {len(reader.pages)}."
+            Path(dst).parent.mkdir(parents=True, exist_ok=True)
+            writer = PdfWriter()
+            try:
+                for idx in indices:
+                    writer.add_page(reader.pages[idx])
+                _save_office_file(dst, writer.write)
+            finally:
+                writer.close()
         return f"Office: извлечено {len(indices)} стр. из {src} → {dst}"
     except Exception as exc:
         return f"Office (pdf_split): ошибка — {type(exc).__name__}: {exc}"

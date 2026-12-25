@@ -403,3 +403,29 @@ def test_excel_edit_preserves_identifier_text_and_refuses_invalid_coordinates(tm
         assert [cell.value for cell in workbook.active[2]][:6] == ['1234567890123456', 'NaN', '1e999', 42, 2.5, '=D2+E2']
     finally:
         workbook.close()
+
+
+def test_pdf_merge_accepts_commas_in_paths_and_never_replaces_input(tmp_path):
+    import pytest
+    from noah.actions import office
+    pypdf = pytest.importorskip('pypdf')
+
+    first, second = tmp_path / 'Report, July.pdf', tmp_path / 'Report, August.pdf'
+    for path, width in ((first, 100), (second, 200)):
+        writer = pypdf.PdfWriter()
+        writer.add_blank_page(width=width, height=150)
+        writer.write(path)
+        writer.close()
+    sources = f'{first}|{second}'
+    original = first.read_bytes()
+    alias = tmp_path / 'same-input.pdf'
+    os.link(first, alias)
+    for destination in (first, alias):
+        assert 'совпадает' in office.office_pdf_merge(str(destination), sources)
+        assert 'совпадает' in office.office_pdf_split(str(first), '1', str(destination))
+        assert first.read_bytes() == destination.read_bytes() == original
+    merged = tmp_path / 'merged.pdf'
+    assert 'объединено 2' in office.office_pdf_merge(str(merged), sources)
+    split = tmp_path / 'split.pdf'
+    assert 'извлечено 2' in office.office_pdf_split(str(merged), '2,1', str(split))
+    assert [page.mediabox.width for page in pypdf.PdfReader(split).pages] == [200, 100]
