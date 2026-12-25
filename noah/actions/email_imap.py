@@ -533,7 +533,9 @@ def mail_send(to: str, subject: str, text: str, account: str = "") -> str:
                 srv.send_message(msg)
         return f"Почта ({cfg['preset']} · {cfg['address']}): письмо отправлено на {to_addr} (тема: {msg['Subject']})."
     except Exception as exc:
-        blk = find_whitelist_block_in_exception(exc)
+        # smtplib propagates the actual connection error; a recent block
+        # from another operation can mislabel a certificate failure.
+        blk = find_whitelist_block_in_exception(exc, recent_fallback=False)
         if blk is not None:
             return str(blk)
         return f"Почта: ошибка отправки SMTP — {type(exc).__name__}"

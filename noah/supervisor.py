@@ -731,7 +731,8 @@ def pop_recent_whitelist_block(
 
 
 def find_whitelist_block_in_exception(exc: BaseException | None, *, max_age_s: float = 15.0,
-                                      thread_only: bool = False) -> WhitelistBlockedError | None:
+                                      thread_only: bool = False,
+                                      recent_fallback: bool = True) -> WhitelistBlockedError | None:
     """Найти WhitelistBlockedError в цепочке исключений или в свежем буфере потока."""
     seen: set[int] = set()
     cur = exc
@@ -753,6 +754,8 @@ def find_whitelist_block_in_exception(exc: BaseException | None, *, max_age_s: f
         args = getattr(cur, "args", ()) or ()
         nested = next((a for a in args if isinstance(a, BaseException) and id(a) not in seen), None)
         cur = getattr(cur, "__cause__", None) or getattr(cur, "__context__", None) or nested
+    if not recent_fallback:
+        return None
     blk = pop_recent_whitelist_block(max_age_s=max_age_s, clear=True, thread_only=thread_only)
     if blk is not None:
         return WhitelistBlockedError(

@@ -316,6 +316,11 @@ def test_imap_and_smtp_over_verified_tls(tmp_path, monkeypatch, implicit_tls, sm
         try:
             execute('mail', args)
             assert not submitted and not smtp_commands
+            from time import time
+            from noah import supervisor
+
+            # A recent block from a different request must not mask TLS errors.
+            monkeypatch.setattr(supervisor, '_RECENT_BLOCKS', [{'ts': time(), 'host': 'unrelated.example.test'}])
             settings['email']['smtp_host'] = '127.0.0.1'
             assert 'SSLCertVerificationError' in execute('mail', args, confirmed=True)
             assert b'AUTH' not in smtp_commands and b'MAIL' not in smtp_commands and not submitted
