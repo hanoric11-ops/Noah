@@ -714,12 +714,26 @@ class _PanelSettingsCoreMixin:
         flin.addRow("IMAP-сервер:", self.ed_email_imap)
         flin.addRow("SMTP-сервер:", self.ed_email_smtp)
 
+        def _mail_port_value(raw, default: int) -> int:
+            if raw is None or raw == "":
+                return default
+            if isinstance(raw, (int, str)) and not isinstance(raw, bool):
+                try:
+                    port = int(raw)
+                    if 1 <= port <= 65535:
+                        return port
+                except ValueError:
+                    pass
+            # Keep invalid settings visibly invalid until the user fixes them.
+            return 0
+
         self.sp_email_imap_port = QSpinBox()
         self.sp_email_smtp_port = QSpinBox()
         for field, key, default in ((self.sp_email_imap_port, "imap_port", 993),
                                     (self.sp_email_smtp_port, "smtp_port", 465)):
-            field.setRange(1, 65535)
-            field.setValue(int(_ecfg.get(key) or default))
+            field.setRange(0, 65535)
+            field.setSpecialValueText("Исправьте порт")
+            field.setValue(_mail_port_value(_ecfg.get(key), default))
             _no_wheel(field)
         self.cb_email_imap_ssl = QCheckBox("Прямой TLS (иначе STARTTLS)")
         self.cb_email_imap_ssl.setChecked(bool(_ecfg.get("use_ssl", True)))
@@ -762,8 +776,8 @@ class _PanelSettingsCoreMixin:
             self.ed_email_pass.setText(str(acc.get("password") or ""))
             self.ed_email_imap.setText(str(acc.get("imap_host") or "imap.yandex.ru"))
             self.ed_email_smtp.setText(str(acc.get("smtp_host") or "smtp.yandex.ru"))
-            self.sp_email_imap_port.setValue(int(acc.get("imap_port") or 993))
-            self.sp_email_smtp_port.setValue(int(acc.get("smtp_port") or 465))
+            self.sp_email_imap_port.setValue(_mail_port_value(acc.get("imap_port"), 993))
+            self.sp_email_smtp_port.setValue(_mail_port_value(acc.get("smtp_port"), 465))
             self.cb_email_imap_ssl.setChecked(bool(acc.get("use_ssl", True)))
             mode = str(acc.get("smtp_tls_mode") or "auto").strip().lower()
             self.cmb_email_smtp_tls.setCurrentIndex(self.cmb_email_smtp_tls.findData(mode))

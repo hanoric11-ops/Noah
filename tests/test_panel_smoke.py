@@ -3241,3 +3241,25 @@ def test_mail_account_switch_keeps_edits_and_loads_active_account(monkeypatch):
         assert [(a['id'], a['imap_port'], a['smtp_port']) for a in email['accounts']] == [
             ('custom-a', 2143, 1587), ('custom-b', 1993, 2587),
         ]
+
+
+def test_mail_panel_opens_and_repairs_invalid_port_without_silent_fallback(monkeypatch):
+    from copy import deepcopy
+    from noah.actions import email_imap
+    from noah.ui import panel as panelmod
+
+    config = deepcopy(panelmod.cfgmod.load())
+    config['email'].update(imap_port='invalid', accounts=[
+        {'id': 'broken', 'address': 'user@example.test', 'imap_port': 'invalid', 'smtp_port': 465},
+    ], active_account='broken')
+    current = [config]
+    monkeypatch.setattr(panelmod.cfgmod, 'load', lambda *a, **kw: deepcopy(current[0]))
+    monkeypatch.setattr(panelmod.cfgmod, 'save', lambda obj: current.__setitem__(0, deepcopy(obj)))
+    with _open_panel(persist=True) as (window, _app):
+        assert window.sp_email_imap_port.value() == 0
+        window._save_settings(silent=True)
+        assert 'imap_port' in email_imap._cfg()['error']
+        window.sp_email_imap_port.setValue(1143)
+        window._save_settings(silent=True)
+        assert email_imap._cfg()['imap_port'] == 1143
+        assert 'error' not in email_imap._cfg()
