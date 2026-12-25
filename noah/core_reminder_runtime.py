@@ -2,45 +2,24 @@
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Callable
 from typing import Any
 
 
 def parse_reminder_time(when: Any, *, time_module: Any) -> float | None:
     """Parse relative, clock, reminder-language, or Unix timestamp input."""
-    import re as _re
+    from noah.reminders import parse_due, valid_reminder_timestamp
 
-    time = time_module
+    if isinstance(when, (int, float)):
+        return valid_reminder_timestamp(when)
     value = str(when or "").strip()
     if not value:
         return None
-    now = time.time()
-    match = _re.fullmatch(r"\+(\d+)([smhd])", value)
-    if match:
-        amount = int(match.group(1))
-        multiplier = {"s": 1, "m": 60, "h": 3600, "d": 86400}[match.group(2)]
-        return now + amount * multiplier
-    try:
-        from noah.reminders import parse_due
-        parsed = parse_due(value)
-        if parsed is not None:
-            return parsed
-    except Exception:
-        pass
-    match = _re.fullmatch(r"(\d{1,2}):(\d{2})", value)
-    if match:
-        hour, minute = int(match.group(1)), int(match.group(2))
-        local_time = time.localtime(now)
-        timestamp = time.mktime((
-            local_time.tm_year, local_time.tm_mon, local_time.tm_mday,
-            hour, minute, 0, local_time.tm_wday, local_time.tm_yday,
-            local_time.tm_isdst,
-        ))
-        return timestamp if timestamp > now else timestamp + 86400
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
+    parsed = parse_due(value, now_ts=time_module.time())
+    if parsed is not None or re.fullmatch(r"[0-9]{1,2}[.:][0-9]{2}", value):
+        return parsed
+    return valid_reminder_timestamp(value)
 
 
 def mutate_reminder(
@@ -61,7 +40,9 @@ def mutate_reminder(
                 return {"ok": False, "message": "Укажите текст напоминания."}
             when = message.get("when", "")
             due_ts = self._parse_when(when)
-            if due_ts is None:
+            from noah.reminders import valid_reminder_timestamp
+
+            if valid_reminder_timestamp(due_ts) is None:
                 return {"ok": False, "message": "Не удалось распознать время."}
             reminder_id = self._reminders.add(text, due_ts)
             return {

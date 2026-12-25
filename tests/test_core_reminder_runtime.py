@@ -201,3 +201,59 @@ def test_durable_reminder_reaches_subscriber_over_real_local_hub(tmp_path):
             await server.wait_closed()
 
     asyncio.run(exercise())
+
+
+def test_invalid_reminder_times_never_enter_store_or_outbox(tmp_path):
+    import time
+    import pytest
+    from noah.core_reminder_runtime import mutate_reminder, parse_reminder_time, poll_due_reminders
+    from noah.reminders import ReminderStore
+
+    store = ReminderStore(tmp_path / 'reminders.db', 'alice')
+    events = []
+    core = SimpleNamespace(_reminders=store, _parse_when=lambda value: parse_reminder_time(value, time_module=time),
+                           _stats_payload=lambda: {'type': 'stats'})
+    log = lambda *_a, **_kw: None
+    try:
+        for value in ('25:65', '25.65', 'завтра в 25:00', 'NaN', float('inf'), 1e30, True, '+' + '9' * 5000 + 'd'):
+            reply = mutate_reminder(core, 'reminders.add', {'text': 'invalid', 'when': value}, journal_log=log)
+            assert not reply['ok'], value
+        with pytest.raises(ValueError):
+            store.add('invalid direct time', float('inf'))
+        assert not store.pending() and not store.pending_notifications()
+        reply = mutate_reminder(core, 'reminders.add', {'text': 'valid', 'when': time.time() - 1}, journal_log=log)
+        assert reply['ok']
+        bus = SimpleNamespace(send=lambda event, **_: events.append(event) or True)
+        poll_due_reminders(core, bus, journal_log=log)
+        poll_due_reminders(core, bus, journal_log=log)
+        assert [(e['id'], e['text']) for e in events if e['type'] == 'notify.show'] == [(reply['id'], 'valid')]
+    finally:
+        store.close()
+
+
+def test_reminder_time_preserves_elapsed_duration_and_explicit_offset_across_dst():
+    import os
+    import time
+    from datetime import datetime
+
+    import pytest
+    from noah.reminders import parse_due
+
+    if not hasattr(time, 'tzset'):
+        pytest.skip('requires POSIX timezone switching')
+    previous = os.environ.get('TZ')
+    try:
+        os.environ['TZ'] = 'EST5EDT,M3.2.0/2,M11.1.0/2'
+        time.tzset()
+        before_gap = datetime(2026, 3, 8, 1, 30).timestamp()
+        assert parse_due('+2h', now_ts=before_gap) == before_gap + 7200
+        assert parse_due('02:30', now_ts=before_gap) is None
+        early = parse_due('2026-11-01T01:30:00-04:00')
+        late = parse_due('2026-11-01T01:30:00-05:00')
+        assert late - early == 3600
+    finally:
+        if previous is None:
+            os.environ.pop('TZ', None)
+        else:
+            os.environ['TZ'] = previous
+        time.tzset()
