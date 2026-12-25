@@ -40,7 +40,7 @@ def test_list_and_read_use_stable_uid_and_reject_old_generation(monkeypatch):
         def logout(self):
             calls.append('logout')
 
-    monkeypatch.setattr(email_imap, '_cfg', lambda _: dict(enabled=True, address='fixture', password='fixture'))
+    monkeypatch.setattr(email_imap, '_cfg', lambda _, **kwargs: dict(enabled=True, address='fixture', password='fixture'))
     monkeypatch.setattr(email_imap, '_imap_connect', lambda _: Inbox())
     assert 'полный id' in email_imap.mail_read('7')
     assert not calls
@@ -54,7 +54,7 @@ def test_list_and_read_use_stable_uid_and_reject_old_generation(monkeypatch):
     calls.clear()
     assert 'другому ящику или папке' in email_imap.mail_read(ref, folder='Archive')
     with monkeypatch.context() as patch:
-        patch.setattr(email_imap, '_cfg', lambda _: dict(enabled=True, address='other', password='fixture'))
+        patch.setattr(email_imap, '_cfg', lambda _, **kwargs: dict(enabled=True, address='other', password='fixture'))
         assert 'другому ящику или папке' in email_imap.mail_read(ref)
     assert not calls
     generation = b'43'
@@ -104,7 +104,7 @@ def test_imap_uid_roundtrip_over_loopback(monkeypatch):
             client.login('test', 'fixture')
             return client
 
-        monkeypatch.setattr(email_imap, '_cfg', lambda _: dict(enabled=True, address='fixture', password='fixture'))
+        monkeypatch.setattr(email_imap, '_cfg', lambda _, **kwargs: dict(enabled=True, address='fixture', password='fixture'))
         monkeypatch.setattr(email_imap, '_imap_connect', connect)
         try:
             ref = re.search(r'id=([0-9a-f]{24}:808:142) ', email_imap.mail_list(folder='台北 & Archive'))[1]
@@ -362,7 +362,7 @@ def test_mail_list_batches_headers_and_handles_unordered_partial_fetch(monkeypat
         def logout(self):
             pass
 
-    monkeypatch.setattr(email_imap, '_cfg', lambda _: dict(enabled=True, address='fixture', password='fixture'))
+    monkeypatch.setattr(email_imap, '_cfg', lambda _, **kwargs: dict(enabled=True, address='fixture', password='fixture'))
     monkeypatch.setattr(email_imap, '_imap_connect', lambda _: Inbox())
     listing = email_imap.mail_list(max_results=3)
     assert listing.index('newer') < listing.index('older')
@@ -379,7 +379,7 @@ def test_mailbox_names_quote_spaces_backslashes_and_quotes():
 def test_invalid_mailbox_name_is_rejected_without_connecting(monkeypatch):
     import pytest
 
-    monkeypatch.setattr(email_imap, '_cfg', lambda _: dict(enabled=True, address='fixture', password='fixture'))
+    monkeypatch.setattr(email_imap, '_cfg', lambda _, **kwargs: dict(enabled=True, address='fixture', password='fixture'))
     monkeypatch.setattr(email_imap, '_imap_connect', lambda _: pytest.fail('unexpected connection'))
     assert 'недопустимое имя' in email_imap.mail_list(folder='Work\rArchive')
 
@@ -407,7 +407,7 @@ def test_read_requests_bounded_literal_without_parsing_oversize_message(monkeypa
         def logout(self):
             calls.append('logout')
 
-    monkeypatch.setattr(email_imap, '_cfg', lambda _: cfg)
+    monkeypatch.setattr(email_imap, '_cfg', lambda _, **kwargs: cfg)
     monkeypatch.setattr(email_imap, '_imap_connect', lambda _: Inbox())
     monkeypatch.setattr(email_imap, '_MAX_PREVIEW_MESSAGE_BYTES', 16)
     monkeypatch.setattr(email_imap.email, 'message_from_bytes', lambda _: pytest.fail('parsed truncated MIME'))
@@ -436,7 +436,7 @@ def test_invalid_mail_port_blocks_only_selected_account(monkeypatch, bad_port):
     monkeypatch.setattr('noah.config.load', lambda: settings)
     monkeypatch.setattr(email_imap, '_imap_connect', lambda *_: pytest.fail('invalid settings reached transport'))
     assert 'imap_port' in email_imap.mail_status()
-    assert 'imap_port' in email_imap.mail_send('recipient@example.test', 'test', 'body')
+    assert 'error' not in email_imap._cfg(protocol='smtp')
     assert email_imap._cfg('working')['imap_port'] == 1143
     accounts = email_imap.mail_accounts()
     assert 'id: broken' in accounts and 'imap_port' in accounts and 'id: working' in accounts
@@ -466,3 +466,20 @@ def test_invalid_mail_list_limit_is_reported_without_connecting(monkeypatch, bad
     monkeypatch.setattr('noah.config.load', lambda: {'email': {'address': 'a@example.test', 'password': 'fixture'}})
     monkeypatch.setattr(email_imap, '_imap_connect', lambda *_: pytest.fail('invalid limit reached IMAP'))
     assert 'целое число' in email_imap.mail_list(max_results=bad_limit)
+
+
+def test_invalid_smtp_port_does_not_stop_imap_status(monkeypatch):
+    settings = {'email': {'address': 'a@example.test', 'password': 'fixture', 'smtp_port': 0}}
+    monkeypatch.setattr('noah.config.load', lambda: settings)
+
+    class Inbox:
+        def select(self, folder, *, readonly):
+            assert folder == 'INBOX' and readonly
+            return 'OK', [b'3']
+
+        def logout(self):
+            pass
+
+    monkeypatch.setattr(email_imap, '_imap_connect', lambda cfg: Inbox())
+    assert 'писем во Входящих: 3' in email_imap.mail_status()
+    assert 'smtp_port' in email_imap.mail_send('recipient@example.test', 'subject', 'body')

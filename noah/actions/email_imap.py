@@ -97,7 +97,7 @@ def _normalize_account(sec: dict, *, fallback_enabled: bool = True) -> dict:
         "smtp_tls_mode": str(sec.get("smtp_tls_mode") or "auto").strip().lower(),
         "use_ssl": bool(sec.get("use_ssl", preset["use_ssl"])),
         "timeout": timeout,
-        **({"error": f"Почта: исправьте настройки ящика ({', '.join(invalid)})."} if invalid else {}),
+        **({"invalid_fields": tuple(invalid)} if invalid else {}),
     }
 
 
@@ -123,13 +123,26 @@ def _accounts_from_section(sec: dict) -> list[dict]:
     return out
 
 
-def _cfg(account: str = "") -> dict:
+def _account_settings_error(cfg: dict, protocol: str = "") -> str:
+    fields = [field for field in cfg.get("invalid_fields", ())
+              if not protocol or field == "timeout" or field.startswith(f"{protocol}_")]
+    return f"Почта: исправьте настройки ящика ({', '.join(fields)})." if fields else ""
+
+
+def _cfg(account: str = "", *, protocol: str = "") -> dict:
     from noah.config import load as _load_cfg
     raw = _load_cfg() or {}
     sec = raw.get("email") or raw.get("yandex_mail") or {}
     global_enabled = bool(sec.get("enabled", True))
     accounts = _accounts_from_section(sec)
     wanted = str(account or sec.get("active_account") or "").strip().lower()
+    def selected_config(selected: dict) -> dict:
+        cfg = {**selected, "enabled": global_enabled and selected["enabled"]}
+        error = _account_settings_error(cfg, protocol)
+        if error:
+            cfg["error"] = error
+        return cfg
+
     if wanted:
         # Account IDs identify a mailbox even when two servers share a login.
         for fields in (("id",), ("address",), ("label", "preset")):
@@ -137,7 +150,7 @@ def _cfg(account: str = "") -> dict:
                 wanted == str(acc.get(field) or "").lower() for field in fields
             )]
             if len(matches) == 1:
-                return {**matches[0], "enabled": global_enabled and matches[0]["enabled"]}
+                return selected_config(matches[0])
             if len(matches) > 1:
                 return {"error": "Почта: неоднозначный аккаунт. Укажите точный email или id из списка аккаунтов."}
         return {"error": "Почта: указанный аккаунт не найден. Проверьте список аккаунтов."}
@@ -149,8 +162,8 @@ def _cfg(account: str = "") -> dict:
         if len(matches) > 1:
             return {"error": "Почта: неоднозначный аккаунт. Укажите точный email или id из списка аккаунтов."}
         selected = matches[0] if matches else accounts[0]
-        return {**selected, "enabled": global_enabled and selected["enabled"]}
-    return _normalize_account(sec, fallback_enabled=global_enabled)
+        return selected_config(selected)
+    return selected_config(_normalize_account(sec, fallback_enabled=global_enabled))
 
 
 def _dlp_guard_text(text: str) -> str | None:
@@ -258,18 +271,19 @@ def mail_accounts() -> str:
         return "Почта: ни одного аккаунта пока не настроено."
     lines = [f"Почтовые аккаунты ({len(accounts)}):"]
     for idx, acc in enumerate(accounts, 1):
+        error = _account_settings_error(acc)
         st = "вкл" if acc.get("enabled", True) else "выкл"
         lines.append(
             f"  {idx}. [{acc.get('preset', 'custom')}] {acc.get('address') or '(без адреса)'} "
             f"({acc.get('imap_host')}:{acc.get('imap_port')}, {st}; id: {acc.get('id')})"
-            + (f" — {acc['error']}" if acc.get("error") else "")
+            + (f" — {error}" if error else "")
         )
     return "\n".join(lines)
 
 
 def mail_status(account: str = "") -> str:
     """Проверить настройки и подключение к почтовому ящику по IMAP (safe)."""
-    cfg = _cfg(account)
+    cfg = _cfg(account, protocol="imap")
     if cfg.get("error"):
         return cfg["error"]
     if not cfg["enabled"]:
@@ -366,7 +380,7 @@ def _fetch_literals(data, wanted: set[str]) -> dict[str, bytes]:
 def mail_list(max_results: int = 10, folder: str = "INBOX", unread_only: bool = False,
               account: str = "") -> str:
     """Список последних писем из папки по IMAP (safe)."""
-    cfg = _cfg(account)
+    cfg = _cfg(account, protocol="imap")
     if cfg.get("error"):
         return cfg["error"]
     if not cfg["enabled"]:
@@ -430,7 +444,7 @@ def mail_list(max_results: int = 10, folder: str = "INBOX", unread_only: bool = 
 
 def mail_read(msg_id: str, folder: str = "INBOX", account: str = "") -> str:
     """Прочитать текст конкретного письма по id (safe)."""
-    cfg = _cfg(account)
+    cfg = _cfg(account, protocol="imap")
     if cfg.get("error"):
         return cfg["error"]
     if not cfg["enabled"]:
@@ -486,7 +500,7 @@ def mail_read(msg_id: str, folder: str = "INBOX", account: str = "") -> str:
 
 def mail_send(to: str, subject: str, text: str, account: str = "") -> str:
     """Отправить письмо по SMTP (confirm — внешняя коммуникация, DLP-контроль)."""
-    cfg = _cfg(account)
+    cfg = _cfg(account, protocol="smtp")
     if cfg.get("error"):
         return cfg["error"]
     if not cfg["enabled"]:
