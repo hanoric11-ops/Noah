@@ -326,19 +326,20 @@ class GatewayRouter:
         if not ok:
             return {"ok": False, "skipped": False, "reason": str(data.get("error") or data), "processed": 0}
 
-        updates = data.get("result") or []
+        updates = tg.parse_telegram_updates(data.get("result"), offset=offset)
+        if updates is None:
+            return {"ok": False, "skipped": False, "reason": "Некорректный список обновлений Telegram", "processed": 0}
         results = []
         max_uid = offset - 1
         for upd in updates:
-            uid = int(upd.get("update_id") or 0)
+            uid = upd["update_id"]
             if uid > max_uid:
                 max_uid = uid
-            msg = upd.get("message") or upd.get("edited_message") or {}
+            msg, frm, chat = tg.telegram_message(upd)
             text = str(msg.get("text") or msg.get("caption") or "").strip()
-            frm = msg.get("from") or {}
             sender = str(frm.get("id") or "")
             sender_name = str(frm.get("username") or frm.get("first_name") or sender or "Telegram")
-            chat_id = str((msg.get("chat") or {}).get("id") or "")
+            chat_id = str(chat.get("id") or "")
             if not sender or frm.get("is_bot"):
                 continue
 
