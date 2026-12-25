@@ -524,34 +524,37 @@ def office_pptx_edit(
         return "Office: нет python-pptx — pip install python-pptx"
     try:
         from pptx import Presentation
+        from pptx.enum.shapes import PP_PLACEHOLDER
         p = _resolve_path(path)
         if not os.path.isfile(p):
             return f"Office: файл не найден — {p}"
         original = _office_revision(p)
         prs = Presentation(p)
         idx = int(slide_index or 0)
-        if add_slide or idx <= 0 or idx > len(prs.slides):
+        if not add_slide and (idx < 0 or idx > len(prs.slides)):
+            return f"Office: слайд #{idx} не найден; презентация не изменена."
+        title_text = str(title or "").strip()
+        body_text = str(content or "").strip()
+        if add_slide or idx == 0:
             slide = prs.slides.add_slide(prs.slide_layouts[1])
             action_note = f"добавлен слайд #{len(prs.slides)}"
         else:
+            if not title_text and not body_text:
+                return "Office: укажите заголовок или текст; презентация не изменена."
             slide = prs.slides[idx - 1]
             action_note = f"обновлён слайд #{idx}"
-        if title and slide.shapes.title is not None:
-            slide.shapes.title.text = str(title).strip()[:120]
-        if content:
-            title_el = getattr(slide.shapes.title, "_element", None)
-            placed = False
-            for ph in slide.placeholders:
-                if getattr(ph, "_element", None) is not title_el and getattr(ph, "has_text_frame", False):
-                    ph.text_frame.text = str(content).strip()[:2000]
-                    placed = True
-                    break
-            if not placed and len(slide.shapes) > 0:
-                for sh in slide.shapes:
-                    if getattr(sh, "_element", None) is not title_el and getattr(sh, "has_text_frame", False):
-                        sh.text_frame.text = str(content).strip()[:2000]
-                        placed = True
-                        break
+        title_shape = slide.shapes.title
+        if title_text and title_shape is None:
+            return "Office: на слайде нет поля заголовка; презентация не изменена."
+        if body_text:
+            body_types = {PP_PLACEHOLDER.BODY, PP_PLACEHOLDER.OBJECT, PP_PLACEHOLDER.SUBTITLE}
+            targets = [ph for ph in slide.placeholders
+                       if ph.has_text_frame and ph.placeholder_format.type in body_types]
+            if len(targets) != 1:
+                return "Office: на слайде нет однозначного поля для текста; презентация не изменена."
+            targets[0].text_frame.text = body_text[:2000]
+        if title_text:
+            title_shape.text = title_text[:120]
         _save_office_file(p, prs.save, original=original)
         return f"Office: презентация .pptx обновлена — {p} ({action_note})."
     except Exception as exc:

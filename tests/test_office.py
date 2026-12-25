@@ -352,3 +352,30 @@ def test_pdf_page_ranges_are_clipped_and_keep_requested_order():
     assert _parse_page_spec('2,1000000000000-1,1-1000000000000,2', 3) == [1, 2, 0]
     assert _parse_page_spec('1000000000000-999999999999,8-9', 3) == []
     assert _parse_page_spec('1-1000000000000', 0) == []
+
+
+def test_powerpoint_edits_decline_invalid_targets_without_modifying_document(tmp_path):
+    import pytest
+    pptx = pytest.importorskip('pptx')
+    from pptx.util import Inches
+    from noah.actions import office
+
+    path = tmp_path / 'custom.pptx'
+    prs = pptx.Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[5])  # title only
+    slide.shapes.title.text = 'Original title'
+    slide.shapes.add_textbox(Inches(1), Inches(2), Inches(3), Inches(1)).text = 'Do not overwrite'
+    prs.save(path)
+    original = path.read_bytes()
+    assert 'не найден' in office.office_pptx_edit(str(path), slide_index=99, title='Wrong slide')
+    assert 'не найден' in office.office_pptx_edit(str(path), slide_index=-1, title='Wrong slide')
+    assert 'не изменена' in office.office_pptx_edit(str(path), slide_index=1)
+    assert 'не изменена' in office.office_pptx_edit(str(path), slide_index=1, title='New', content='Body')
+    assert path.read_bytes() == original
+    assert 'обновлена' in office.office_pptx_edit(str(path), slide_index=1, title='New')
+    updated = pptx.Presentation(path)
+    assert len(updated.slides) == 1
+    assert updated.slides[0].shapes.title.text == 'New'
+    assert updated.slides[0].shapes[-1].text == 'Do not overwrite'
+    assert 'добавлен' in office.office_pptx_edit(str(path), add_slide=True, title='Second', content='Body')
+    assert pptx.Presentation(path).slides[1].placeholders[1].text == 'Body'
