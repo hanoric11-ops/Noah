@@ -142,8 +142,13 @@ def _cfg(account: str = "") -> dict:
                 return {"error": "Почта: неоднозначный аккаунт. Укажите точный email или id из списка аккаунтов."}
         return {"error": "Почта: указанный аккаунт не найден. Проверьте список аккаунтов."}
     if accounts:
-        primary = _normalize_account(sec, fallback_enabled=global_enabled)
-        selected = primary if primary["address"] and primary["password"] else accounts[0]
+        # In a multi-account setup the top-level fields are a legacy mirror,
+        # not another mailbox. Prefer the matching real account when possible.
+        legacy_address = str(sec.get("address") or "").strip().lower()
+        matches = [item for item in accounts if legacy_address and item["address"].lower() == legacy_address]
+        if len(matches) > 1:
+            return {"error": "Почта: неоднозначный аккаунт. Укажите точный email или id из списка аккаунтов."}
+        selected = matches[0] if matches else accounts[0]
         return {**selected, "enabled": global_enabled and selected["enabled"]}
     return _normalize_account(sec, fallback_enabled=global_enabled)
 
@@ -368,7 +373,10 @@ def mail_list(max_results: int = 10, folder: str = "INBOX", unread_only: bool = 
         return "Почта (IMAP/SMTP) выключена в Настройках."
     if not (cfg["address"] and cfg["password"]):
         return _not_configured_msg(cfg)
-    limit = max(1, min(int(max_results or 10), 50))
+    try:
+        limit = max(1, min(int(max_results or 10), 50))
+    except (TypeError, ValueError, OverflowError):
+        return "Почта: укажите целое число писем для списка."
     fld = str(folder or "INBOX")
     criteria = "UNSEEN" if unread_only else "ALL"
     try:

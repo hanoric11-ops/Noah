@@ -435,3 +435,29 @@ def test_invalid_mail_port_blocks_only_selected_account(monkeypatch, bad_port):
     assert email_imap._cfg('working')['imap_port'] == 1143
     accounts = email_imap.mail_accounts()
     assert 'id: broken' in accounts and 'imap_port' in accounts and 'id: working' in accounts
+
+
+def test_legacy_mail_fields_do_not_override_selected_account_or_its_enabled_flag(monkeypatch):
+    settings = {'email': {'enabled': True, 'address': 'a@example.test', 'password': 'stale',
+                          'imap_host': 'stale.example.test', 'smtp_host': 'stale.example.test', 'accounts': [
+        {'id': 'first', 'address': 'a@example.test', 'password': 'new', 'enabled': False,
+         'imap_host': 'a.example.test', 'smtp_host': 'a.example.test'},
+        {'id': 'second', 'address': 'b@example.test', 'password': 'other', 'imap_host': 'b.example.test'},
+    ]}}
+    monkeypatch.setattr('noah.config.load', lambda: settings)
+    monkeypatch.setattr(email_imap, '_imap_connect', lambda *_: pytest.fail('disabled account reached IMAP'))
+    assert email_imap._cfg()['imap_host'] == 'a.example.test'
+    assert 'выключена' in email_imap.mail_status()
+    assert 'выключена' in email_imap.mail_send('recipient@example.test', 'subject', 'body')
+    assert email_imap._cfg('second')['imap_host'] == 'b.example.test'
+    settings['email']['address'] = 'removed@example.test'
+    assert email_imap._cfg()['id'] == 'first'
+    settings['email']['accounts'] = []
+    assert email_imap._cfg()['imap_host'] == 'stale.example.test'  # legacy single account
+
+
+@pytest.mark.parametrize('bad_limit', ['invalid', float('inf')])
+def test_invalid_mail_list_limit_is_reported_without_connecting(monkeypatch, bad_limit):
+    monkeypatch.setattr('noah.config.load', lambda: {'email': {'address': 'a@example.test', 'password': 'fixture'}})
+    monkeypatch.setattr(email_imap, '_imap_connect', lambda *_: pytest.fail('invalid limit reached IMAP'))
+    assert 'целое число' in email_imap.mail_list(max_results=bad_limit)
