@@ -1,4 +1,5 @@
 """Exercise the real Office HTTP handler and round-trip files on disk."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 from urllib.error import HTTPError
 from urllib.parse import urlencode
@@ -78,6 +79,12 @@ def test_web_office_storage_round_trip_and_structured_preview(tmp_path, monkeypa
         assert call('/save', {'path': 'note.md', 'text': 'stale editor', 'revision': a})[0] == 400
         assert call('/save', {'path': 'note.md', 'text': 'accidental create'})[0] == 400
         assert open_file('note.md')['text'] == 'first editor'
+        revision = result['revision']
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            pending = [pool.submit(call, '/save', {'path': 'note.md', 'text': text, 'revision': revision})
+                       for text in ('second editor', 'third editor')]
+            assert sorted(future.result()[0] for future in pending) == [200, 400]
+        assert open_file('note.md')['text'] in {'second editor', 'third editor'}
         assert call('/save', {'path': 'new.docx', 'text': 'Новый'})[0] == 200
         assert open_file('new.docx')['text'] == 'Новый'
         assert call('/save', {'path': 'new.xlsx', 'rows': [[0, '=1+2']]})[0] == 200

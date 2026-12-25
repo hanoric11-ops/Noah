@@ -21,6 +21,7 @@ import re
 import os
 import stat
 import tempfile
+from threading import Lock
 from collections.abc import Callable
 from typing import BinaryIO
 from pathlib import Path
@@ -30,6 +31,7 @@ from noah.paths import app_data_dir
 
 LIMIT_PDF_PAGES = 200
 LIMIT_CHARS = 20000
+_OFFICE_PUBLISH_LOCK = Lock()
 
 
 def _office_revision(path: str | Path) -> tuple[int, int, int, int, int]:
@@ -60,17 +62,18 @@ def _save_office_file(path: str, write: Callable[[BinaryIO], object], *,
             stream.close()  # Windows needs the handle closed before replace.
             if mode is not None and os.name != "nt":
                 temporary.chmod(mode)
-            if original is not None:
-                try:
-                    current = _office_revision(target)
-                except (FileNotFoundError, ValueError):
-                    current = None
-                if current != original:
-                    raise ValueError("файл изменился после открытия; повторите редактирование с актуальной версией")
-            if create_only:
-                os.link(temporary, target)  # publish atomically without overwriting
-            else:
-                os.replace(temporary, target)
+            with _OFFICE_PUBLISH_LOCK:
+                if original is not None:
+                    try:
+                        current = _office_revision(target)
+                    except (FileNotFoundError, ValueError):
+                        current = None
+                    if current != original:
+                        raise ValueError("файл изменился после открытия; повторите редактирование с актуальной версией")
+                if create_only:
+                    os.link(temporary, target)  # publish atomically without overwriting
+                else:
+                    os.replace(temporary, target)
         finally:
             stream.close()
             temporary.unlink(missing_ok=True)
