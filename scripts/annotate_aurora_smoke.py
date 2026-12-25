@@ -27,17 +27,24 @@ def annotations(path: Path) -> list[str]:
     return result or ["::error::Windows UI smoke did not complete successfully."]
 
 
+def panel_exit_annotation(output: str) -> list[str]:
+    panel_cases = re.findall(r"^tests/test_panel_smoke\.py::(test_[a-z0-9_]+)", output, re.M)
+    if panel_cases:
+        return [f"::error file=tests/test_panel_smoke.py::Panel run exited unsuccessfully; last case logged: {panel_cases[-1]}."]
+    return []
+
+
 def suite_annotations(path: Path, log: Path) -> list[str]:
+    try:
+        output = log.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        output = ""
     try:
         root = ET.parse(path).getroot()
     except (OSError, ET.ParseError):
-        try:
-            output = log.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            output = ""
         if re.search(r"\bTimeout \([0-9:]+\)!", output):
             return ["::error::Full pytest suite timed out before producing a report."]
-        return ["::error::Full pytest suite did not produce a readable test report."]
+        return panel_exit_annotation(output) or ["::error::Full pytest suite did not produce a readable test report."]
     result = []
     for case in root.iter("testcase"):
         if case.find("failure") is None and case.find("error") is None:
@@ -56,7 +63,9 @@ def suite_annotations(path: Path, log: Path) -> list[str]:
         result.append(f"::error{location}::Full pytest suite failed: {name}")
         if len(result) == 10:
             break
-    return result or ["::error::Full pytest suite did not complete successfully."]
+    if result:
+        return result
+    return panel_exit_annotation(output) or ["::error::Full pytest suite did not complete successfully."]
 
 
 if __name__ == "__main__":
