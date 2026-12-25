@@ -3263,3 +3263,43 @@ def test_mail_panel_opens_and_repairs_invalid_port_without_silent_fallback(monke
         window._save_settings(silent=True)
         assert email_imap._cfg()['imap_port'] == 1143
         assert 'error' not in email_imap._cfg()
+
+
+def test_dictation_stop_delivers_one_result_to_chat_input(panel, monkeypatch):
+    from PySide6.QtTest import QTest
+    from noah import dictation, voice
+
+    window, _app = panel
+    listeners = []
+
+    class Listener:
+        def __init__(self, on_text, **_):
+            self.on_text = on_text
+            listeners.append(self)
+
+        def start(self):
+            return True
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(voice, 'Listener', Listener)
+    monkeypatch.setattr(dictation, 'insert_text_into_active_window', lambda *a, **kw: pytest.fail('chat dictation pasted externally'))
+    monkeypatch.setattr(window, '_dictation_mgr', None, raising=False)
+    original = window.input.text()
+    try:
+        window.input.setText('Черновик:')
+        window._dictate_clicked('chat')
+        for _ in range(50):
+            if window._dictation_mgr.active and not window._dictation_start_pending:
+                break
+            QTest.qWait(10)
+        assert window._dictation_mgr.active and len(listeners) == 1
+        window._dictate_clicked('chat')
+        assert window._dictation_mgr.status()['state'] == 'recognizing'
+        listeners[0].on_text('голосовая заметка точка')
+        listeners[0].on_text('duplicate')
+        assert window.input.text() == 'Черновик: Голосовая заметка.'
+        assert window._dictation_mgr.status()['history_count'] == 1
+    finally:
+        window.input.setText(original)

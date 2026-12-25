@@ -31,6 +31,8 @@ class _PanelDictationMixin:
     def _dictate_clicked(self, target: str = "active_window") -> None:
         """Переключить голосовой ввод текста (диктовка в активное окно или чат)."""
         mgr = self._ensure_dictation_mgr()
+        if getattr(self, "_dictation_start_pending", False):
+            return
         if mgr.active:
             res = mgr.stop()
             if hasattr(self, "_side_dictate"):
@@ -51,6 +53,11 @@ class _PanelDictationMixin:
             self._toast(APP_NAME, str(res.get("message") or "Распознаю диктовку…"), 3000)
             return
 
+        if mgr.status()["state"] in {"recognizing", "delivering"}:
+            self._toast(APP_NAME, "Предыдущая диктовка ещё распознаётся.", 3000)
+            return
+        self._dictation_start_pending = True
+
         def _prep_and_start() -> None:
             try:
                 ve.ENGINE.build(self.cfg)
@@ -59,6 +66,8 @@ class _PanelDictationMixin:
                     self.dictation_error.emit(str(st.get("error") or "Микрофон недоступен."))
             except Exception as exc:
                 self.dictation_error.emit(f"Ошибка старта диктовки: {exc}")
+            finally:
+                self._dictation_start_pending = False
 
         if hasattr(self, "_side_dictate"):
             _ic_s = _qicon("stop")

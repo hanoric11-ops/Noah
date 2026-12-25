@@ -219,3 +219,46 @@ def test_text_translation_preserves_structure_and_does_not_guess_english_or_clip
     assert not st.translate_text('Bonjour ' * 300, target_lang='en', router=router)['ok']
     assert len(sent) == 1
     assert not st.translate_text('你好世界，这是中文测试内容。', target_lang='ja')['ok']
+
+
+def test_dictation_session_routes_result_once_and_rejects_restart_until_delivered(monkeypatch):
+    import noah.voice as voice
+
+    listeners = []
+    results, errors, inserts = [], [], []
+
+    class Listener:
+        def __init__(self, on_text, on_error, **_):
+            self.text, self.error = on_text, on_error
+            listeners.append(self)
+
+        def start(self):
+            if len(listeners) == 1:
+                self.error('Device unavailable')
+                return False
+            return True
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(voice, 'Listener', Listener)
+    monkeypatch.setattr(dct, 'insert_text_into_active_window',
+                        lambda text, paste_mode: inserts.append((text, paste_mode)) or {'ok': True})
+    manager = dct.DictationManager(on_result=results.append, on_error=errors.append)
+    assert not manager.start('typo')['ok'] and not listeners
+    assert manager.start('chat')['error'] == 'Device unavailable'
+    assert manager.start('chat')['active']
+    assert manager.stop()['was_active']
+    assert manager.status()['state'] == 'recognizing'
+    assert manager.start('clipboard')['busy']
+    assert len(listeners) == 2
+    listeners[1].text('первая фраза точка')
+    listeners[1].text('duplicate')
+    assert [(r['target'], r['text']) for r in results] == [('chat', 'Первая фраза.')]
+    assert not inserts and not errors
+    assert manager.start('clipboard')['active']
+    assert manager.stop()['ok']
+    listeners[1].text('stale result')
+    listeners[2].text('вторая фраза точка')
+    assert inserts == [('Вторая фраза.', 'clipboard_only')]
+    assert manager.status()['state'] == 'idle' and manager.status()['history_count'] == 2
