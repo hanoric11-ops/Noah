@@ -74,6 +74,7 @@ def _normalize_account(sec: dict, *, fallback_enabled: bool = True) -> dict:
         "imap_port": int(sec.get("imap_port") or preset["imap_port"]),
         "smtp_host": str(sec.get("smtp_host") or preset["smtp_host"]).strip(),
         "smtp_port": int(sec.get("smtp_port") or preset["smtp_port"]),
+        "smtp_tls_mode": str(sec.get("smtp_tls_mode") or "auto").strip().lower(),
         "use_ssl": bool(sec.get("use_ssl", preset["use_ssl"])),
         "timeout": max(5, min(60, int(sec.get("timeout") or 15))),
     }
@@ -460,6 +461,9 @@ def mail_send(to: str, subject: str, text: str, account: str = "") -> str:
         return cfg["error"]
     if not cfg["enabled"]:
         return "Почта (IMAP/SMTP) выключена в Настройках."
+    smtp_mode = cfg.get("smtp_tls_mode", "auto")
+    if smtp_mode not in {"auto", "implicit", "starttls"}:
+        return "Почта: недопустимый режим TLS для SMTP."
     recipient = str(to or "").strip()
     subj = str(subject or "").strip()
     if any(ch in field for field in (recipient, subj) for ch in "\r\n\x00"):
@@ -487,7 +491,7 @@ def mail_send(to: str, subject: str, text: str, account: str = "") -> str:
 
     try:
         tls = ssl.create_default_context()
-        if int(cfg["smtp_port"]) == 465:
+        if smtp_mode == "implicit" or (smtp_mode == "auto" and cfg["smtp_port"] == 465):
             with smtplib.SMTP_SSL(cfg["smtp_host"], cfg["smtp_port"], timeout=cfg["timeout"], context=tls) as srv:
                 srv.login(cfg["address"], cfg["password"])
                 srv.send_message(msg)

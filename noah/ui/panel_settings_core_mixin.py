@@ -722,9 +722,15 @@ class _PanelSettingsCoreMixin:
             _no_wheel(field)
         self.cb_email_imap_ssl = QCheckBox("Прямой TLS (иначе STARTTLS)")
         self.cb_email_imap_ssl.setChecked(bool(_ecfg.get("use_ssl", True)))
+        self.cmb_email_smtp_tls = QComboBox()
+        for label, mode in (("Авто по порту", "auto"), ("Прямой TLS", "implicit"), ("STARTTLS", "starttls")):
+            self.cmb_email_smtp_tls.addItem(label, mode)
+        _no_wheel(self.cmb_email_smtp_tls)
+        self.cmb_email_smtp_tls.setCurrentIndex(self.cmb_email_smtp_tls.findData(_ecfg.get("smtp_tls_mode") or "auto"))
         flin.addRow("Порт IMAP:", self.sp_email_imap_port)
         flin.addRow("Защита IMAP:", self.cb_email_imap_ssl)
         flin.addRow("Порт SMTP:", self.sp_email_smtp_port)
+        flin.addRow("Защита SMTP:", self.cmb_email_smtp_tls)
 
         def _refresh_mail_accounts_combo(select_idx: int = 0) -> None:
             self.cmb_email_accounts.blockSignals(True)
@@ -758,6 +764,8 @@ class _PanelSettingsCoreMixin:
             self.sp_email_imap_port.setValue(int(acc.get("imap_port") or 993))
             self.sp_email_smtp_port.setValue(int(acc.get("smtp_port") or 465))
             self.cb_email_imap_ssl.setChecked(bool(acc.get("use_ssl", True)))
+            mode = str(acc.get("smtp_tls_mode") or "auto").strip().lower()
+            self.cmb_email_smtp_tls.setCurrentIndex(self.cmb_email_smtp_tls.findData(mode))
 
         def _on_mail_account_selected(combo_idx: int) -> None:
             data_idx = self.cmb_email_accounts.itemData(combo_idx)

@@ -3201,12 +3201,14 @@ def test_mail_settings_save_preserves_custom_transport_and_account_identity(pane
     window.ed_email_addr.setText('renamed@example.test')
     window.sp_email_imap_port.setValue(1143)
     window.sp_email_smtp_port.setValue(1587)
+    window.cmb_email_smtp_tls.setCurrentIndex(window.cmb_email_smtp_tls.findData("implicit"))
     window.cb_email_imap_ssl.setChecked(False)
     window._save_settings(silent=True)
     email = saved[-1]['email']
     selected, = email['accounts']
     assert selected['address'] == email['active_account'] == 'renamed@example.test'
     assert (selected['imap_port'], selected['smtp_port'], selected['use_ssl']) == (1143, 1587, False)
+    assert selected['smtp_tls_mode'] == email['smtp_tls_mode'] == 'implicit'
     assert (selected['id'], selected['label'], selected['enabled'], selected['timeout']) == ('stable-fixture', 'Custom', False, 24)
 
 

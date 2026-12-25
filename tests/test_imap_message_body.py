@@ -166,8 +166,8 @@ def test_imap_starttls_must_succeed_before_credentials_are_sent(monkeypatch):
     assert calls == ['starttls', 'shutdown']
 
 
-@pytest.mark.parametrize("implicit_tls", [True, False], ids=["implicit", "starttls"])
-def test_imap_and_smtp_over_verified_tls(tmp_path, monkeypatch, implicit_tls):
+@pytest.mark.parametrize("implicit_tls,smtp_mode", [(True, "auto"), (False, "auto"), (True, "implicit"), (False, "starttls")])
+def test_imap_and_smtp_over_verified_tls(tmp_path, monkeypatch, implicit_tls, smtp_mode):
     import shutil
     import ssl
     import subprocess
@@ -298,11 +298,13 @@ def test_imap_and_smtp_over_verified_tls(tmp_path, monkeypatch, implicit_tls):
         worker.start()
         # Route just this fixture's configured implicit-TLS port to the
         # ephemeral listener, keeping the real smtplib protocol and TLS.
-        smtp_ssl = email_imap.smtplib.SMTP_SSL
-        monkeypatch.setattr(email_imap.smtplib, 'SMTP_SSL',
-                            lambda host, _port, **kw: smtp_ssl(host, server.server_address[1], **kw))
+        if implicit_tls and smtp_mode == "auto":
+            smtp_ssl = email_imap.smtplib.SMTP_SSL
+            monkeypatch.setattr(email_imap.smtplib, 'SMTP_SSL',
+                                lambda host, _port, **kw: smtp_ssl(host, server.server_address[1], **kw))
         settings = {'email': {'enabled': True, 'address': 'sender@example.test', 'password': 'fixture',
-                              'use_ssl': False, 'smtp_host': 'localhost', 'smtp_port': 465 if implicit_tls else server.server_address[1]}}
+                              'use_ssl': False, 'smtp_host': 'localhost', 'smtp_tls_mode': smtp_mode,
+                              'smtp_port': 465 if implicit_tls and smtp_mode == 'auto' else server.server_address[1]}}
         monkeypatch.setattr('noah.config.load', lambda **_: settings)
         args = dict(action='send', to='recipient@example.test', subject='Проверка', text='Тестовое письмо')
         try:

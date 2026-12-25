@@ -117,6 +117,7 @@ class _PanelBusRuntimeMixin:
             "imap_port": self.sp_email_imap_port.value(),
             "smtp_host": self.ed_email_smtp.text().strip() or "smtp.yandex.ru",
             "smtp_port": self.sp_email_smtp_port.value(),
+            "smtp_tls_mode": self.cmb_email_smtp_tls.currentData() or previous.get("smtp_tls_mode") or "auto",
             "use_ssl": self.cb_email_imap_ssl.isChecked(),
         }
 
