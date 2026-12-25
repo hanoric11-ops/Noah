@@ -16,6 +16,8 @@
 from __future__ import annotations
 
 import json
+import math
+import re
 import os
 import stat
 import tempfile
@@ -380,6 +382,21 @@ def office_xlsx_create(path: str, title: str = "", content: str = "") -> str:
         return f"Office (xlsx): ошибка — {type(exc).__name__}: {exc}"
 
 
+def _xlsx_cell_value(value: str) -> object:
+    text = str(value).strip()
+    if re.fullmatch(r"[+-]?[0-9]+", text):
+        digits = text.lstrip("+-")
+        # Excel rounds long numbers; leading zeros and long IDs are text.
+        if len(digits) > 15 or (len(digits) > 1 and digits.startswith("0")):
+            return value
+        return int(text)
+    try:
+        number = float(text)
+    except (TypeError, ValueError):
+        return value
+    return number if math.isfinite(number) else value
+
+
 def office_xlsx_edit(
     path: str,
     sheet: str = "",
@@ -395,6 +412,15 @@ def office_xlsx_edit(
         p = _resolve_path(path)
         if not os.path.isfile(p):
             return f"Office: файл не найден — {p}"
+        coordinate = str(cell or "").strip().upper()
+        lines = [line for line in str(append_rows or "").splitlines() if line.strip()]
+        if not coordinate and not lines:
+            return "Office: укажите ячейку или строки; таблица не изменена."
+        if coordinate:
+            match = re.fullmatch(r"([A-Z]{1,3})([1-9][0-9]{0,6})", coordinate)
+            if (match is None or int(match[2]) > 1_048_576
+                    or openpyxl.utils.column_index_from_string(match[1]) > 16_384):
+                return "Office: недопустимый адрес ячейки Excel; таблица не изменена."
         macro_enabled = Path(p).suffix.lower() == ".xlsm"
         original = _office_revision(p)
         wb = openpyxl.load_workbook(p, keep_vba=macro_enabled)
@@ -406,36 +432,13 @@ def office_xlsx_edit(
             else:
                 ws = wb.active
 
-            cells_updated = 0
-            if cell:
-                val: object = value
-                # Автоматически распознаём числа для корректных формул Excel
-                try:
-                    if str(value).strip().lstrip("-").isdigit():
-                        val = int(str(value).strip())
-                    else:
-                        val = float(str(value).strip())
-                except Exception:
-                    val = value
-                ws[str(cell).strip().upper()] = val
-                cells_updated += 1
+            if coordinate:
+                ws[coordinate] = _xlsx_cell_value(value)
 
-            rows_added = 0
-            for line in str(append_rows or "").splitlines():
-                if not line.strip():
-                    continue
-                parsed_row: list = []
-                for raw_c in line.split("|"):
-                    s = raw_c.strip()
-                    if s.lstrip("-").isdigit():
-                        parsed_row.append(int(s))
-                    else:
-                        try:
-                            parsed_row.append(float(s))
-                        except Exception:
-                            parsed_row.append(s)
-                ws.append(parsed_row)
-                rows_added += 1
+            for line in lines:
+                if ws.max_row >= 1_048_576 or line.count("|") >= 16_384:
+                    return "Office: добавляемые строки выходят за границы Excel; таблица не изменена."
+                ws.append([_xlsx_cell_value(raw.strip()) for raw in line.split("|")])
 
             _save_office_file(p, wb.save, original=original)
         finally:
@@ -444,7 +447,7 @@ def office_xlsx_edit(
                 wb.vba_archive.close()
         return (
             f"Office: таблица .xlsx обновлена — {p} "
-            f"(лист={ws.title}, ячеек={cells_updated}, добавлено строк={rows_added})."
+            f"(лист={ws.title}, ячеек={int(bool(coordinate))}, добавлено строк={len(lines)})."
         )
     except Exception as exc:
         return f"Office (xlsx_edit): ошибка — {type(exc).__name__}: {exc}"

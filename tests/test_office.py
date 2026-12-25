@@ -379,3 +379,27 @@ def test_powerpoint_edits_decline_invalid_targets_without_modifying_document(tmp
     assert updated.slides[0].shapes[-1].text == 'Do not overwrite'
     assert 'добавлен' in office.office_pptx_edit(str(path), add_slide=True, title='Second', content='Body')
     assert pptx.Presentation(path).slides[1].placeholders[1].text == 'Body'
+
+
+def test_excel_edit_preserves_identifier_text_and_refuses_invalid_coordinates(tmp_path):
+    import pytest
+    openpyxl = pytest.importorskip('openpyxl')
+    from noah.actions import office
+
+    path = tmp_path / 'identifiers.xlsx'
+    assert 'готова' in office.office_xlsx_create(str(path), content='initial')
+    original = path.read_bytes()
+    for cell in ('XFE1', 'A1048577', 'A1:B2'):
+        assert 'недопустимый адрес' in office.office_xlsx_edit(str(path), cell=cell, value='42', append_rows='extra')
+        assert path.read_bytes() == original
+    assert 'не изменена' in office.office_xlsx_edit(str(path), sheet='Unrequested sheet')
+    assert path.read_bytes() == original
+    assert 'обновлена' in office.office_xlsx_edit(
+        str(path), cell='A1', value='00123', append_rows='1234567890123456|NaN|1e999|42|2.5|=D2+E2',
+    )
+    workbook = openpyxl.load_workbook(path)
+    try:
+        assert workbook.active['A1'].value == '00123'
+        assert [cell.value for cell in workbook.active[2]][:6] == ['1234567890123456', 'NaN', '1e999', 42, 2.5, '=D2+E2']
+    finally:
+        workbook.close()
