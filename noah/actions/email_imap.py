@@ -18,7 +18,6 @@ import base64
 import email
 from email.header import decode_header
 from email.message import EmailMessage
-from email.utils import parseaddr
 import hashlib
 import imaplib
 import json
@@ -498,6 +497,21 @@ def mail_read(msg_id: str, folder: str = "INBOX", account: str = "") -> str:
                 pass
 
 
+def _single_mailbox(value: str) -> str | None:
+    if not value or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        return None
+    try:
+        message = EmailMessage()
+        message["To"] = value
+        header = message["To"]
+        if header.defects or len(header.addresses) != 1 or any(g.display_name is not None for g in header.groups):
+            return None
+        mailbox = header.addresses[0]
+        return mailbox.addr_spec if mailbox.username and mailbox.domain else None
+    except (ValueError, IndexError):
+        return None
+
+
 def mail_send(to: str, subject: str, text: str, account: str = "") -> str:
     """Отправить письмо по SMTP (confirm — внешняя коммуникация, DLP-контроль)."""
     cfg = _cfg(account, protocol="smtp")
@@ -508,13 +522,14 @@ def mail_send(to: str, subject: str, text: str, account: str = "") -> str:
     smtp_mode = cfg.get("smtp_tls_mode", "auto")
     if smtp_mode not in {"auto", "implicit", "starttls"}:
         return "Почта: недопустимый режим TLS для SMTP."
-    recipient = str(to or "").strip()
-    subj = str(subject or "").strip()
+    recipient = str(to or "")
+    subj = str(subject or "")
     if any(ch in field for field in (recipient, subj) for ch in "\r\n\x00"):
         return "Почта: недопустимый символ в получателе или теме."
-    to_addr = parseaddr(recipient)[1] or recipient
+    to_addr = _single_mailbox(recipient)
+    subj = subj.strip()
     body = str(text or "").strip()
-    if not (to_addr and "@" in to_addr and body):
+    if not (to_addr and body):
         return "Почта: укажите корректный адрес получателя ('to') и текст ('text')."
     reason = _dlp_guard_text(f"{to_addr}\n{subj}\n{body}")
     if reason:
@@ -522,13 +537,17 @@ def mail_send(to: str, subject: str, text: str, account: str = "") -> str:
     if not (cfg["address"] and cfg["password"]):
         return _not_configured_msg(cfg)
 
+    from_addr = _single_mailbox(cfg["address"])
+    if not from_addr:
+        return "Почта: исправьте адрес отправителя в настройках ящика."
+
     from noah.supervisor import guard_outbound_url, find_whitelist_block_in_exception
     wl_ok, wl_msg = guard_outbound_url(cfg["smtp_host"], service=cfg["smtp_host"], exact_only=True)
     if not wl_ok:
         return wl_msg
 
     msg = EmailMessage()
-    msg["From"] = cfg["address"]
+    msg["From"] = from_addr
     msg["To"] = to_addr
     msg["Subject"] = subj or "(без темы)"
     msg.set_content(body)

@@ -483,3 +483,20 @@ def test_invalid_smtp_port_does_not_stop_imap_status(monkeypatch):
     monkeypatch.setattr(email_imap, '_imap_connect', lambda cfg: Inbox())
     assert 'писем во Входящих: 3' in email_imap.mail_status()
     assert 'smtp_port' in email_imap.mail_send('recipient@example.test', 'subject', 'body')
+
+
+@pytest.mark.parametrize('recipient', ['first@example.test, second@example.test', 'Team: a@example.test;',
+                                      'broken@', '@example.test', 'a@example.test\r\n', 'a@exa mple.test'])
+def test_smtp_rejects_ambiguous_or_malformed_recipient_before_network(monkeypatch, recipient):
+    monkeypatch.setattr('noah.config.load', lambda: {'email': {'address': 'a@example.test', 'password': 'fixture'}})
+    monkeypatch.setattr('noah.supervisor.guard_outbound_url', lambda *_a, **_kw: pytest.fail('reached network guard'))
+    assert 'отправлено' not in email_imap.mail_send(recipient, 'Subject', 'Body')
+    assert email_imap._single_mailbox('Имя <a@example.test>') == 'a@example.test'
+
+
+def test_smtp_rejects_malformed_configured_sender_before_network(monkeypatch):
+    monkeypatch.setattr('noah.config.load', lambda: {'email': {'address': 'a@example.test\nBcc: b@example.test',
+                                                            'password': 'fixture'}})
+    monkeypatch.setattr(email_imap, '_dlp_guard_text', lambda *_: None)
+    monkeypatch.setattr('noah.supervisor.guard_outbound_url', lambda *_a, **_kw: pytest.fail('reached network guard'))
+    assert 'адрес отправителя' in email_imap.mail_send('a@example.test', 'Subject', 'Body')
