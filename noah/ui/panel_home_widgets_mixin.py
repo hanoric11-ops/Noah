@@ -321,8 +321,15 @@ class _PanelHomeWidgetsMixin:
                         act_name == "offline_keep_awake_on",
                         str(msg.get("remaining_str") or ""),
                     )
-                elif act_name == "app_mixer_set" and msg.get("ok") and not isinstance(msg.get("sessions"), list):
-                    self.bus.send({"type": "home.action", "action": "app_mixer_list"})
+                elif act_name == "app_mixer_set":
+                    if not msg.get("ok"):
+                        self.island.model.push_hud(
+                            "⚠", "Микшер", str(msg.get("error") or "Не удалось изменить звук.")[:85],
+                            ttl_sec=3.0, accent="#F59E0B",
+                        )
+                        self.island.refresh_display()
+                    elif not isinstance(msg.get("sessions"), list):
+                        self.bus.send({"type": "home.action", "action": "app_mixer_list"})
 
                 if isinstance(msg.get("shelf"), list):
                     self.island.model.set_shelf_items(msg["shelf"])

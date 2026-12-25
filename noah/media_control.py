@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -426,7 +427,7 @@ def get_volume_level(timeout_s: float = 1.5) -> dict:
                     capture_output=True, text=True, timeout=timeout_s, check=False,
                 )
                 import re as _re
-                m = _re.search(r"(\d{1,3})%", res.stdout or "")
+                m = _re.search(r"(\d+)%", res.stdout or "")
                 if res.returncode == 0 and m:
                     m_res = subprocess.run(
                         [pactl, "get-sink-mute", "@DEFAULT_SINK@"],
@@ -695,7 +696,8 @@ def list_app_audio_sessions(timeout_s: float = 2.0) -> list[dict]:
         if not pactl:
             return []
         try:
-            res = subprocess.run([pactl, "list", "sink-inputs"], capture_output=True, text=True, timeout=timeout_s, check=False)
+            res = subprocess.run([pactl, "list", "sink-inputs"], capture_output=True, text=True,
+                                 timeout=timeout_s, check=False, env={**os.environ, "LC_ALL": "C"})
             if res.returncode == 0:
                 return _parse_pactl_sink_inputs(res.stdout or "")
         except Exception:
@@ -712,63 +714,80 @@ def set_app_volume(
     timeout_s: float = 2.0,
 ) -> dict:
     """Установить громкость или mute конкретного приложения в микшере."""
-    needle = str(app_name or "").strip().lower()
+    needle = str(app_name or "").strip().casefold()
     if not needle:
         return {"ok": False, "error": "Укажите имя приложения для микшера."}
+    if level_pct is None and muted is None:
+        return {"ok": False, "error": "Укажите громкость или состояние звука."}
+    if muted is not None and type(muted) is not bool:
+        return {"ok": False, "error": "Состояние звука должно быть логическим значением."}
+    try:
+        if level_pct is not None and (isinstance(level_pct, bool) or not math.isfinite(float(level_pct))):
+            raise ValueError
+        level = _clamp_pct(level_pct) if level_pct is not None else None
+    except (TypeError, ValueError, OverflowError):
+        return {"ok": False, "error": "Некорректная громкость приложения."}
 
     if sys.platform.startswith("win"):
         try:
             from pycaw.pycaw import AudioUtilities, ISimpleAudioVolume
-            matched: list[str] = []
+            sessions = []
             for sess in AudioUtilities.GetAllSessions() or []:
                 proc = getattr(sess, "Process", None)
-                if proc is None:
-                    continue
-                try:
-                    pname = str(proc.name() or "").strip()
-                except Exception:
-                    continue
-                if needle not in pname.lower():
-                    continue
-                sv = sess._ctl.QueryInterface(ISimpleAudioVolume)
-                if level_pct is not None:
-                    sv.SetMasterVolume(_clamp_pct(level_pct) / 100.0, None)
-                if muted is not None:
-                    sv.SetMute(1 if muted else 0, None)
-                matched.append(pname)
-            if not matched:
-                return {"ok": False, "error": f"Приложение «{app_name}» не найдено среди активных аудиопотоков."}
-            return {
-                "ok": True,
-                "matched": matched,
-                "level": _clamp_pct(level_pct) if level_pct is not None else None,
-                "muted": muted,
-                "backend": "windows:pycaw",
-            }
+                if proc is not None:
+                    try:
+                        name = str(proc.name() or "").strip()
+                    except Exception:
+                        continue
+                    if name:
+                        sessions.append((name, sess))
         except Exception as exc:
-            return {"ok": False, "error": f"Ошибка микшера Windows: {exc}"}
+            return {"ok": False, "error": f"Не удалось прочитать микшер Windows: {type(exc).__name__}."}
+        backend = "windows:pycaw"
 
-    if sys.platform.startswith("linux"):
+        def apply(sess, operation):
+            volume = sess._ctl.QueryInterface(ISimpleAudioVolume)
+            if operation == "volume":
+                volume.SetMasterVolume(level / 100.0, None)
+            else:
+                volume.SetMute(1 if muted else 0, None)
+            return True
+
+    elif sys.platform.startswith("linux"):
         pactl = shutil.which("pactl")
         if not pactl:
             return {"ok": False, "error": "Для по-приложенческого микшера на Linux требуется pactl (PulseAudio/PipeWire)."}
-        sessions = list_app_audio_sessions(timeout_s=timeout_s)
-        matched_ids = [s for s in sessions if needle in str(s.get("name") or "").lower()]
-        if not matched_ids:
-            return {"ok": False, "error": f"Поток приложения «{app_name}» не найден."}
-        for s in matched_ids:
-            sid = str(s["id"])
-            if level_pct is not None:
-                subprocess.run([pactl, "set-sink-input-volume", sid, f"{_clamp_pct(level_pct)}%"], capture_output=True, timeout=timeout_s, check=False)
-            if muted is not None:
-                subprocess.run([pactl, "set-sink-input-mute", sid, "1" if muted else "0"], capture_output=True, timeout=timeout_s, check=False)
-        return {
-            "ok": True,
-            "matched": [s["name"] for s in matched_ids],
-            "level": _clamp_pct(level_pct) if level_pct is not None else None,
-            "muted": muted,
-            "backend": "linux:pactl",
-        }
+        sessions = [(item["name"], item["id"]) for item in list_app_audio_sessions(timeout_s=timeout_s)]
+        backend = "linux:pactl"
 
-    return {"ok": False, "error": f"Платформа {sys.platform} не поддерживает по-приложенческий микшер."}
+        def apply(sid, operation):
+            command, value = (("set-sink-input-volume", f"{level}%") if operation == "volume"
+                              else ("set-sink-input-mute", "1" if muted else "0"))
+            result = subprocess.run([pactl, command, str(sid), value], capture_output=True,
+                                    timeout=timeout_s, check=False)
+            return result.returncode == 0
 
+    else:
+        return {"ok": False, "error": f"Платформа {sys.platform} не поддерживает по-приложенческий микшер."}
+
+    exact = [(name, session) for name, session in sessions if name.casefold() == needle]
+    matches = exact or [(name, session) for name, session in sessions if needle in name.casefold()]
+    if not matches:
+        return {"ok": False, "error": f"Приложение «{app_name}» не найдено среди активных аудиопотоков."}
+    if len({name.casefold() for name, _ in matches}) > 1:
+        return {"ok": False, "error": "Подходят несколько приложений. Укажите точное имя из микшера."}
+
+    operations = (["volume"] if level is not None else []) + (["mute"] if muted is not None else [])
+    succeeded = 0
+    for _name, session in matches:
+        for operation in operations:
+            try:
+                succeeded += int(apply(session, operation))
+            except Exception:
+                pass
+    total = len(matches) * len(operations)
+    result = {"ok": succeeded == total, "matched": [name for name, _ in matches], "level": level,
+              "muted": muted, "backend": backend, "applied": succeeded, "requested": total}
+    if succeeded != total:
+        result["error"] = f"Микшер применил {succeeded} из {total} изменений. Проверьте состояние аудиопотоков."
+    return result
