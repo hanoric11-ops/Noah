@@ -62,6 +62,14 @@ def test_web_office_storage_round_trip_and_structured_preview(tmp_path, monkeypa
         assert open_file('данные.csv')['rows'] == [['0', 'False', '001', 'a,b']]
         assert call('/save', {'path': 'данные.csv', 'rows': ['not a row']})[0] == 400
         assert open_file('данные.csv')['rows'] == [['0', 'False', '001', 'a,b']]
+        csv_path = workspace / 'данные.csv'
+        csv_original = csv_path.read_bytes()
+        assert call('/save', {'path': csv_path.name, 'rows': [['x']] * 1001})[0] == 400
+        assert csv_path.read_bytes() == csv_original
+        oversized = workspace / 'oversized.csv'
+        oversized.write_text('x\n' * 1001, encoding='utf-8')
+        oversized_reply = open_file(oversized.name)
+        assert not oversized_reply['ok'] and 'rows' not in oversized_reply
         assert call('/save', {'path': 'note.md', 'text': '# Привет'})[0] == 200
         assert open_file('note.md')['text'] == '# Привет'
         assert call('/save', {'path': 'new.docx', 'text': 'Новый'})[0] == 200
