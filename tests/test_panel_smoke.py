@@ -3206,7 +3206,8 @@ def test_mail_settings_save_preserves_custom_transport_and_account_identity(pane
     window._save_settings(silent=True)
     email = saved[-1]['email']
     selected, = email['accounts']
-    assert selected['address'] == email['active_account'] == 'renamed@example.test'
+    assert selected['address'] == 'renamed@example.test'
+    assert email['active_account'] == 'stable-fixture'
     assert (selected['imap_port'], selected['smtp_port'], selected['use_ssl']) == (1143, 1587, False)
     assert selected['smtp_tls_mode'] == email['smtp_tls_mode'] == 'implicit'
     assert (selected['id'], selected['label'], selected['enabled'], selected['timeout']) == ('stable-fixture', 'Custom', False, 24)
@@ -3236,7 +3237,7 @@ def test_mail_account_switch_keeps_edits_and_loads_active_account(monkeypatch):
         assert window.sp_email_smtp_port.value() == 2587
         window._save_settings(silent=True)
         email = saved[-1]['email']
-        assert email['active_account'] == 'b@example.test'
+        assert email['active_account'] == 'custom-b'
         assert [(a['id'], a['imap_port'], a['smtp_port']) for a in email['accounts']] == [
             ('custom-a', 2143, 1587), ('custom-b', 1993, 2587),
         ]

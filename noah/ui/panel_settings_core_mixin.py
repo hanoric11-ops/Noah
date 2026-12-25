@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from noah.ui.panel_helpers import _no_wheel
 from pathlib import Path
+from uuid import uuid4
 from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QPushButton, QLabel, QCheckBox, QComboBox, QFormLayout, QGroupBox, QFileDialog, QSizePolicy, QSpinBox
 from PySide6.QtCore import Qt
 from noah import supervisor as supervisor_mod
@@ -793,7 +794,7 @@ class _PanelSettingsCoreMixin:
                     self._email_accounts_data.append(entry)
             new_idx = len(self._email_accounts_data)
             self._email_accounts_data.append({
-                "id": f"gmail-{new_idx + 1}",
+                "id": uuid4().hex,
                 "preset": "gmail",
                 "address": "",
                 "password": "",
@@ -820,9 +821,8 @@ class _PanelSettingsCoreMixin:
                 self._save_settings(silent=True)
 
         wanted = str(_ecfg.get("active_account") or _ecfg.get("address") or "").strip().lower()
-        active_idx = next((i for i, acc in enumerate(self._email_accounts_data) if wanted and wanted in {
-            str(acc.get("id") or "").lower(), str(acc.get("address") or "").lower(),
-        }), 0)
+        active_idx = next((i for field in ("id", "address") for i, acc in enumerate(self._email_accounts_data)
+                           if wanted and wanted == str(acc.get(field) or "").strip().lower()), 0)
         _refresh_mail_accounts_combo(active_idx)
         _load_mail_account_fields(active_idx if self._email_accounts_data else -1)
         self.cmb_email_accounts.currentIndexChanged.connect(_on_mail_account_selected)

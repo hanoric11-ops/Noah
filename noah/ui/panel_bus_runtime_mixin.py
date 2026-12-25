@@ -244,7 +244,8 @@ class _PanelBusRuntimeMixin:
             elif fields["address"] or fields["password"]:
                 self._email_accounts_data.append(fields)
             _em["accounts"] = [dict(a) for a in self._email_accounts_data if a.get("address") or a.get("password")]
-            _em["active_account"] = _em["address"]
+            selected = self._email_accounts_data[cur_idx] if cur_idx is not None else fields
+            _em["active_account"] = selected["id"] if selected.get("address") or selected.get("password") else ""
             if hasattr(self, "cmb_email_accounts") and isinstance(cur_idx, int) and 0 <= cur_idx < len(self._email_accounts_data):
                 self.cmb_email_accounts.setItemText(cur_idx, f"[{_em['preset']}] {_em['address'] or '(новый ящик)'}")
         _sec = cfg.setdefault("security", {})

@@ -110,8 +110,8 @@ def _cfg(account: str = "") -> dict:
     accounts = _accounts_from_section(sec)
     wanted = str(account or sec.get("active_account") or "").strip().lower()
     if wanted:
-        # Prefer an exact account ID/address over labels and provider names.
-        for fields in (("id", "address"), ("label", "preset")):
+        # Account IDs identify a mailbox even when two servers share a login.
+        for fields in (("id",), ("address",), ("label", "preset")):
             matches = [acc for acc in accounts if any(
                 wanted == str(acc.get(field) or "").lower() for field in fields
             )]

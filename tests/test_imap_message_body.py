@@ -408,3 +408,15 @@ def test_read_requests_bounded_literal_without_parsing_oversize_message(monkeypa
     monkeypatch.setattr(email_imap.email, 'message_from_bytes', lambda _: pytest.fail('parsed truncated MIME'))
     assert 'почтовом клиенте' in email_imap.mail_read(f'{scope}:42:91')
     assert calls == [('FETCH', '91', '(UID BODY.PEEK[]<0.17>)'), 'logout']
+
+
+def test_active_account_id_selects_correct_server_when_login_is_shared(monkeypatch):
+    settings = {'email': {'active_account': 'mailbox-b', 'accounts': [
+        {'id': 'mailbox-a', 'address': 'user@example.test', 'imap_host': 'a.example.test'},
+        {'id': 'mailbox-b', 'address': 'user@example.test', 'imap_host': 'b.example.test'},
+        {'id': 'mailbox-c', 'address': 'mailbox-b', 'imap_host': 'c.example.test'},
+    ]}}
+    monkeypatch.setattr('noah.config.load', lambda: settings)
+    assert email_imap._cfg()['imap_host'] == 'b.example.test'
+    assert email_imap._cfg('mailbox-a')['imap_host'] == 'a.example.test'
+    assert 'неоднозначный' in email_imap._cfg('user@example.test')['error']
