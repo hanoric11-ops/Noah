@@ -55,28 +55,39 @@ DEFAULT_BASE = "http://127.0.0.1:5678"
 _MAX_API_BODY_BYTES = 4 * 1024 * 1024
 
 
-def _cfg() -> dict:
-    """Настройки n8n из конфига (section 'n8n' или верхние ключи)."""
-    raw = _load_cfg() or {}
-    sec = raw.get("n8n") or {}
-    base = str(sec.get("base_url") or raw.get("n8n_base_url") or DEFAULT_BASE)
-    key = str(sec.get("api_key") or raw.get("n8n_api_key") or "")
-    timeout = int(sec.get("timeout") or 30)
-    return {"base": base.rstrip("/"), "key": key, "timeout": timeout}
+def _timeout(value: object) -> int:
+    try:
+        return max(1, min(120, int(value or 30)))
+    except (TypeError, ValueError, OverflowError):
+        return 30
+
+
+def _cfg(raw: dict | None = None) -> dict:
+    """Read one configuration snapshot for the complete request."""
+    if raw is None:
+        raw = _load_cfg() or {}
+    sec = raw.get("n8n")
+    if not isinstance(sec, dict):
+        sec = {}
+    base = str(sec.get("base_url") or raw.get("n8n_base_url") or DEFAULT_BASE).strip().rstrip("/")
+    key = str(sec.get("api_key", raw.get("n8n_api_key")) or "").strip()
+    return {"base": base or DEFAULT_BASE, "key": key, "timeout": _timeout(sec.get("timeout"))}
 
 
 def save_config(base_url: str = "", api_key: str = "") -> dict:
     """Сохранить настройки подключения n8n в config.json."""
     from noah.config import load as _cload, save as _csave
     cfg = _cload()
-    sec = cfg.setdefault("n8n", {})
+    sec = cfg.get("n8n")
+    if not isinstance(sec, dict):
+        sec = cfg["n8n"] = {}
     base = str(base_url or DEFAULT_BASE).strip().rstrip("/") or DEFAULT_BASE
     sec["base_url"] = base
     if api_key is not None:
         sec["api_key"] = str(api_key).strip()
-    sec.setdefault("timeout", 30)
+    sec["timeout"] = _timeout(sec.get("timeout"))
     _csave(cfg)
-    return {"base": base, "key": sec.get("api_key", ""), "timeout": int(sec["timeout"])}
+    return {"base": base, "key": sec.get("api_key", ""), "timeout": sec["timeout"]}
 
 
 def _unavailable_message(cfg: dict) -> str:
@@ -275,11 +286,11 @@ def list_workflows(active: bool | None = True) -> str:
 def _webhook_target(name: str) -> str | None:
     raw = _load_cfg() or {}
     section = raw.get("n8n") or {}
-    hooks = section.get("webhooks") or {}
+    hooks = section.get("webhooks") if isinstance(section, dict) else None
     route = hooks.get(name) if isinstance(hooks, dict) else None
     if not isinstance(route, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", route):
         return None
-    base = _cfg()["base"]
+    base = _cfg(raw)["base"]
     p = urlsplit(base)
     if (p.scheme not in ("http", "https") or p.hostname not in ("127.0.0.1", "::1")
             or p.username is not None or p.password is not None or p.path not in ("", "/")
@@ -664,8 +675,10 @@ def n8n(action: str = "workflows", name_or_id: str = "", workflow_id: str = "",
         if args_json:
             try:
                 parsed_args = json.loads(args_json)
-            except Exception:
-                parsed_args = {}
+            except (TypeError, ValueError, RecursionError):
+                return json.dumps({"ok": False, "error": "Аргументы правила должны быть JSON-объектом."}, ensure_ascii=False)
+            if not isinstance(parsed_args, dict):
+                return json.dumps({"ok": False, "error": "Аргументы правила должны быть JSON-объектом."}, ensure_ascii=False)
         res = add_local_rule(
             name=name_or_id or f"Правило {trigger}",
             trigger=trigger,

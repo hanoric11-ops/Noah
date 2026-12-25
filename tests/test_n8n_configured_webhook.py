@@ -323,3 +323,13 @@ def test_automation_panel_lists_all_workflows_and_reads_execution_status(monkeyp
     assert 'Укажите ID' in events[-1]['message']
     assert requests == [('/api/v1/workflows', {'limit': 100}),
                         ('/api/v1/executions', {'workflowId': 'wf2', 'includeData': 'false', 'limit': 5})]
+
+
+def test_n8n_webhook_uses_one_config_snapshot_and_does_not_revive_cleared_key(monkeypatch):
+    config = {'n8n': {'base_url': 'http://127.0.0.1:5643', 'webhooks': {'job': 'fixture'},
+                      'api_key': '', 'timeout': 'invalid'}, 'n8n_api_key': 'old-fixture-key'}
+    reads = iter([config])
+    monkeypatch.setattr(n8n, '_load_cfg', lambda: next(reads))
+    assert n8n._webhook_target('job') == 'http://127.0.0.1:5643/webhook/fixture'
+    assert n8n._cfg(config)['key'] == '' and n8n._cfg(config)['timeout'] == 30
+    assert n8n._cfg({'n8n': 'malformed', 'n8n_api_key': 'legacy'})['key'] == 'legacy'
