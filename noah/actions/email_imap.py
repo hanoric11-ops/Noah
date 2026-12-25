@@ -63,6 +63,26 @@ def _normalize_account(sec: dict, *, fallback_enabled: bool = True) -> dict:
     preset_name = str(sec.get("preset") or "yandex").strip().lower()
     preset = MAIL_PRESETS.get(preset_name, MAIL_PRESETS["yandex"])
     addr = str(sec.get("address") or sec.get("user") or "").strip()
+    invalid = []
+
+    def integer(field: str, default: int, *, port: bool = False) -> int:
+        raw = sec.get(field)
+        if raw is None or raw == "":
+            return default
+        try:
+            if not isinstance(raw, (int, str)) or isinstance(raw, bool):
+                raise ValueError
+            value = int(raw)
+            if port and not 1 <= value <= 65535:
+                raise ValueError
+            return value
+        except ValueError:
+            invalid.append(field)
+            return default
+
+    imap_port = integer("imap_port", preset["imap_port"], port=True)
+    smtp_port = integer("smtp_port", preset["smtp_port"], port=True)
+    timeout = max(5, min(60, integer("timeout", 15)))
     return {
         "id": str(sec.get("id") or addr or preset_name).strip(),
         "label": str(sec.get("label") or addr or preset["title"]).strip(),
@@ -71,12 +91,13 @@ def _normalize_account(sec: dict, *, fallback_enabled: bool = True) -> dict:
         "address": addr,
         "password": str(sec.get("password") or sec.get("app_password") or "").strip(),
         "imap_host": str(sec.get("imap_host") or preset["imap_host"]).strip(),
-        "imap_port": int(sec.get("imap_port") or preset["imap_port"]),
+        "imap_port": imap_port,
         "smtp_host": str(sec.get("smtp_host") or preset["smtp_host"]).strip(),
-        "smtp_port": int(sec.get("smtp_port") or preset["smtp_port"]),
+        "smtp_port": smtp_port,
         "smtp_tls_mode": str(sec.get("smtp_tls_mode") or "auto").strip().lower(),
         "use_ssl": bool(sec.get("use_ssl", preset["use_ssl"])),
-        "timeout": max(5, min(60, int(sec.get("timeout") or 15))),
+        "timeout": timeout,
+        **({"error": f"Почта: исправьте настройки ящика ({', '.join(invalid)})."} if invalid else {}),
     }
 
 
@@ -235,7 +256,8 @@ def mail_accounts() -> str:
         st = "вкл" if acc.get("enabled", True) else "выкл"
         lines.append(
             f"  {idx}. [{acc.get('preset', 'custom')}] {acc.get('address') or '(без адреса)'} "
-            f"({acc.get('imap_host')}:{acc.get('imap_port')}, {st})"
+            f"({acc.get('imap_host')}:{acc.get('imap_port')}, {st}; id: {acc.get('id')})"
+            + (f" — {acc['error']}" if acc.get("error") else "")
         )
     return "\n".join(lines)
 

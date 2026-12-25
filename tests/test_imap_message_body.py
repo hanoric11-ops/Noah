@@ -420,3 +420,18 @@ def test_active_account_id_selects_correct_server_when_login_is_shared(monkeypat
     assert email_imap._cfg()['imap_host'] == 'b.example.test'
     assert email_imap._cfg('mailbox-a')['imap_host'] == 'a.example.test'
     assert 'неоднозначный' in email_imap._cfg('user@example.test')['error']
+
+
+@pytest.mark.parametrize('bad_port', ['not-a-port', 0, 65536, True, 993.5])
+def test_invalid_mail_port_blocks_only_selected_account(monkeypatch, bad_port):
+    settings = {'email': {'active_account': 'broken', 'accounts': [
+        {'id': 'broken', 'address': 'first@example.test', 'imap_port': bad_port},
+        {'id': 'working', 'address': 'second@example.test', 'imap_port': '1143'},
+    ]}}
+    monkeypatch.setattr('noah.config.load', lambda: settings)
+    monkeypatch.setattr(email_imap, '_imap_connect', lambda *_: pytest.fail('invalid settings reached transport'))
+    assert 'imap_port' in email_imap.mail_status()
+    assert 'imap_port' in email_imap.mail_send('recipient@example.test', 'test', 'body')
+    assert email_imap._cfg('working')['imap_port'] == 1143
+    accounts = email_imap.mail_accounts()
+    assert 'id: broken' in accounts and 'imap_port' in accounts and 'id: working' in accounts
