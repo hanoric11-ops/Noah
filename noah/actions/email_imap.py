@@ -546,32 +546,42 @@ def mail_send(to: str, subject: str, text: str, account: str = "") -> str:
     if not wl_ok:
         return wl_msg
 
-    msg = EmailMessage()
-    msg["From"] = from_addr
-    msg["To"] = to_addr
-    msg["Subject"] = subj or "(без темы)"
-    msg.set_content(body)
-
+    accepted = False
+    submission_error = None
     try:
+        msg = EmailMessage()
+        msg["From"] = from_addr
+        msg["To"] = to_addr
+        msg["Subject"] = subj or "(без темы)"
+        msg.set_content(body)
         tls = ssl.create_default_context()
-        if smtp_mode == "implicit" or (smtp_mode == "auto" and cfg["smtp_port"] == 465):
-            with smtplib.SMTP_SSL(cfg["smtp_host"], cfg["smtp_port"], timeout=cfg["timeout"], context=tls) as srv:
-                srv.login(cfg["address"], cfg["password"])
-                srv.send_message(msg)
+        implicit_tls = smtp_mode == "implicit" or (smtp_mode == "auto" and cfg["smtp_port"] == 465)
+        options = {"timeout": cfg["timeout"]}
+        if implicit_tls:
+            client = smtplib.SMTP_SSL(cfg["smtp_host"], cfg["smtp_port"], context=tls, **options)
         else:
-            with smtplib.SMTP(cfg["smtp_host"], cfg["smtp_port"], timeout=cfg["timeout"]) as srv:
-                srv.ehlo()
-                srv.starttls(context=tls)
+            client = smtplib.SMTP(cfg["smtp_host"], cfg["smtp_port"], **options)
+        with client as srv:
+            try:
+                if not implicit_tls:
+                    srv.ehlo()
+                    srv.starttls(context=tls)
                 srv.login(cfg["address"], cfg["password"])
                 srv.send_message(msg)
-        return f"Почта ({cfg['preset']} · {cfg['address']}): письмо отправлено на {to_addr} (тема: {msg['Subject']})."
+                accepted = True
+            except Exception as exc:
+                submission_error = exc
+                raise
     except Exception as exc:
-        # smtplib propagates the actual connection error; a recent block
-        # from another operation can mislabel a certificate failure.
-        blk = find_whitelist_block_in_exception(exc, recent_fallback=False)
-        if blk is not None:
-            return str(blk)
-        return f"Почта: ошибка отправки SMTP — {type(exc).__name__}"
+        if not accepted:
+            exc = submission_error if submission_error is not None else exc
+            # A recent block from another operation can mask the actual error.
+            blk = find_whitelist_block_in_exception(exc, recent_fallback=False)
+            if blk is not None:
+                return str(blk)
+            return f"Почта: ошибка отправки SMTP — {type(exc).__name__}"
+        # DATA was accepted. A failed QUIT must not invite a duplicate retry.
+    return f"Почта ({cfg['preset']} · {cfg['address']}): письмо отправлено на {to_addr} (тема: {msg['Subject']}); SMTP-сервер принял письмо, доставка не подтверждена."
 
 
 def mail(action: str = "status", to: str = "", subject: str = "", text: str = "",

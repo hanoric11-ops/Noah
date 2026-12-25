@@ -265,6 +265,7 @@ def test_imap_and_smtp_over_verified_tls(tmp_path, monkeypatch, implicit_tls, sm
     submitted = []
     smtp_commands = []
     advertise_starttls = True
+    accept_data = True
 
     class Submission(MailHandler):
         def handle(self):
@@ -291,10 +292,13 @@ def test_imap_and_smtp_over_verified_tls(tmp_path, monkeypatch, implicit_tls, sm
                     lines = []
                     while (part := self.rfile.readline()) and part != b'.\r\n':
                         lines.append(part)
-                    submitted.append(message_from_bytes(b''.join(lines)))
-                    self.wfile.write(b'250 accepted\r\n')
+                    if accept_data:
+                        submitted.append(message_from_bytes(b''.join(lines)))
+                        self.wfile.write(b'250 accepted\r\n')
+                    else:
+                        self.wfile.write(b'554 rejected\r\n')
                 elif verb == b'QUIT':
-                    self.wfile.write(b'221 goodbye\r\n')
+                    self.wfile.write(b'500 quit failed\r\n')
                     return
                 else:
                     self.wfile.write(b'502 unsupported\r\n')
@@ -330,7 +334,12 @@ def test_imap_and_smtp_over_verified_tls(tmp_path, monkeypatch, implicit_tls, sm
                 assert 'SMTPNotSupportedError' in execute('mail', args, confirmed=True)
                 assert b'AUTH' not in smtp_commands and b'MAIL' not in smtp_commands and not submitted
                 advertise_starttls = True
-            assert 'отправлено' in execute('mail', args, confirmed=True)
+            accept_data = False
+            assert 'SMTPDataError' in execute('mail', args, confirmed=True)
+            assert not submitted
+            accept_data = True
+            result = execute('mail', args, confirmed=True)
+            assert 'отправлено' in result and 'доставка не подтверждена' in result
             assert len(submitted) == 1
             assert submitted[0]['To'] == args['to']
             assert email_imap._decode_mime(submitted[0]['Subject']) == args['subject']
