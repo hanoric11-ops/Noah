@@ -3266,7 +3266,7 @@ def test_mail_panel_opens_and_repairs_invalid_port_without_silent_fallback(monke
 
 
 def test_dictation_stop_delivers_one_result_to_chat_input(panel, monkeypatch):
-    from PySide6.QtTest import QTest
+    from threading import enumerate as running_threads
     from noah import dictation, voice
 
     window, _app = panel
@@ -3285,15 +3285,16 @@ def test_dictation_stop_delivers_one_result_to_chat_input(panel, monkeypatch):
 
     monkeypatch.setattr(voice, 'Listener', Listener)
     monkeypatch.setattr(dictation, 'insert_text_into_active_window', lambda *a, **kw: pytest.fail('chat dictation pasted externally'))
-    monkeypatch.setattr(window, '_dictation_mgr', None, raising=False)
+    assert getattr(window, '_dictation_mgr', None) is None
     original = window.input.text()
     try:
         window.input.setText('Черновик:')
         window._dictate_clicked('chat')
-        for _ in range(50):
-            if window._dictation_mgr.active and not window._dictation_start_pending:
-                break
-            QTest.qWait(10)
+        # Wait for the startup worker without pumping unrelated Qt events.
+        for worker in running_threads():
+            if worker.name == "noah-dictation-start":
+                worker.join(timeout=5)
+        assert not window._dictation_start_pending
         assert window._dictation_mgr.active and len(listeners) == 1
         window._dictate_clicked('chat')
         assert window._dictation_mgr.status()['state'] == 'recognizing'
