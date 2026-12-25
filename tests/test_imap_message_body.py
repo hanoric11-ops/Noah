@@ -263,14 +263,20 @@ def test_imap_and_smtp_over_verified_tls(tmp_path, monkeypatch, implicit_tls, sm
     from noah.actions.registry import execute
 
     submitted = []
+    smtp_commands = []
+    advertise_starttls = True
 
     class Submission(MailHandler):
         def handle(self):
             self.wfile.write(b'220 localhost fixture\r\n')
             while line := self.rfile.readline():
                 verb = line.split()[0].upper()
+                smtp_commands.append(verb)
                 if verb == b'EHLO':
-                    self.wfile.write(b'250-localhost\r\n' + (b'250 AUTH PLAIN\r\n' if self.encrypted else b'250 STARTTLS\r\n'))
+                    if self.encrypted or not advertise_starttls:
+                        self.wfile.write(b'250-localhost\r\n250 AUTH PLAIN\r\n')
+                    else:
+                        self.wfile.write(b'250-localhost\r\n250 STARTTLS\r\n')
                 elif verb == b'STARTTLS':
                     self.wfile.write(b'220 start TLS\r\n')
                     if not self.upgrade():
@@ -309,7 +315,16 @@ def test_imap_and_smtp_over_verified_tls(tmp_path, monkeypatch, implicit_tls, sm
         args = dict(action='send', to='recipient@example.test', subject='Проверка', text='Тестовое письмо')
         try:
             execute('mail', args)
-            assert not submitted
+            assert not submitted and not smtp_commands
+            settings['email']['smtp_host'] = '127.0.0.1'
+            assert 'SSLCertVerificationError' in execute('mail', args, confirmed=True)
+            assert b'AUTH' not in smtp_commands and b'MAIL' not in smtp_commands and not submitted
+            settings['email']['smtp_host'] = 'localhost'
+            if not implicit_tls:
+                advertise_starttls = False
+                assert 'SMTPNotSupportedError' in execute('mail', args, confirmed=True)
+                assert b'AUTH' not in smtp_commands and b'MAIL' not in smtp_commands and not submitted
+                advertise_starttls = True
             assert 'отправлено' in execute('mail', args, confirmed=True)
             assert len(submitted) == 1
             assert submitted[0]['To'] == args['to']
