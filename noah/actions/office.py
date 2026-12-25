@@ -286,7 +286,7 @@ def office_docx_edit(
         replaced = 0
         src = str(replace_from or "")
         dst = str(replace_to or "")
-        if src:
+        if src and src != dst:
             def replace_container(container) -> int:
                 count = sum(_replace_docx_paragraph(p, src, dst) for p in container.paragraphs)
                 seen_cells = set()
@@ -299,14 +299,25 @@ def office_docx_edit(
                 return count
 
             replaced = replace_container(doc)
+            for section in doc.sections:
+                for kind in ("header", "first_page_header", "even_page_header",
+                             "footer", "first_page_footer", "even_page_footer"):
+                    container = getattr(section, kind)
+                    # Accessing paragraphs of a linked part can create a part
+                    # or revisit a header inherited from an earlier section.
+                    if not container.is_linked_to_previous:
+                        replaced += replace_container(container)
         added = 0
-        if title:
-            doc.add_heading(str(title).strip()[:200], level=2)
+        heading = str(title or "").strip()
+        if heading:
+            doc.add_heading(heading[:200], level=2)
             added += 1
         for line in str(append or "").splitlines():
             if line.strip():
                 doc.add_paragraph(line.strip())
                 added += 1
+        if not replaced and not added:
+            return "Office: нет подходящего текста или новых абзацев; документ не изменён."
         _save_office_file(p, doc.save, original=original)
         return (
             f"Office: документ .docx обновлён — {p} "

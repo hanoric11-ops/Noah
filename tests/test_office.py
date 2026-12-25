@@ -429,3 +429,30 @@ def test_pdf_merge_accepts_commas_in_paths_and_never_replaces_input(tmp_path):
     split = tmp_path / 'split.pdf'
     assert 'извлечено 2' in office.office_pdf_split(str(merged), '2,1', str(split))
     assert [page.mediabox.width for page in pypdf.PdfReader(split).pages] == [200, 100]
+
+
+def test_word_replace_updates_existing_headers_and_footers_without_rewriting_noops(tmp_path):
+    import pytest
+    docx = pytest.importorskip('docx')
+    from noah.actions import office
+
+    path = tmp_path / 'sections.docx'
+    doc = docx.Document()
+    section = doc.sections[0]
+    header = section.header.paragraphs[0]
+    header.add_run('Old').bold = True
+    header.add_run(' title').italic = True
+    section.footer.paragraphs[0].text = 'Old title'
+    doc.add_section()
+    doc.save(path)
+    original = path.read_bytes()
+    assert 'не изменён' in office.office_docx_edit(str(path), replace_from='Absent', replace_to='New')
+    assert 'не изменён' in office.office_docx_edit(str(path), replace_from='Old title', replace_to='Old title')
+    assert path.read_bytes() == original
+    assert 'заменено блоков: 2' in office.office_docx_edit(str(path), replace_from='Old title', replace_to='New')
+    updated = docx.Document(path)
+    assert updated.sections[0].header.paragraphs[0].text == 'New'
+    assert updated.sections[0].header.paragraphs[0].runs[0].bold
+    assert updated.sections[0].footer.paragraphs[0].text == 'New'
+    assert updated.sections[1].header.is_linked_to_previous
+    assert updated.sections[0].first_page_header.is_linked_to_previous
