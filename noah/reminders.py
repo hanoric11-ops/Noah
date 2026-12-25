@@ -94,7 +94,9 @@ def parse_due(due: str, *, now_ts: float | None = None) -> float | None:
             if cand <= now:
                 cand += timedelta(days=1)
             return _local_timestamp(cand)
-        return None
+        if ":" in s:
+            return None
+        # DD.MM can look like an invalid clock but still be a valid date.
 
     # ISO-форматы
     try:
