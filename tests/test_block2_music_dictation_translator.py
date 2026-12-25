@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -165,3 +166,56 @@ def test_block2_bus_and_skills_integration(tmp_path, monkeypatch):
     assert bus.sent[-1]["type"] == "dictation.result"
     assert bus.sent[-1]["ok"] is True
     assert bus.sent[-1]["text"] == "Тест, два."
+
+
+def test_translator_keeps_simultaneous_capture_files_separate_and_disposable(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from PIL import Image, ImageGrab
+
+    barrier = Barrier(2, timeout=5)
+    captures = []
+    monkeypatch.setattr(st, 'app_data_dir', lambda: tmp_path)
+    st.clear_translation_history()
+
+    def grab(*, bbox):
+        captures.append(bbox)
+        return Image.new('RGB', (10, 10), (bbox[0], 0, 0))
+
+    def ocr(path, **_):
+        barrier.wait()
+        with Image.open(path) as img:
+            return 'Open settings' if img.getpixel((0, 0))[0] == 10 else 'Close settings'
+
+    class Router:
+        def chat(self, messages, **_):
+            return ('Откройте настройки' if 'Open settings' in messages[-1]['content'] else 'Закройте настройки', [], 'fixture')
+
+    monkeypatch.setattr(ImageGrab, 'grab', grab)
+    monkeypatch.setattr(st, 'extract_ocr_text', ocr)
+    assert not st.translate_screen(region=[0, 0, .1, 10])['ok']
+    assert not captures
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = [pool.submit(st.translate_screen, region=[x, 0, 10, 10], router=Router()) for x in (10, 20)]
+        opened, closed = [future.result(timeout=8) for future in pending]
+    assert opened['translated_text'] == 'Откройте настройки'
+    assert closed['translated_text'] == 'Закройте настройки'
+    assert not opened['image_path'] and not closed['image_path']
+    assert len(st.translation_history()) == 2 and not list(tmp_path.iterdir())
+    st.clear_translation_history()
+
+
+def test_text_translation_preserves_structure_and_does_not_guess_english_or_clip():
+    sent = []
+
+    def chat(messages, **_):
+        sent.append(messages[-1]['content'])
+        return 'The update is ready.', [], 'fixture'
+
+    router = SimpleNamespace(chat=chat)
+    raw = 'La mise à jour est prête.\n    42\n    !'
+    assert st.translate_text(raw, target_lang='en', router=router)['ok']
+    assert sent[0].endswith(raw)
+    assert not st.translate_text('Bonjour ' * 300, target_lang='en', router=router)['ok']
+    assert len(sent) == 1
+    assert not st.translate_text('你好世界，这是中文测试内容。', target_lang='ja')['ok']

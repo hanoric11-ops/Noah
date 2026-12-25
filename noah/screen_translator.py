@@ -12,6 +12,8 @@
 from __future__ import annotations
 
 import logging
+import math
+import tempfile
 import re
 import shutil
 import subprocess
@@ -55,26 +57,33 @@ def normalize_target_lang(lang: str | None) -> str:
     return aliases.get(s, s if s in _LANG_NAMES else "ru")
 
 
+def _capture_region(region: object) -> tuple[int, int, int, int] | None:
+    if not isinstance(region, (list, tuple)) or len(region) != 4 or any(isinstance(v, bool) for v in region):
+        return None
+    try:
+        values = [float(v) for v in region]
+        if not all(math.isfinite(v) and abs(v) <= 32768 for v in values):
+            return None
+        x, y, width, height = map(round, values)
+        if width <= 0 or height <= 0 or width * height > 64_000_000:
+            return None
+        return x, y, width, height
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def capture_screen_region(
     region: tuple[int, int, int, int] | list[int] | None = None,
     out_dir: Path | str | None = None,
 ) -> tuple[Path | None, str]:
     """Снять экран или область (x, y, w, h) в PNG/JPEG-файл."""
+    reg_box = _capture_region(region)
+    if region is not None and reg_box is None:
+        return None, "Некорректная область экрана; снимок не сделан."
     target_dir = Path(out_dir) if out_dir is not None else (app_data_dir() / "screen")
     target_dir.mkdir(parents=True, exist_ok=True)
     out_path = target_dir / "translator_latest.png"
-
     img = None
-    reg_box: tuple[int, int, int, int] | None = None
-    if region and len(region) == 4:
-        try:
-            import math as _math
-            if not any(isinstance(v, bool) for v in region):
-                nums = [float(v) for v in region]
-                if all(_math.isfinite(n) for n in nums) and nums[2] > 0 and nums[3] > 0:
-                    reg_box = (int(round(nums[0])), int(round(nums[1])), int(round(nums[2])), int(round(nums[3])))
-        except (TypeError, ValueError, OverflowError):
-            reg_box = None
     try:
         from PIL import ImageGrab
         if reg_box is not None:
@@ -91,10 +100,12 @@ def capture_screen_region(
             exe = shutil.which(cmd[0])
             if exe:
                 try:
-                    subprocess.run([exe, *cmd[1:]], capture_output=True, timeout=12, check=False)
-                    if tmp.is_file():
+                    tmp.unlink(missing_ok=True)
+                    proc = subprocess.run([exe, *cmd[1:]], capture_output=True, timeout=12, check=False)
+                    if proc.returncode == 0 and tmp.is_file():
                         from PIL import Image
-                        img = Image.open(tmp).convert("RGB")
+                        with Image.open(tmp) as captured:
+                            img = captured.convert("RGB")
                         break
                 except Exception:
                     pass
@@ -104,7 +115,9 @@ def capture_screen_region(
             pass
         if img is not None and reg_box is not None:
             rx, ry, rw, rh = reg_box
-            img = img.crop((max(0, rx), max(0, ry), max(1, rx + rw), max(1, ry + rh)))
+            if rx < 0 or ry < 0 or rx + rw > img.width or ry + rh > img.height:
+                return None, "Не удалось сопоставить область со снимком экрана."
+            img = img.crop((rx, ry, rx + rw, ry + rh))
 
     if img is None:
         return None, "Не удалось получить снимок экрана (нет дисплея или доступа к захвату)."
@@ -149,21 +162,17 @@ def _clean_ocr_text(text: str) -> str:
 
 def _is_already_target_language(src: str, lang: str) -> bool:
     """Проверить, не написан ли распознанный текст уже на целевом языке."""
-    cyr = len(re.findall(r"[а-яёА-ЯЁ]", src))
-    lat = len(re.findall(r"[a-zA-Z]", src))
-    cjk = len(re.findall(r"[\u4e00-\u9fff\u3040-\u30ff]", src))
-    total = cyr + lat + cjk
-    if total < 6:
+    letters = [c for c in src if c.isalpha()]
+    if len(letters) < 6:
         return False
     if lang == "ru":
-        # Если кириллицы >= 75% и нет длинных иностранных английских фраз — переводить в 7B не нужно
-        eng_words = re.findall(r"\b[a-zA-Z]{3,}\b", src)
-        return (cyr / total) >= 0.75 and len(eng_words) < 4
-    if lang == "en":
-        return (lat / total) >= 0.85 and cyr < 3
-    if lang in ("zh", "ja"):
-        return (cjk / total) >= 0.75
-    return False
+        return all(re.fullmatch(r"[а-яёА-ЯЁ]", c) for c in letters)
+    if lang == "zh":
+        return all("\u4e00" <= c <= "\u9fff" for c in letters)
+    if lang == "ja":
+        return (any("\u3040" <= c <= "\u30ff" for c in letters)
+                and all("\u3040" <= c <= "\u30ff" or "\u4e00" <= c <= "\u9fff" for c in letters))
+    return False  # Latin script alone cannot distinguish English from other languages.
 
 
 def translate_text(
@@ -173,10 +182,10 @@ def translate_text(
     router=None,
 ) -> dict:
     """Перевести текст на target_lang через переданный router (мозг Ноя)."""
-    src = _clean_ocr_text(str(text or ""))
+    src = str(text or "").strip("\r\n")
     lang = normalize_target_lang(target_lang)
     lang_ru = _LANG_NAMES.get(lang, lang)
-    if not src:
+    if not src.strip():
         return {
             "ok": False,
             "source_text": "",
@@ -204,13 +213,15 @@ def translate_text(
             "error": "Мозг Ноя не передан — показан исходный распознанный текст.",
         }
 
-    clipped = src[:1800]
+    if len(src) > 1800:
+        return {"ok": False, "source_text": src, "translated_text": "", "target_lang": lang,
+                "error": "Текст превышает 1800 символов. Выберите меньшую область или разделите текст."}
     sys_msg = (
         f"Ты — точный переводчик. Переводи на {lang_ru} язык. "
         "Сохраняй числа, код и структуру строк. Не придумывай слова, не повторяй строки, "
         "не добавляй пояснений. Если отдельные строки уже на целевом языке — оставь их как есть."
     )
-    prompt = f"Переведи на {lang_ru} язык:\n\n{clipped}"
+    prompt = f"Переведи на {lang_ru} язык:\n\n{src}"
     try:
         import inspect as _insp
         _chat_fn = router.chat
@@ -269,11 +280,23 @@ def translate_screen(
     lang = normalize_target_lang(target_lang)
     ddir = Path(data_dir) if data_dir is not None else app_data_dir()
 
+    retained_path = ""
+    ocr_text = ""
     if image_path:
         cap_path = Path(image_path)
         cap_err = "" if cap_path.is_file() else f"Файл не найден: {image_path}"
+        if not cap_err:
+            retained_path = str(cap_path)
+            ocr_text = extract_ocr_text(cap_path, data_dir=ddir, config=config)
     else:
-        cap_path, cap_err = capture_screen_region(region=region, out_dir=ddir / "screen")
+        try:
+            ddir.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix="translator-", dir=ddir) as workspace:
+                cap_path, cap_err = capture_screen_region(region=region, out_dir=workspace)
+                if cap_path is not None and not cap_err:
+                    ocr_text = extract_ocr_text(cap_path, data_dir=ddir, config=config)
+        except OSError as exc:
+            cap_path, cap_err = None, f"Ошибка работы со снимком: {type(exc).__name__}."
 
     if cap_path is None or cap_err:
         return {
@@ -286,14 +309,14 @@ def translate_screen(
             "error": cap_err or "Снимок экрана не получен.",
         }
 
-    ocr_text = extract_ocr_text(cap_path, data_dir=ddir, config=config)
+    ocr_text = _clean_ocr_text(ocr_text)
     if not ocr_text:
         return {
             "ok": False,
             "source_text": "",
             "translated_text": "",
             "target_lang": lang,
-            "image_path": str(cap_path),
+            "image_path": retained_path,
             "elapsed_ms": int((time.monotonic() - t0) * 1000),
             "error": "На снимке не найден читаемый текст (локальный OCR вернул пустоту).",
         }
@@ -305,7 +328,7 @@ def translate_screen(
         "translated_text": str(tr.get("translated_text") or ""),
         "target_lang": lang,
         "model": str(tr.get("model") or ""),
-        "image_path": str(cap_path),
+        "image_path": retained_path,
         "elapsed_ms": int((time.monotonic() - t0) * 1000),
         "error": str(tr.get("error") or ""),
         "ts": int(time.time()),
@@ -317,7 +340,7 @@ def translate_screen(
 
 def translation_history() -> list[dict]:
     with _HISTORY_LOCK:
-        return list(_HISTORY)
+        return [dict(item) for item in _HISTORY]
 
 
 def clear_translation_history() -> None:
