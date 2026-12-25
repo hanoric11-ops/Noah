@@ -163,6 +163,10 @@ def list_office_files() -> list[dict]:
     return items
 
 
+def _office_revision_token(revision: tuple[int, ...]) -> str:
+    return ":".join(map(str, revision))
+
+
 def read_office_document(raw_path: str) -> dict:
     """Load editable plain data or a read-only preview of a structured file."""
     p = _safe_office_path(raw_path)
@@ -171,6 +175,9 @@ def read_office_document(raw_path: str) -> dict:
     ext = p.suffix.lower()
     meta = {"ok": True, "name": p.name, "path": str(p), "read_only": ext in {".xlsx", ".docx"}}
     try:
+        from noah.actions.office import _office_revision
+
+        meta["revision"] = _office_revision_token(_office_revision(p))
         if ext == ".csv":
             import csv
             with p.open("r", encoding="utf-8-sig", newline="") as stream:
@@ -202,9 +209,10 @@ def read_office_document(raw_path: str) -> dict:
         return {"ok": False, "message": f"Ошибка чтения {p.name}: {type(exc).__name__}."}
 
 
-def save_office_document(raw_path: str, *, rows: list | None = None, text: str | None = None) -> dict:
+def save_office_document(raw_path: str, *, rows: list | None = None, text: str | None = None,
+                         revision: str | None = None) -> dict:
     """Atomically save plain documents and create new structured documents."""
-    from noah.actions.office import _save_office_file
+    from noah.actions.office import _office_revision, _save_office_file
 
     p = _safe_office_path(raw_path)
     if p is None:
@@ -213,6 +221,13 @@ def save_office_document(raw_path: str, *, rows: list | None = None, text: str |
     if ext in {".xlsx", ".docx"} and p.exists():
         return {"ok": False, "message": "Этот формат в веб-офисе доступен только для просмотра; исходный файл не изменён."}
     try:
+        try:
+            original = _office_revision(p)
+        except FileNotFoundError:
+            original = None
+        expected = _office_revision_token(original) if original is not None else None
+        if revision != expected:
+            return {"ok": False, "message": "Файл уже существует или изменился; откройте его заново перед сохранением."}
         if ext in {".csv", ".xlsx"}:
             if not isinstance(rows, list) or any(not isinstance(row, list) for row in rows):
                 return {"ok": False, "message": "Для таблицы передайте список строк."}
@@ -225,7 +240,8 @@ def save_office_document(raw_path: str, *, rows: list | None = None, text: str |
                 buf = StringIO(newline="")
                 csv.writer(buf).writerows(rows)
                 data = buf.getvalue().encode("utf-8")
-                _save_office_file(str(p), lambda stream: stream.write(data))
+                _save_office_file(str(p), lambda stream: stream.write(data), original=original,
+                                  create_only=original is None)
             else:
                 import openpyxl
 
@@ -248,9 +264,10 @@ def save_office_document(raw_path: str, *, rows: list | None = None, text: str |
                 _save_office_file(str(p), doc.save, create_only=True)
             else:
                 data = text.encode("utf-8")
-                _save_office_file(str(p), lambda stream: stream.write(data))
+                _save_office_file(str(p), lambda stream: stream.write(data), original=original,
+                                  create_only=original is None)
         return {"ok": True, "name": p.name, "path": str(p), "message": f"Файл «{p.name}» сохранён.",
-                "read_only": ext in {".xlsx", ".docx"}}
+                "read_only": ext in {".xlsx", ".docx"}, "revision": _office_revision_token(_office_revision(p))}
     except Exception as exc:
         return {"ok": False, "message": f"Ошибка записи {p.name}: {type(exc).__name__}."}
 
@@ -1821,6 +1838,7 @@ async function downloadWithToken(url, filename) {{
 
 // ---------- Локальный веб-офис Univer ----------
 let _offCurPath = '';
+let _offRevision = null;
 let _offCurKind = '';
 let _offRows = [['Товар', 'Цена', 'Кол-во', 'Сумма'], ['Сервер', '12000', '1', '=B2*C2'], ['Итого', '', '', '=SUM(D2:D2)']];
 function _colName(idx) {{
@@ -1929,7 +1947,7 @@ async function officeLoadList() {{
 async function officeOpen(name) {{
   const d = await apiGet('/api/office/open?path=' + encodeURIComponent(name));
   if (!d.ok) {{ document.getElementById('offNote').textContent = d.message || 'Ошибка'; return; }}
-  _offCurPath = d.name; _offCurKind = d.kind;
+  _offCurPath = d.name; _offCurKind = d.kind; _offRevision = d.revision;
   document.getElementById('offSave').disabled = !!d.read_only;
   document.getElementById('offDoc').readOnly = !!d.read_only;
   document.getElementById('offSheetWrap').classList.toggle('hidden', d.kind !== 'sheet');
@@ -1940,7 +1958,7 @@ async function officeOpen(name) {{
 }}
 function officeCreate() {{
   const nm = (document.getElementById('offNewName').value || '').trim() || 'sheet1.csv';
-  _offCurPath = nm;
+  _offCurPath = nm; _offRevision = null;
   document.getElementById('offSave').disabled = false;
   document.getElementById('offDoc').readOnly = false;
   const isSheet = nm.endsWith('.csv') || nm.endsWith('.xlsx');
@@ -1956,10 +1974,11 @@ function officeAddCol() {{ _offRows.forEach(r => r.push('')); _renderGrid(); }}
 async function officeSave() {{
   const target = _offCurPath || (document.getElementById('offNewName').value || '').trim() || 'sheet1.csv';
   const payload = _offCurKind === 'doc'
-    ? {{path: target, text: document.getElementById('offDoc').value}}
-    : {{path: target, rows: _offRows}};
+    ? {{path: target, revision: _offRevision, text: document.getElementById('offDoc').value}}
+    : {{path: target, revision: _offRevision, rows: _offRows}};
   const d = await api('/api/office/save', payload);
   document.getElementById('offNote').textContent = d.message || (d.ok ? 'Сохранено' : 'Ошибка');
+  if (d.ok) {{ _offRevision = d.revision; }}
   if (d.ok && d.read_only) {{ document.getElementById('offSave').disabled = true; }}
   officeLoadList();
 }}
@@ -3489,7 +3508,8 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/office/save":
             raw_p = str(body.get("path") or body.get("name") or "")
-            res = save_office_document(raw_p, rows=body.get("rows"), text=body.get("text"))
+            res = save_office_document(raw_p, rows=body.get("rows"), text=body.get("text"),
+                                       revision=body.get("revision"))
             self._json(200 if res.get("ok") else 400, res)
             return
         if parsed.path.startswith("/api/webhook/"):
