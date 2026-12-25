@@ -119,7 +119,10 @@ def _safe_office_path(raw_name: str) -> Path | None:
     odir = _office_dir().resolve()
     if os.path.isabs(txt):
         try:
-            cand = Path(txt).resolve()
+            source = Path(txt)
+            if source.is_symlink():
+                return None
+            cand = source.resolve()
             if not cand.is_relative_to(odir) or cand.name.startswith("."):
                 return None
             if cand.suffix.lower() not in (".csv", ".xlsx", ".docx", ".md", ".txt"):
@@ -130,7 +133,9 @@ def _safe_office_path(raw_name: str) -> Path | None:
             return cand
         except Exception:
             return None
-    name = os.path.basename(txt.replace("\\", "/")).strip()
+    if any(ch in txt for ch in "/\\:"):
+        return None
+    name = txt
     if not name or name in (".", "..") or name.startswith("."):
         return None
     stem, ext = os.path.splitext(name)
@@ -138,7 +143,8 @@ def _safe_office_path(raw_name: str) -> Path | None:
         return None
     if ext.lower() not in (".csv", ".xlsx", ".docx", ".md", ".txt"):
         return None
-    return _office_dir() / name
+    candidate = odir / name
+    return None if candidate.is_symlink() else candidate
 
 
 def list_office_files() -> list[dict]:
@@ -146,7 +152,7 @@ def list_office_files() -> list[dict]:
     odir = _office_dir()
     items = []
     for entry in sorted(odir.iterdir(), key=lambda p: p.name.lower()):
-        if not entry.is_file() or entry.name.startswith("."):
+        if entry.is_symlink() or not entry.is_file() or entry.name.startswith("."):
             continue
         ext = entry.suffix.lower()
         if ext not in (".csv", ".xlsx", ".docx", ".md", ".txt"):
@@ -158,76 +164,95 @@ def list_office_files() -> list[dict]:
 
 
 def read_office_document(raw_path: str) -> dict:
-    """Прочитать таблицу (.csv/.xlsx) как rows или документ (.docx/.md/.txt) как text."""
+    """Load editable plain data or a read-only preview of a structured file."""
     p = _safe_office_path(raw_path)
     if p is None:
-        return {"ok": False, "message": "Недопустимый путь/формат (разрешены: .csv, .xlsx, .docx, .md, .txt)."}
-    if not p.is_file():
-        return {"ok": False, "message": f"Файл «{p.name}» не найден."}
+        return {"ok": False, "message": "Недопустимый путь или формат."}
     ext = p.suffix.lower()
-    if ext == ".csv":
-        import csv
-        with p.open("r", encoding="utf-8-sig", newline="") as f:
-            rows = list(csv.reader(f))
-        return {"ok": True, "kind": "sheet", "name": p.name, "path": str(p),
-                "rows": rows or [["" for _ in range(5)] for _ in range(6)]}
-    if ext == ".xlsx":
-        try:
+    meta = {"ok": True, "name": p.name, "path": str(p), "read_only": ext in {".xlsx", ".docx"}}
+    try:
+        if ext == ".csv":
+            import csv
+            with p.open("r", encoding="utf-8-sig", newline="") as stream:
+                rows = []
+                for row in csv.reader(stream):
+                    if len(rows) >= 1000 or len(row) > 100:
+                        return {"ok": False, "message": "Таблица превышает лимит веб-редактора: 1000 строк × 100 столбцов."}
+                    rows.append(row)
+                return {**meta, "kind": "sheet", "rows": rows}
+        if ext == ".xlsx":
             import openpyxl
-            wb = openpyxl.load_workbook(str(p), data_only=False)
-            ws = wb.active
-            rows = [[("" if c is None else str(c)) for c in row] for row in ws.iter_rows(values_only=True)]
-            wb.close()
-            return {"ok": True, "kind": "sheet", "name": p.name, "path": str(p),
-                    "rows": rows or [["" for _ in range(5)] for _ in range(6)]}
-        except Exception as exc:
-            return {"ok": False, "message": f"Ошибка чтения xlsx: {exc}"}
-    if ext == ".docx":
-        try:
-            from noah.actions.office import read_office
-            txt = str(read_office(str(p), max_chars=25000) or "")
-            return {"ok": True, "kind": "doc", "name": p.name, "path": str(p), "text": txt}
-        except Exception as exc:
-            return {"ok": False, "message": f"Ошибка чтения docx: {exc}"}
-    return {"ok": True, "kind": "doc", "name": p.name, "path": str(p),
-            "text": p.read_text(encoding="utf-8", errors="replace")}
+            wb = openpyxl.load_workbook(p, read_only=True)
+            try:
+                rows = [["" if cell is None else str(cell) for cell in row]
+                        for row in wb.active.iter_rows(max_row=min(wb.active.max_row or 200, 200),
+                                                       max_col=min(wb.active.max_column or 40, 40), values_only=True)]
+            finally:
+                wb.close()
+            return {**meta, "kind": "sheet", "rows": rows,
+                    "message": "Предпросмотр активного листа: до 200 строк × 40 столбцов. Для правок используйте Office в Ное."}
+        if ext == ".docx":
+            from docx import Document
+            doc = Document(p)
+            text = "\n".join(paragraph.text for paragraph in doc.paragraphs)[:25000]
+            return {**meta, "kind": "doc", "text": text,
+                    "message": "Предпросмотр абзацев документа. Для правок используйте Office в Ное."}
+        return {**meta, "kind": "doc", "text": p.read_text(encoding="utf-8")}
+    except Exception as exc:
+        return {"ok": False, "message": f"Ошибка чтения {p.name}: {type(exc).__name__}."}
 
 
 def save_office_document(raw_path: str, *, rows: list | None = None, text: str | None = None) -> dict:
-    """Сохранить таблицу (.csv/.xlsx) или документ (.docx/.md/.txt)."""
+    """Atomically save plain documents and create new structured documents."""
+    from noah.actions.office import _save_office_file
+
     p = _safe_office_path(raw_path)
     if p is None:
-        return {"ok": False, "message": "Недопустимый путь/формат (разрешены: .csv, .xlsx, .docx, .md, .txt)."}
-    p.parent.mkdir(parents=True, exist_ok=True)
+        return {"ok": False, "message": "Недопустимый путь или формат."}
     ext = p.suffix.lower()
-    if ext == ".csv":
-        import csv
-        grid = rows if isinstance(rows, list) else []
-        with p.open("w", encoding="utf-8", newline="") as f:
-            csv.writer(f).writerows([[str(c or "") for c in r] for r in grid])
-        return {"ok": True, "name": p.name, "path": str(p), "message": f"Таблица «{p.name}» сохранена."}
-    if ext == ".xlsx":
-        try:
-            import openpyxl
-            wb = openpyxl.Workbook()
-            ws = wb.active
-            for r in (rows if isinstance(rows, list) else []):
-                ws.append([("" if c is None else c) for c in r])
-            wb.save(str(p))
-            return {"ok": True, "name": p.name, "path": str(p), "message": f"Excel «{p.name}» сохранён."}
-        except Exception as exc:
-            return {"ok": False, "message": f"Ошибка записи xlsx: {exc}"}
-    if ext == ".docx":
-        try:
-            from noah.actions.office import write_word
-            msg = write_word(str(p), str(text or ""))
-            return {"ok": True, "name": p.name, "path": str(p), "message": msg}
-        except Exception as exc:
-            return {"ok": False, "message": f"Ошибка записи docx: {exc}"}
-    p.write_text(str(text or ""), encoding="utf-8")
-    return {"ok": True, "name": p.name, "path": str(p), "message": f"Документ «{p.name}» сохранён."}
+    if ext in {".xlsx", ".docx"} and p.exists():
+        return {"ok": False, "message": "Этот формат в веб-офисе доступен только для просмотра; исходный файл не изменён."}
+    try:
+        if ext in {".csv", ".xlsx"}:
+            if not isinstance(rows, list) or any(not isinstance(row, list) for row in rows):
+                return {"ok": False, "message": "Для таблицы передайте список строк."}
+            if ext == ".csv":
+                if len(rows) > 1000 or any(len(row) > 100 for row in rows):
+                    return {"ok": False, "message": "Таблица превышает лимит веб-редактора: 1000 строк × 100 столбцов."}
+                import csv
+                from io import StringIO
 
+                buf = StringIO(newline="")
+                csv.writer(buf).writerows(rows)
+                data = buf.getvalue().encode("utf-8")
+                _save_office_file(str(p), lambda stream: stream.write(data))
+            else:
+                import openpyxl
 
+                wb = openpyxl.Workbook()
+                try:
+                    for row in rows:
+                        wb.active.append(row)
+                    _save_office_file(str(p), wb.save, create_only=True)
+                finally:
+                    wb.close()
+        else:
+            if not isinstance(text, str):
+                return {"ok": False, "message": "Для документа передайте текст."}
+            if ext == ".docx":
+                from docx import Document
+
+                doc = Document()
+                for line in text.splitlines():
+                    doc.add_paragraph(line)
+                _save_office_file(str(p), doc.save, create_only=True)
+            else:
+                data = text.encode("utf-8")
+                _save_office_file(str(p), lambda stream: stream.write(data))
+        return {"ok": True, "name": p.name, "path": str(p), "message": f"Файл «{p.name}» сохранён.",
+                "read_only": ext in {".xlsx", ".docx"}}
+    except Exception as exc:
+        return {"ok": False, "message": f"Ошибка записи {p.name}: {type(exc).__name__}."}
 
 
 def stage_file_to_share(src_path: str | Path) -> dict:
@@ -1052,7 +1077,7 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
       <select id="offSel"><option value="">Выберите файл…</option></select>
       <input id="offNewName" type="text" placeholder="budget.csv или notes.md" style="flex:1;min-width:140px">
       <button class="pill" onclick="officeCreate()">+ Создать</button>
-      <button class="pill" onclick="officeSave()">💾 Сохранить</button>
+      <button id="offSave" class="pill" onclick="officeSave()">💾 Сохранить</button>
     </div>
     <div id="offNote" style="font-size:12px;opacity:.75;margin:6px 0">Поддерживаются формулы =SUM(A1:A5), =AVG(...), =MIN(...), =MAX(...) и файлы .csv/.xlsx/.docx/.md/.txt.</div>
     <div id="offSheetWrap" class="hidden" style="overflow:auto;max-height:52vh">
@@ -1874,8 +1899,10 @@ function _renderGrid() {{
       inp.value = rawVal.startsWith('=') ? _evalFormula(rawVal) : rawVal;
       inp.title = rawVal;
       inp.style.cssText = 'width:100%;border:0;background:transparent;color:var(--fg);padding:5px 6px;font-size:13px';
+      inp.readOnly = document.getElementById('offSave').disabled;
       inp.onfocus = () => {{ inp.value = String((_offRows[r] || [])[c] ?? ''); }};
       inp.onblur = () => {{
+        if (inp.readOnly || inp.value === rawVal) {{ inp.value = rawVal.startsWith('=') ? _evalFormula(rawVal) : rawVal; return; }}
         if (!_offRows[r]) _offRows[r] = [];
         _offRows[r][c] = inp.value;
         _renderGrid();
@@ -1903,15 +1930,19 @@ async function officeOpen(name) {{
   const d = await apiGet('/api/office/open?path=' + encodeURIComponent(name));
   if (!d.ok) {{ document.getElementById('offNote').textContent = d.message || 'Ошибка'; return; }}
   _offCurPath = d.name; _offCurKind = d.kind;
+  document.getElementById('offSave').disabled = !!d.read_only;
+  document.getElementById('offDoc').readOnly = !!d.read_only;
   document.getElementById('offSheetWrap').classList.toggle('hidden', d.kind !== 'sheet');
   document.getElementById('offDoc').classList.toggle('hidden', d.kind !== 'doc');
   if (d.kind === 'sheet') {{ _offRows = d.rows || [['']]; _renderGrid(); }}
   else {{ document.getElementById('offDoc').value = d.text || ''; }}
-  document.getElementById('offNote').textContent = 'Открыт: ' + d.name;
+  document.getElementById('offNote').textContent = d.message || ('Открыт: ' + d.name);
 }}
 function officeCreate() {{
   const nm = (document.getElementById('offNewName').value || '').trim() || 'sheet1.csv';
   _offCurPath = nm;
+  document.getElementById('offSave').disabled = false;
+  document.getElementById('offDoc').readOnly = false;
   const isSheet = nm.endsWith('.csv') || nm.endsWith('.xlsx');
   _offCurKind = isSheet ? 'sheet' : 'doc';
   document.getElementById('offSheetWrap').classList.toggle('hidden', !isSheet);
@@ -1929,6 +1960,7 @@ async function officeSave() {{
     : {{path: target, rows: _offRows}};
   const d = await api('/api/office/save', payload);
   document.getElementById('offNote').textContent = d.message || (d.ok ? 'Сохранено' : 'Ошибка');
+  if (d.ok && d.read_only) {{ document.getElementById('offSave').disabled = true; }}
   officeLoadList();
 }}
 

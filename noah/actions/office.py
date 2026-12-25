@@ -40,7 +40,8 @@ def _office_revision(path: str | Path) -> tuple[int, int, int, int, int]:
 
 
 def _save_office_file(path: str, write: Callable[[BinaryIO], object], *,
-                      original: tuple[int, int, int, int, int] | None = None) -> None:
+                      original: tuple[int, int, int, int, int] | None = None,
+                      create_only: bool = False) -> None:
     """Serialize beside the destination, then replace only on success."""
     target = Path(path)
     if target.is_symlink():
@@ -66,7 +67,10 @@ def _save_office_file(path: str, write: Callable[[BinaryIO], object], *,
                     current = None
                 if current != original:
                     raise ValueError("файл изменился после открытия; повторите редактирование с актуальной версией")
-            os.replace(temporary, target)
+            if create_only:
+                os.link(temporary, target)  # publish atomically without overwriting
+            else:
+                os.replace(temporary, target)
         finally:
             stream.close()
             temporary.unlink(missing_ok=True)
