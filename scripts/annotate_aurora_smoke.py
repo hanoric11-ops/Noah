@@ -47,7 +47,10 @@ def suite_annotations(path: Path, log: Path) -> list[str]:
         return panel_exit_annotation(output) or ["::error::Full pytest suite did not produce a readable test report."]
     result = []
     for case in root.iter("testcase"):
-        if case.find("failure") is None and case.find("error") is None:
+        problem = case.find("failure")
+        if problem is None:
+            problem = case.find("error")
+        if problem is None:
             continue
         module = case.get("classname", "")
         name = case.get("name", "").split("[", 1)[0]
@@ -58,6 +61,10 @@ def suite_annotations(path: Path, log: Path) -> list[str]:
                 source = "/".join(parts[:index]) + ".py"
                 if (Path(__file__).resolve().parents[1] / source).is_file():
                     location = f" file={source}"
+                    pattern = r"(?:^|\n)\s*" + re.escape(source).replace(r"/", r"[/\\]") + r":(\d+):"
+                    lines = re.findall(pattern, problem.text or "")
+                    if lines:
+                        location += f",line={lines[-1]}"
                     break
         name = name if re.fullmatch(r"test_[a-zA-Z0-9_]+", name) else "collection or setup"
         result.append(f"::error{location}::Full pytest suite failed: {name}")

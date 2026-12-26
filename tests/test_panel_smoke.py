@@ -55,6 +55,14 @@ def panel():
         yield result
 
 
+@pytest.fixture
+def fresh_panel():
+    # Layout measurements must not inherit another scenario's draft, page,
+    # translated controls, window size, or pending layout work.
+    with _open_panel() as result:
+        yield result
+
+
 @contextmanager
 def _open_panel(*, persist=False):
     pytest.importorskip("PySide6")
@@ -103,6 +111,21 @@ def _open_panel(*, persist=False):
             except Exception:
                 pass
         mp.undo()
+
+
+def test_panel_final_close_does_not_reopen_avatar(fresh_panel):
+    p, app = fresh_panel
+    p.cfg.setdefault("ui", {})["show_avatar"] = True
+    assert p.avatar is not None
+    p.show()
+    p.avatar.show()
+    app.processEvents()
+    assert p.avatar.isVisible()
+    p._really_quit = True
+    assert p.close()
+    app.processEvents()
+    assert not p.isVisible()
+    assert not p.avatar.isVisible()
 
 
 def test_panel_builds(panel):
@@ -1344,65 +1367,49 @@ def test_aurora_background_keeps_proportions_and_can_pause(panel):
 
 
 @pytest.mark.checkup_ui
-def test_aurora_typography_and_controls_fit_across_languages_and_scales(panel, monkeypatch):
+def test_aurora_typography_and_controls_fit_across_languages_and_scales(fresh_panel):
     from PySide6.QtCore import QPoint, QSize
     from PySide6.QtGui import QFontInfo
     from noah.i18n import SUPPORTED_LANGUAGES, tr
     from noah.ui.theme import aurora_font_families, make_qss
 
-    p, app = panel
-    base_language = p._ui_lang
-    base_scale = p._ui_scale
-    base_size = p.size()
-    base_minimum = p.minimumSize()
-    base_sheet = p.styleSheet()
+    p, app = fresh_panel
     history = p._aurora_history_toggle
     options = p._aurora_chat_options
-    had_history, had_options = history.isChecked(), options.isChecked()
-    try:
-        p.show()
-        p._focus_aurora_chat()
-        options.setChecked(True)
-        for scale in (100, 140):
-            monkeypatch.setattr(p, "_ui_scale", scale)
-            p.setStyleSheet(make_qss(scale))
-            p.setMinimumSize(round(860 * scale / 100), round(560 * scale / 100))
-            p.resize(p.minimumSize())
-            p._resize_aurora_composer()
-            assert p.send_btn.height() == p.input.height() == round(42 * scale / 100)
-            assert p.attach_btn.iconSize() == QSize(round(18 * scale / 100), round(18 * scale / 100))
-            for lang in SUPPORTED_LANGUAGES:
-                p._apply_ui_language(lang)
-                for sidebar in (True, False):
-                    history.setChecked(sidebar)
-                    app.processEvents()
-                    bar = p._aurora_chat_options_panel
-                    export = p._aurora_conversation_menu.parentWidget()
-                    assert export.text() == tr("aurora.conversation_export", lang)
-                    # Native font metrics may wrap this row on a narrow window.
-                    # Validate that every control remains fully visible instead
-                    # of assuming a one-row height for Windows and Linux alike.
-                    for control in (export, p.chat_unlimited_cb, p.agent_mode_cb):
-                        assert control.isVisible()
-                        assert bar.rect().contains(control.mapTo(bar, QPoint(0, 0)))
-                        assert bar.rect().contains(control.mapTo(bar, QPoint(control.width() - 1,
-                                                                            control.height() - 1)))
-                    assert p.send_btn.width() >= p.send_btn.sizeHint().width()
-                    assert p.rect().contains(p.send_btn.mapTo(p, QPoint(p.send_btn.width() - 1, p.send_btn.height() - 1)))
-                    assert abs(history.geometry().center().y() - p.chat_model_cb.geometry().center().y()) <= 1
-        body, _display = aurora_font_families()
-        if body != "sans-serif":
-            assert QFontInfo(p.input.font()).family() == body
-            assert QFontInfo(p.chat_view.font()).family() == body
-    finally:
-        p._ui_scale = base_scale
-        p.setStyleSheet(base_sheet)
-        p.setMinimumSize(base_minimum)
-        p.resize(base_size)
-        history.setChecked(had_history)
-        options.setChecked(had_options)
+    p.show()
+    p._focus_aurora_chat()
+    options.setChecked(True)
+    for scale in (100, 140):
+        p._ui_scale = scale
+        p.setStyleSheet(make_qss(scale))
+        p.setMinimumSize(round(860 * scale / 100), round(560 * scale / 100))
+        p.resize(p.minimumSize())
         p._resize_aurora_composer()
-        p._apply_ui_language(base_language)
+        assert p.send_btn.height() == p.input.height() == round(42 * scale / 100)
+        assert p.attach_btn.iconSize() == QSize(round(18 * scale / 100), round(18 * scale / 100))
+        for lang in SUPPORTED_LANGUAGES:
+            p._apply_ui_language(lang)
+            for sidebar in (True, False):
+                history.setChecked(sidebar)
+                app.processEvents()
+                bar = p._aurora_chat_options_panel
+                export = p._aurora_conversation_menu.parentWidget()
+                assert export.text() == tr("aurora.conversation_export", lang)
+                # Native font metrics may wrap this row on a narrow window.
+                # Validate that every control remains fully visible instead
+                # of assuming a one-row height for Windows and Linux alike.
+                for control in (export, p.chat_unlimited_cb, p.agent_mode_cb):
+                    assert control.isVisible()
+                    assert bar.rect().contains(control.mapTo(bar, QPoint(0, 0)))
+                    assert bar.rect().contains(control.mapTo(bar, QPoint(control.width() - 1,
+                                                                        control.height() - 1)))
+                assert p.send_btn.width() >= p.send_btn.sizeHint().width()
+                assert p.rect().contains(p.send_btn.mapTo(p, QPoint(p.send_btn.width() - 1, p.send_btn.height() - 1)))
+                assert abs(history.geometry().center().y() - p.chat_model_cb.geometry().center().y()) <= 1
+    body, _display = aurora_font_families()
+    if body != "sans-serif":
+        assert QFontInfo(p.input.font()).family() == body
+        assert QFontInfo(p.chat_view.font()).family() == body
 
 
 @pytest.mark.checkup_ui

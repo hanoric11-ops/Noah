@@ -28,11 +28,11 @@ def test_full_suite_annotations_omit_parameters_machine_details_and_passes(tmp_p
     report.write_text('''<testsuites><testsuite>
     <testcase classname="tests.test_panel_smoke" name="test_passes"/>
     <testcase classname="tests.test_panel_smoke.TestChat" name="test_chat[private]">
-    <failure message="private">machine details</failure></testcase>
+    <failure message="private">tests\\test_panel_smoke.py:135: AssertionError: machine details</failure></testcase>
     <testcase classname="tests.test_panel_smoke" name="test_ui"><error>details</error></testcase>
     </testsuite></testsuites>''', encoding="utf-8")
     assert suite_annotations(report, tmp_path / "log.txt") == [
-        "::error file=tests/test_panel_smoke.py::Full pytest suite failed: test_chat",
+        "::error file=tests/test_panel_smoke.py,line=135::Full pytest suite failed: test_chat",
         "::error file=tests/test_panel_smoke.py::Full pytest suite failed: test_ui",
     ]
 
