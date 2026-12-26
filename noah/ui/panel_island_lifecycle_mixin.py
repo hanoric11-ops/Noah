@@ -19,15 +19,8 @@ class _PanelIslandLifecycleMixin:
     """Panel implementation for avatar/persona/island lifecycle."""
 
     def _show_avatar(self, show: bool) -> None:
-        # Гарантия одного окна-аватара на экране (чистим любые осиротевшие копии)
-        try:
-            for w in list(QApplication.topLevelWidgets()):
-                if isinstance(w, Avatar) and w is not self.avatar:
-                    w.hide()
-                    w.close()
-                    w.deleteLater()
-        except Exception:
-            pass
+        # Each panel owns its desktop avatar. Other panels and embedded
+        # previews can coexist in QApplication and must not be deleted here.
         if show and self.avatar is None:
             size = int(self.cfg.get("ui", {}).get("avatar_size", 150))
             fps = int(self.cfg.get("ui", {}).get("avatar_fps", 20))
@@ -73,12 +66,10 @@ class _PanelIslandLifecycleMixin:
             self.avatar.place_default()
             self.avatar.show()
         elif not show and self.avatar is not None:
-            try:
-                self.avatar.hide()
-                self.avatar.shutdown_web3d()
-            except Exception:
-                pass
-            self.avatar = None
+            avatar, self.avatar = self.avatar, None
+            avatar.hide()
+            avatar.shutdown_web3d()
+            avatar.deleteLater()
         if hasattr(self, "avp_cb_show"):
             self.avp_cb_show.blockSignals(True)
             self.avp_cb_show.setChecked(bool(show))
