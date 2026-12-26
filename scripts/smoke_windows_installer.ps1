@@ -11,9 +11,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Installer smoke requires Windows.' }
-$appId = '{8A9D5F24-6E41-4A1E-9C35-48E72A93D038}_is1'
-$uninstallKeys = @('HKCU:\Software', 'HKLM:\Software', 'HKLM:\Software\WOW6432Node') | ForEach-Object {
-    "$_\Microsoft\Windows\CurrentVersion\Uninstall\$appId"
+# Inno Setup escapes a literal opening brace with '{{'; a second
+# closing brace in the shipped template remains part of the legacy AppId.
+# Do not change the generated AppId: that would fork installed identity.
+$appIds = @('{8A9D5F24-6E41-4A1E-9C35-48E72A93D038}}_is1', '{8A9D5F24-6E41-4A1E-9C35-48E72A93D038}_is1')
+$uninstallKeys = foreach ($root in @('HKCU:\Software', 'HKLM:\Software', 'HKLM:\Software\WOW6432Node')) {
+    foreach ($appId in $appIds) { "$root\Microsoft\Windows\CurrentVersion\Uninstall\$appId" }
 }
 function Get-NoahRegistration {
     $uninstallKeys | Where-Object { Test-Path -LiteralPath $_ }
@@ -129,12 +132,17 @@ function Confirm-UserFixture($Phase) {
 
 function Confirm-NoahRegistration($Phase, [version]$Version) {
     $keys = @(Get-NoahRegistration)
-    if ($keys.Count -ne 1) { throw "$Phase did not leave exactly one Noah uninstall registration." }
+    if ($keys.Count -ne 1) {
+        Write-SmokeEvent "$Phase registration count" $keys.Count
+        throw "$Phase did not leave exactly one Noah uninstall registration."
+    }
     $entry = Get-ItemProperty -LiteralPath $keys[0]
     if ((Read-Version $entry.DisplayVersion) -ne $Version) {
+        Write-SmokeEvent "$Phase registration" 'version mismatch'
         throw "$Phase registered a different version from the installed binary."
     }
     if ($entry.UninstallString.Trim('"') -ine $uninstaller) {
+        Write-SmokeEvent "$Phase registration" 'uninstaller mismatch'
         throw "$Phase registered an uninstaller outside the expected installation."
     }
     return $keys[0]
