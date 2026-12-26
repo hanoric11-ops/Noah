@@ -6,7 +6,6 @@ restore / copy). История копирований ведётся локал
 (data/cliplog.db, максимум 500 записей, событийно — без опроса и без
 нагрузки). Облаку она недоступна никогда.
 """
-import base64
 import shutil
 import subprocess
 import sys
@@ -31,118 +30,84 @@ def _short(text: str, n: int = 80) -> str:
     return text[:n] + ("…" if len(text) > n else "")
 
 
-def _ps_error() -> str:
-    return "Это действие доступно только на Windows (здесь другая операционная система)."
+_PS = ["powershell", "-NoProfile", "-NonInteractive", "-STA", "-Command"]
+_EMPTY = "(буфер обмена пуст)"
+_WRITE_ACTIONS = {"write", "copy", "write_clipboard", "copy_to_clipboard"}
 
 
-def _ps_run(cmd: str, timeout: int = 15) -> str:
-    r = subprocess.run(
-        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-         "-Command", cmd],
-        capture_output=True, timeout=timeout,
-    )
-    return r.stdout.decode("utf-8", errors="replace").strip()
-
-
-def _clipboard_read(max_chars: int = 4000) -> str:
-    """Прочитать текст из буфера обмена (Windows, Linux X11/Wayland, macOS)."""
+def _qt_clipboard():
     import threading
-    limit = max(200, min(int(max_chars or 4000), 20000))
-    try:
-        from PySide6.QtWidgets import QApplication
-        app = QApplication.instance()
-        if app is not None and threading.current_thread() is threading.main_thread():
-            cb = app.clipboard()
-            if cb is not None:
-                text = str(cb.text() or "")
-                if text:
-                    return text[:limit]
-    except Exception:
-        pass
-    if sys.platform == "win32":
+    if threading.current_thread() is threading.main_thread():
         try:
-            text = _ps_run("Get-Clipboard -Format Text | Out-String")
-            text = text.strip("\r\n ")
-            if text:
-                return text[:limit]
-        except Exception as e:
-            return f"Ошибка чтения буфера: {e}"
-    elif sys.platform == "darwin":
-        try:
-            r = subprocess.run(["pbpaste"], capture_output=True, timeout=10)
-            text = r.stdout.decode("utf-8", errors="replace").strip()
-            if text:
-                return text[:limit]
-        except Exception:
+            from PySide6.QtWidgets import QApplication
+            app = QApplication.instance()
+            if isinstance(app, QApplication):
+                return app.clipboard()
+        except ImportError:
             pass
-    else:
-        for cmd in (
-            ["wl-paste", "--no-newline"],
-            ["xclip", "-o", "-selection", "clipboard"],
-            ["xsel", "-ob"],
-        ):
-            if not shutil.which(cmd[0]):
-                continue
-            try:
-                r = subprocess.run(cmd, capture_output=True, timeout=10)
-                if r.returncode == 0:
-                    text = r.stdout.decode("utf-8", errors="replace").strip()
-                    if text:
-                        return text[:limit]
-            except Exception:
-                continue
-    return "(буфер обмена пуст)"
+    return None
 
 
-def _clipboard_write(text: str) -> str:
-    """Положить текст в буфер обмена (Windows, Linux X11/Wayland, macOS)."""
-    import threading
-    text = str(text or "")
-    try:
-        from PySide6.QtWidgets import QApplication
-        app = QApplication.instance()
-        if app is not None and threading.current_thread() is threading.main_thread():
-            cb = app.clipboard()
-            if cb is not None:
-                cb.setText(text)
-                return f"Текст ({len(text)} символов) помещён в буфер обмена."
-    except Exception:
-        pass
-    try:
-        if sys.platform == "win32":
-            subprocess.run("clip", input=text.encode("utf-16-le"),
-                           check=True, timeout=15)
-            return f"Текст ({len(text)} символов) помещён в буфер обмена."
-        elif sys.platform == "darwin":
-            subprocess.run("pbcopy", input=text.encode("utf-8"),
-                           check=True, timeout=15)
-            return f"Текст ({len(text)} символов) помещён в буфер обмена."
-        else:
-            for cmd in (
-                ["wl-copy"],
-                ["xclip", "-selection", "clipboard"],
-                ["xsel", "-ib"],
-            ):
-                if not shutil.which(cmd[0]):
-                    continue
-                subprocess.run(cmd, input=text.encode("utf-8"),
-                               check=True, timeout=15)
-                return f"Текст ({len(text)} символов) помещён в буфер обмена."
-            return "Не удалось положить в буфер: установите xclip, xsel или wl-copy."
-    except Exception as e:
-        return f"Не удалось положить в буфер: {e}"
+def _run_backend(commands, payload=None):
+    last_error = None
+    for cmd in commands:
+        if not shutil.which(cmd[0]):
+            continue
+        try:
+            return subprocess.run(cmd, input=payload,
+                                  stdout=subprocess.PIPE if payload is None else subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, check=True, timeout=10).stdout
+        except (OSError, subprocess.SubprocessError) as exc:
+            last_error = exc
+    # CalledProcessError can contain clipboard-related command arguments.
+    raise RuntimeError("системный буфер недоступен") from last_error
 
 
 def _read_clipboard_raw() -> str:
+    cb = _qt_clipboard()
+    if cb is not None:
+        return cb.text()
     if sys.platform == "win32":
-        try:
-            r = subprocess.run(["powershell", "-NoProfile", "-Command", "Get-Clipboard"],
-                               capture_output=True, timeout=10)
-            return r.stdout.decode("utf-8", errors="replace").strip()
-        except Exception:
-            return ""
-    res = _clipboard_read()
-    return "" if res in ("(буфер обмена пуст)",) or res.startswith("Ошибка ") else res
+        commands = [_PS + ["$ErrorActionPreference='Stop'; "
+                           "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); "
+                           "[Console]::Write([string](Get-Clipboard -Raw))"]]
+    elif sys.platform == "darwin":
+        commands = [["pbpaste"]]
+    else:
+        commands = [["wl-paste", "--no-newline"], ["xclip", "-o", "-selection", "clipboard"], ["xsel", "-ob"]]
+    return _run_backend(commands).decode("utf-8", errors="replace")
+
+
+def _clipboard_read(max_chars: int = 4000) -> str:
+    try:
+        return _read_clipboard_raw()[:max_chars] or _EMPTY
+    except (RuntimeError, OSError):
+        return "Ошибка чтения: системный буфер недоступен."
+
+
+def _write_clipboard_raw(text: str) -> None:
+    cb = _qt_clipboard()
+    if cb is not None:
+        cb.setText(text)
+        return
+    if sys.platform == "win32":
+        commands = [_PS + ["$ErrorActionPreference='Stop'; "
+                           "[Console]::InputEncoding=[Text.UTF8Encoding]::new($false); "
+                           "$text=[Console]::In.ReadToEnd(); Set-Clipboard -Value $text"]]
+    elif sys.platform == "darwin":
+        commands = [["pbcopy"]]
+    else:
+        commands = [["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "-ib"]]
+    _run_backend(commands, text.encode("utf-8"))
+
+
+def _clipboard_write(text: str) -> str:
+    text = str(text or "")
+    try:
+        _write_clipboard_raw(text)
+    except (RuntimeError, OSError):
+        return "Не удалось положить текст: системный буфер недоступен."
+    return f"Текст ({len(text)} символов) помещён в буфер обмена."
 
 
 def clipboard(action: str = "history", text: str = "", limit: int = 10) -> str:
@@ -158,7 +123,7 @@ def clipboard(action: str = "history", text: str = "", limit: int = 10) -> str:
     a = str(action or "history").strip().lower()
     if a in ("read", "read_clipboard"):
         return _clipboard_read()
-    if a in ("write", "copy", "write_clipboard", "copy_to_clipboard"):
+    if a in _WRITE_ACTIONS:
         return _clipboard_write(text)
     if a == "history":
         items = get_store().recent(max(1, min(int(limit or 10), 50)))
@@ -172,26 +137,17 @@ def clipboard(action: str = "history", text: str = "", limit: int = 10) -> str:
         return "\n".join(lines)
     if a in ("restore", "restore_previous_clip"):
         store = get_store()
-        current = _read_clipboard_raw()
-        prev = store.previous(before_text=current) or store.previous()
+        try:
+            current = _read_clipboard_raw()
+        except (RuntimeError, OSError):
+            return "Ошибка чтения: системный буфер недоступен."
+        prev = store.previous(before_text=current)
         if prev is None:
-            return "Предыдущего фрагмента нет — история пуста или состоит из одной записи."
-        if sys.platform == "win32":
-            try:
-                subprocess.run(
-                    ["powershell", "-NoProfile", "-Command",
-                     "Set-Clipboard -Value ([System.Text.Encoding]::UTF8.GetString"
-                     "([Convert]::FromBase64String('"
-                     + base64.b64encode(prev["text"].encode("utf-8")).decode("ascii")
-                     + "')))"],
-                    capture_output=True, timeout=15,
-                )
-            except Exception as e:
-                return f"Ошибка возврата в буфер: {e}"
-        else:
-            res = _clipboard_write(prev["text"])
-            if not res.startswith("Текст"):
-                return res
+            return "Предыдущего отличающегося фрагмента нет."
+        try:
+            _write_clipboard_raw(prev["text"])
+        except (RuntimeError, OSError):
+            return "Ошибка возврата: системный буфер недоступен."
         return (f"Вернул в буфер фрагмент #{prev['id']} (скопирован "
                 f"{time.strftime('%H:%M:%S', time.localtime(prev['ts']))}): "
                 f"«{_short(prev['text'], 120)}». Жмите Ctrl+V.")
@@ -211,7 +167,7 @@ register(Action(
         },
         "required": [],
     },
-    risk=lambda a: "confirm" if str(a.get("action", "history")).lower() in ("write", "copy") else "safe",
+    risk=lambda a: "confirm" if str(a.get("action", "history")).strip().lower() in _WRITE_ACTIONS else "safe",
     func=clipboard,
     details_fn=lambda a: [f"Под-действие: {a.get('action', 'history')}",
                           f"Текст: {str(a.get('text', ''))[:100]}"],
