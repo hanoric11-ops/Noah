@@ -166,6 +166,9 @@ jobs:
 
       - name: 4. Full pytest suite
         shell: bash
+        env:
+          # This job always runs on a disposable GitHub-hosted Windows VM.
+          NOAH_TEST_WINDOWS_CLIPBOARD: "1"
         run: |
           # NetworkService's default temp lives under C:/Windows, where Noah
           # correctly blocks file operations. Keep test fixtures in the checkout.

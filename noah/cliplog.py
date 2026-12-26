@@ -40,8 +40,8 @@ class ClipStore:
 
     def add(self, text: str) -> bool:
         """Добавить копирование. True, если записано (не дубль и не пусто)."""
-        text = str(text or "").strip()
-        if not text or len(text) > MAX_TEXT:
+        text = str(text or "")
+        if not text.strip() or len(text) > MAX_TEXT:
             return False
         with self._lock:
             row = self._conn.execute(
