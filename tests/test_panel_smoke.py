@@ -55,9 +55,19 @@ def panel():
         yield result
 
 
+@pytest.fixture
+def fresh_panel():
+    # Layout measurements must not inherit another scenario's draft, page,
+    # translated controls, window size, or pending layout work.
+    with _open_panel() as result:
+        yield result
+
+
 @contextmanager
 def _open_panel(*, persist=False):
     pytest.importorskip("PySide6")
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from shiboken6 import isValid
     from PySide6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])
     from noah.ui import panel as panelmod
@@ -92,17 +102,35 @@ def _open_panel(*, persist=False):
         p._boot_timer.stop()
         yield p, app
     finally:
-        if p is not None:
-            try:
+        try:
+            if p is not None:
+                # Closing a QWidget only hides it. Dispose the native objects
+                # on the GUI thread while QApplication and the doubles still
+                # exist, rather than letting Python process exit order do it.
+                floating = (p.avatar, p.island, getattr(p, "_translator_popup", None))
                 p._really_quit = True
-                for tname in ("_home_timer", "_sensor_timer", "_rem_sync_timer", "_boot_timer", "_sessions_refresh"):
-                    t = getattr(p, tname, None)
-                    if t is not None:
-                        t.stop()
-                p.close()
-            except Exception:
-                pass
-        mp.undo()
+                assert p.close()
+                for widget in (*floating, p):
+                    if widget is not None and isValid(widget):
+                        widget.deleteLater()
+                        QCoreApplication.sendPostedEvents(widget, QEvent.Type.DeferredDelete)
+        finally:
+            mp.undo()
+
+
+def test_panel_final_close_does_not_reopen_avatar(fresh_panel):
+    p, app = fresh_panel
+    p.cfg.setdefault("ui", {})["show_avatar"] = True
+    assert p.avatar is not None
+    p.show()
+    p.avatar.show()
+    app.processEvents()
+    assert p.avatar.isVisible()
+    p._really_quit = True
+    assert p.close()
+    app.processEvents()
+    assert not p.isVisible()
+    assert not p.avatar.isVisible()
 
 
 def test_panel_builds(panel):
@@ -1344,65 +1372,49 @@ def test_aurora_background_keeps_proportions_and_can_pause(panel):
 
 
 @pytest.mark.checkup_ui
-def test_aurora_typography_and_controls_fit_across_languages_and_scales(panel, monkeypatch):
+def test_aurora_typography_and_controls_fit_across_languages_and_scales(fresh_panel):
     from PySide6.QtCore import QPoint, QSize
     from PySide6.QtGui import QFontInfo
     from noah.i18n import SUPPORTED_LANGUAGES, tr
     from noah.ui.theme import aurora_font_families, make_qss
 
-    p, app = panel
-    base_language = p._ui_lang
-    base_scale = p._ui_scale
-    base_size = p.size()
-    base_minimum = p.minimumSize()
-    base_sheet = p.styleSheet()
+    p, app = fresh_panel
     history = p._aurora_history_toggle
     options = p._aurora_chat_options
-    had_history, had_options = history.isChecked(), options.isChecked()
-    try:
-        p.show()
-        p._focus_aurora_chat()
-        options.setChecked(True)
-        for scale in (100, 140):
-            monkeypatch.setattr(p, "_ui_scale", scale)
-            p.setStyleSheet(make_qss(scale))
-            p.setMinimumSize(round(860 * scale / 100), round(560 * scale / 100))
-            p.resize(p.minimumSize())
-            p._resize_aurora_composer()
-            assert p.send_btn.height() == p.input.height() == round(42 * scale / 100)
-            assert p.attach_btn.iconSize() == QSize(round(18 * scale / 100), round(18 * scale / 100))
-            for lang in SUPPORTED_LANGUAGES:
-                p._apply_ui_language(lang)
-                for sidebar in (True, False):
-                    history.setChecked(sidebar)
-                    app.processEvents()
-                    bar = p._aurora_chat_options_panel
-                    export = p._aurora_conversation_menu.parentWidget()
-                    assert export.text() == tr("aurora.conversation_export", lang)
-                    # Native font metrics may wrap this row on a narrow window.
-                    # Validate that every control remains fully visible instead
-                    # of assuming a one-row height for Windows and Linux alike.
-                    for control in (export, p.chat_unlimited_cb, p.agent_mode_cb):
-                        assert control.isVisible()
-                        assert bar.rect().contains(control.mapTo(bar, QPoint(0, 0)))
-                        assert bar.rect().contains(control.mapTo(bar, QPoint(control.width() - 1,
-                                                                            control.height() - 1)))
-                    assert p.send_btn.width() >= p.send_btn.sizeHint().width()
-                    assert p.rect().contains(p.send_btn.mapTo(p, QPoint(p.send_btn.width() - 1, p.send_btn.height() - 1)))
-                    assert abs(history.geometry().center().y() - p.chat_model_cb.geometry().center().y()) <= 1
-        body, _display = aurora_font_families()
-        if body != "sans-serif":
-            assert QFontInfo(p.input.font()).family() == body
-            assert QFontInfo(p.chat_view.font()).family() == body
-    finally:
-        p._ui_scale = base_scale
-        p.setStyleSheet(base_sheet)
-        p.setMinimumSize(base_minimum)
-        p.resize(base_size)
-        history.setChecked(had_history)
-        options.setChecked(had_options)
+    p.show()
+    p._focus_aurora_chat()
+    options.setChecked(True)
+    for scale in (100, 140):
+        p._ui_scale = scale
+        p.setStyleSheet(make_qss(scale))
+        p.setMinimumSize(round(860 * scale / 100), round(560 * scale / 100))
+        p.resize(p.minimumSize())
         p._resize_aurora_composer()
-        p._apply_ui_language(base_language)
+        assert p.send_btn.height() == p.input.height() == round(42 * scale / 100)
+        assert p.attach_btn.iconSize() == QSize(round(18 * scale / 100), round(18 * scale / 100))
+        for lang in SUPPORTED_LANGUAGES:
+            p._apply_ui_language(lang)
+            for sidebar in (True, False):
+                history.setChecked(sidebar)
+                app.processEvents()
+                bar = p._aurora_chat_options_panel
+                export = p._aurora_conversation_menu.parentWidget()
+                assert export.text() == tr("aurora.conversation_export", lang)
+                # Native font metrics may wrap this row on a narrow window.
+                # Validate that every control remains fully visible instead
+                # of assuming a one-row height for Windows and Linux alike.
+                for control in (export, p.chat_unlimited_cb, p.agent_mode_cb):
+                    assert control.isVisible()
+                    assert bar.rect().contains(control.mapTo(bar, QPoint(0, 0)))
+                    assert bar.rect().contains(control.mapTo(bar, QPoint(control.width() - 1,
+                                                                        control.height() - 1)))
+                assert p.send_btn.width() >= p.send_btn.sizeHint().width()
+                assert p.rect().contains(p.send_btn.mapTo(p, QPoint(p.send_btn.width() - 1, p.send_btn.height() - 1)))
+                assert abs(history.geometry().center().y() - p.chat_model_cb.geometry().center().y()) <= 1
+    body, _display = aurora_font_families()
+    if body != "sans-serif":
+        assert QFontInfo(p.input.font()).family() == body
+        assert QFontInfo(p.chat_view.font()).family() == body
 
 
 @pytest.mark.checkup_ui
@@ -3265,11 +3277,11 @@ def test_mail_panel_opens_and_repairs_invalid_port_without_silent_fallback(monke
         assert 'error' not in email_imap._cfg()
 
 
-def test_dictation_stop_delivers_one_result_to_chat_input(panel, monkeypatch):
+def test_dictation_stop_delivers_one_result_to_chat_input(fresh_panel, monkeypatch):
     from threading import enumerate as running_threads
     from noah import dictation, voice
 
-    window, _app = panel
+    window, _app = fresh_panel
     listeners = []
 
     class Listener:
@@ -3286,21 +3298,17 @@ def test_dictation_stop_delivers_one_result_to_chat_input(panel, monkeypatch):
     monkeypatch.setattr(voice, 'Listener', Listener)
     monkeypatch.setattr(dictation, 'insert_text_into_active_window', lambda *a, **kw: pytest.fail('chat dictation pasted externally'))
     assert getattr(window, '_dictation_mgr', None) is None
-    original = window.input.text()
-    try:
-        window.input.setText('Черновик:')
-        window._dictate_clicked('chat')
-        # Wait for the startup worker without pumping unrelated Qt events.
-        for worker in running_threads():
-            if worker.name == "noah-dictation-start":
-                worker.join(timeout=5)
-        assert not window._dictation_start_pending
-        assert window._dictation_mgr.active and len(listeners) == 1
-        window._dictate_clicked('chat')
-        assert window._dictation_mgr.status()['state'] == 'recognizing'
-        listeners[0].on_text('голосовая заметка точка')
-        listeners[0].on_text('duplicate')
-        assert window.input.text() == 'Черновик: Голосовая заметка.'
-        assert window._dictation_mgr.status()['history_count'] == 1
-    finally:
-        window.input.setText(original)
+    window.input.setText('Черновик:')
+    window._dictate_clicked('chat')
+    # Wait for the startup worker without pumping unrelated Qt events.
+    for worker in running_threads():
+        if worker.name == "noah-dictation-start":
+            worker.join(timeout=5)
+    assert not window._dictation_start_pending
+    assert window._dictation_mgr.active and len(listeners) == 1
+    window._dictate_clicked('chat')
+    assert window._dictation_mgr.status()['state'] == 'recognizing'
+    listeners[0].on_text('голосовая заметка точка')
+    listeners[0].on_text('duplicate')
+    assert window.input.text() == 'Черновик: Голосовая заметка.'
+    assert window._dictation_mgr.status()['history_count'] == 1

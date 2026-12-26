@@ -30,7 +30,15 @@ def annotations(path: Path) -> list[str]:
 def panel_exit_annotation(output: str) -> list[str]:
     panel_cases = re.findall(r"^tests/test_panel_smoke\.py::(test_[a-z0-9_]+)", output, re.M)
     if panel_cases:
-        return [f"::error file=tests/test_panel_smoke.py::Panel run exited unsuccessfully; last case logged: {panel_cases[-1]}."]
+        result = [f"::error file=tests/test_panel_smoke.py::Panel run exited unsuccessfully; last case logged: {panel_cases[-1]}."]
+        current = re.split(r"^Current thread [^\n]*\n", output, flags=re.M)
+        if len(current) > 1:
+            frame = re.search(r'File "[^"\n]*[/\\]((?:noah|tests)[/\\][a-zA-Z0-9_/\\]+\.py)", line (\d+)', current[-1])
+            if frame:
+                source, line = frame.groups()
+                source = source.replace("\\", "/")
+                result.append(f"::error file={source},line={line}::First repository frame on the crashed thread.")
+        return result
     return []
 
 
@@ -47,7 +55,10 @@ def suite_annotations(path: Path, log: Path) -> list[str]:
         return panel_exit_annotation(output) or ["::error::Full pytest suite did not produce a readable test report."]
     result = []
     for case in root.iter("testcase"):
-        if case.find("failure") is None and case.find("error") is None:
+        problem = case.find("failure")
+        if problem is None:
+            problem = case.find("error")
+        if problem is None:
             continue
         module = case.get("classname", "")
         name = case.get("name", "").split("[", 1)[0]
@@ -58,6 +69,10 @@ def suite_annotations(path: Path, log: Path) -> list[str]:
                 source = "/".join(parts[:index]) + ".py"
                 if (Path(__file__).resolve().parents[1] / source).is_file():
                     location = f" file={source}"
+                    pattern = r"(?:^|\n)\s*" + re.escape(source).replace(r"/", r"[/\\]") + r":(\d+):"
+                    lines = re.findall(pattern, problem.text or "")
+                    if lines:
+                        location += f",line={lines[-1]}"
                     break
         name = name if re.fullmatch(r"test_[a-zA-Z0-9_]+", name) else "collection or setup"
         result.append(f"::error{location}::Full pytest suite failed: {name}")

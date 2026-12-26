@@ -28,11 +28,11 @@ def test_full_suite_annotations_omit_parameters_machine_details_and_passes(tmp_p
     report.write_text('''<testsuites><testsuite>
     <testcase classname="tests.test_panel_smoke" name="test_passes"/>
     <testcase classname="tests.test_panel_smoke.TestChat" name="test_chat[private]">
-    <failure message="private">machine details</failure></testcase>
+    <failure message="private">tests\\test_panel_smoke.py:135: AssertionError: machine details</failure></testcase>
     <testcase classname="tests.test_panel_smoke" name="test_ui"><error>details</error></testcase>
     </testsuite></testsuites>''', encoding="utf-8")
     assert suite_annotations(report, tmp_path / "log.txt") == [
-        "::error file=tests/test_panel_smoke.py::Full pytest suite failed: test_chat",
+        "::error file=tests/test_panel_smoke.py,line=135::Full pytest suite failed: test_chat",
         "::error file=tests/test_panel_smoke.py::Full pytest suite failed: test_ui",
     ]
 
@@ -44,4 +44,19 @@ def test_full_suite_detects_a_timeout_without_revealing_the_stack(tmp_path):
     log.write_text('.......Timeout (0:00:45)!\nprivate stack\n', encoding="utf-8")
     assert suite_annotations(tmp_path / "missing.xml", log) == [
         "::error::Full pytest suite timed out before producing a report."
+    ]
+
+
+def test_panel_crash_annotation_reports_only_repository_frame(tmp_path):
+    from scripts.annotate_aurora_smoke import suite_annotations
+
+    log = tmp_path / "log.txt"
+    log.write_text(r'''tests/test_panel_smoke.py::test_dictation PASSED
+Windows fatal exception: access violation
+Current thread 0x1234 (most recent call first):
+  File "C:\Private\repo\tests\test_panel_smoke.py", line 110 in _open_panel
+''', encoding="utf-8")
+    assert suite_annotations(tmp_path / "missing.xml", log) == [
+        "::error file=tests/test_panel_smoke.py::Panel run exited unsuccessfully; last case logged: test_dictation.",
+        "::error file=tests/test_panel_smoke.py,line=110::First repository frame on the crashed thread.",
     ]

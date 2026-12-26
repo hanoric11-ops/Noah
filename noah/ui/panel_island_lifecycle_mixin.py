@@ -74,10 +74,10 @@ class _PanelIslandLifecycleMixin:
             self.avatar.show()
         elif not show and self.avatar is not None:
             try:
+                self.avatar.hide()
                 self.avatar.shutdown_web3d()
             except Exception:
                 pass
-            self.avatar.close()
             self.avatar = None
         if hasattr(self, "avp_cb_show"):
             self.avp_cb_show.blockSignals(True)
@@ -406,10 +406,11 @@ class _PanelIslandLifecycleMixin:
 
     def hideEvent(self, event) -> None:  # noqa: N802
         self._set_idle_timers_active(False)
-        prev = getattr(self, "_avp_preview", None)
-        if prev is not None and hasattr(prev, "set_paused"):
-            prev.set_paused(True)
-        self._sync_avatar_overlap()
+        if not getattr(self, "_closing_panel", False):
+            prev = getattr(self, "_avp_preview", None)
+            if prev is not None and hasattr(prev, "set_paused"):
+                prev.set_paused(True)
+            self._sync_avatar_overlap()
         super().hideEvent(event)
 
     def _sync_avatar_overlap(self) -> None:
@@ -420,7 +421,7 @@ class _PanelIslandLifecycleMixin:
         при активации панели.
         """
         av = getattr(self, "avatar", None)
-        if av is None:
+        if av is None or getattr(self, "_closing_panel", False):
             return
         try:
             self._avatar_auto_hidden = False
@@ -444,6 +445,7 @@ class _PanelIslandLifecycleMixin:
         # The tray action quits Qt directly; do not rely on closeEvent for persistence.
         self._remember_geometry()
         self._really_quit = True
+        self._closing_panel = True
         try:
             if getattr(self, "_ipc_raise", None) is not None:
                 self._ipc_raise.stop()
@@ -496,6 +498,9 @@ class _PanelIslandLifecycleMixin:
         QApplication.quit()
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        if getattr(self, "_closing_panel", False):
+            super().closeEvent(event)
+            return
         self._remember_geometry()
         if getattr(self, "_help_controller", None) is not None:
             try:
@@ -503,6 +508,9 @@ class _PanelIslandLifecycleMixin:
             except Exception:
                 pass
         if self._really_quit or not self.cb_tray.isChecked() or self.tray is None:
+            # Qt delivers hide/activation events during close. Do not reopen
+            # the avatar or touch its preview once WebEngine shutdown starts.
+            self._closing_panel = True
             try:
                 if getattr(self, "_ipc_raise", None) is not None:
                     self._ipc_raise.stop()
@@ -526,10 +534,12 @@ class _PanelIslandLifecycleMixin:
                     pass
             if self.avatar:
                 try:
+                    # Avatar.closeEvent only shuts down the renderer. Hide
+                    # and release it without nesting a native close event.
+                    self.avatar.hide()
                     self.avatar.shutdown_web3d()
                 except Exception:
                     pass
-                self.avatar.close()
             if self.island:
                 try:
                     self.island.close()
