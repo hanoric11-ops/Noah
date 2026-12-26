@@ -133,6 +133,24 @@ def test_panel_final_close_does_not_reopen_avatar(fresh_panel):
     assert not p.avatar.isVisible()
 
 
+def test_panel_avatar_lifetime_does_not_affect_another_panel(fresh_panel):
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from shiboken6 import isValid
+
+    first, _app = fresh_panel
+    first._show_avatar(True)
+    original = first.avatar
+    with _open_panel() as (second, _app):
+        second._show_avatar(True)
+        assert second.avatar is not original
+        QCoreApplication.sendPostedEvents(original, QEvent.Type.DeferredDelete)
+        assert isValid(original)
+        second._show_avatar(False)
+        assert second.avatar is None
+    assert isValid(original)
+    first.avatar.set_state("idle")
+
+
 def test_panel_builds(panel):
     """Panel.__init__ проходит целиком — окно существует."""
     p, _app = panel
@@ -1375,10 +1393,11 @@ def test_aurora_background_keeps_proportions_and_can_pause(panel):
 def test_aurora_typography_and_controls_fit_across_languages_and_scales(fresh_panel):
     from PySide6.QtCore import QPoint, QSize
     from PySide6.QtGui import QFontInfo
+    from PySide6.QtTest import QTest
     from noah.i18n import SUPPORTED_LANGUAGES, tr
     from noah.ui.theme import aurora_font_families, make_qss
 
-    p, app = fresh_panel
+    p, _app = fresh_panel
     history = p._aurora_history_toggle
     options = p._aurora_chat_options
     p.show()
@@ -1396,21 +1415,35 @@ def test_aurora_typography_and_controls_fit_across_languages_and_scales(fresh_pa
             p._apply_ui_language(lang)
             for sidebar in (True, False):
                 history.setChecked(sidebar)
-                app.processEvents()
                 bar = p._aurora_chat_options_panel
                 export = p._aurora_conversation_menu.parentWidget()
                 assert export.text() == tr("aurora.conversation_export", lang)
-                # Native font metrics may wrap this row on a narrow window.
-                # Validate that every control remains fully visible instead
-                # of assuming a one-row height for Windows and Linux alike.
-                for control in (export, p.chat_unlimited_cb, p.agent_mode_cb):
-                    assert control.isVisible()
-                    assert bar.rect().contains(control.mapTo(bar, QPoint(0, 0)))
-                    assert bar.rect().contains(control.mapTo(bar, QPoint(control.width() - 1,
-                                                                        control.height() - 1)))
-                assert p.send_btn.width() >= p.send_btn.sizeHint().width()
-                assert p.rect().contains(p.send_btn.mapTo(p, QPoint(p.send_btn.width() - 1, p.send_btn.height() - 1)))
-                assert abs(history.geometry().center().y() - p.chat_model_cb.geometry().center().y()) <= 1
+
+                def layout_problem():
+                    # Native font metrics may wrap the options onto two rows.
+                    for name, control in (("export", export), ("unlimited", p.chat_unlimited_cb),
+                                          ("agent", p.agent_mode_cb)):
+                        corner = QPoint(control.width() - 1, control.height() - 1)
+                        if not (control.isVisible() and bar.rect().contains(control.mapTo(bar, QPoint()))
+                                and bar.rect().contains(control.mapTo(bar, corner))):
+                            return f"{name} outside options"
+                    if p.send_btn.width() < p.send_btn.sizeHint().width():
+                        return "send below size hint"
+                    corner = QPoint(p.send_btn.width() - 1, p.send_btn.height() - 1)
+                    if not p.rect().contains(p.send_btn.mapTo(p, corner)):
+                        return "send outside panel"
+                    if abs(history.geometry().center().y() - p.chat_model_cb.geometry().center().y()) > 1:
+                        return "history and model not aligned"
+                    return None
+
+                # A single processEvents() need not drain layout requests
+                # posted by another relayout, particularly on Windows.
+                for _ in range(20):
+                    QTest.qWait(10)
+                    problem = layout_problem()
+                    if problem is None:
+                        break
+                assert problem is None, (scale, lang, sidebar, problem)
     body, _display = aurora_font_families()
     if body != "sans-serif":
         assert QFontInfo(p.input.font()).family() == body
