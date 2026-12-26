@@ -3146,3 +3146,161 @@ def test_n8n_execution_history_button_sends_selected_workflow_id(panel):
         assert msg['action'] == 'executions' and msg['workflow_id'] == 'wf-fixture'
     finally:
         window.auto_rule_name.setText(old_name)
+
+
+def test_kanban_qt_move_keeps_card_and_workflow_selected(panel, tmp_path, monkeypatch):
+    import noah
+    from noah.core_handlers.automation import handle_automation
+    from noah.workflow_builder import WorkflowEngine
+    from types import SimpleNamespace
+
+    window, _app = panel
+    monkeypatch.setattr(noah, 'DATA_DIR', tmp_path)
+    wf = WorkflowEngine(tmp_path).save_workflow({'name': 'Qt workflow'})
+    replies = SimpleNamespace(send=lambda msg: window._handle_bus_automation_result(msg, msg['type']))
+
+    def respond(message):
+        handle_automation(None, replies, message, 'automation.action')
+
+    respond({'action': 'wf_list'})
+    assert window._active_wf_name == wf['name']
+    assert window.wf_canvas._wf['id'] == wf['id']
+    window.kb_col_cmb.setCurrentIndex(window.kb_col_cmb.findData('idea'))
+    window.kb_title_ed.setText('Qt card')
+    window._kanban_add_clicked()
+    respond(window.bus.sent[-1])
+    window._kanban_lists['idea'].setCurrentRow(0)
+    card_id = window._kanban_selected_card_id()
+    assert card_id
+    window.kb_col_cmb.setCurrentIndex(window.kb_col_cmb.findData('plan'))
+    window._kanban_move_clicked()
+    respond(window.bus.sent[-1])
+    assert window._kanban_lists['idea'].count() == 0
+    assert window._kanban_lists['plan'].currentItem().text() == 'Qt card'
+    assert window._kanban_selected_card_id() == card_id
+    window._kanban_del_clicked()
+    respond(window.bus.sent[-1])
+    assert window._kanban_lists['plan'].count() == 0
+    assert window._active_wf_name == wf['name'] and window.wf_canvas._wf['id'] == wf['id']
+
+
+def test_mail_settings_save_preserves_custom_transport_and_account_identity(panel, monkeypatch):
+    from copy import deepcopy
+    from noah.ui import panel_bus_runtime_mixin as runtime
+
+    window, _app = panel
+    original = deepcopy(window.cfg)
+    saved = []
+    account = {'id': 'stable-fixture', 'label': 'Custom', 'enabled': False, 'address': 'old@example.test',
+               'password': 'fixture', 'timeout': 24}
+    monkeypatch.setattr(runtime.cfgmod, 'load', lambda *a, **kw: deepcopy(original))
+    monkeypatch.setattr(runtime.cfgmod, 'save', lambda cfg: saved.append(deepcopy(cfg)))
+    window._email_accounts_data[:] = [account]
+    window.cmb_email_accounts.clear()
+    window.cmb_email_accounts.addItem('Custom', 0)
+    window.ed_email_addr.setText('renamed@example.test')
+    window.sp_email_imap_port.setValue(1143)
+    window.sp_email_smtp_port.setValue(1587)
+    window.cmb_email_smtp_tls.setCurrentIndex(window.cmb_email_smtp_tls.findData("implicit"))
+    window.cb_email_imap_ssl.setChecked(False)
+    window._save_settings(silent=True)
+    email = saved[-1]['email']
+    selected, = email['accounts']
+    assert selected['address'] == 'renamed@example.test'
+    assert email['active_account'] == 'stable-fixture'
+    assert (selected['imap_port'], selected['smtp_port'], selected['use_ssl']) == (1143, 1587, False)
+    assert selected['smtp_tls_mode'] == email['smtp_tls_mode'] == 'implicit'
+    assert (selected['id'], selected['label'], selected['enabled'], selected['timeout']) == ('stable-fixture', 'Custom', False, 24)
+
+
+def test_mail_account_switch_keeps_edits_and_loads_active_account(monkeypatch):
+    from copy import deepcopy
+    from noah.ui import panel as panelmod
+
+    config = deepcopy(panelmod.cfgmod.load())
+    config['email'].update(address='old@example.test', active_account='custom-b', accounts=[
+        {'id': 'custom-a', 'address': 'a@example.test', 'imap_port': 1143, 'smtp_port': 1587, 'use_ssl': False},
+        {'id': 'custom-b', 'address': 'b@example.test', 'imap_port': 1993, 'smtp_port': 465, 'use_ssl': True},
+    ])
+    monkeypatch.setattr(panelmod.cfgmod, 'load', lambda *a, **kw: deepcopy(config))
+    with _open_panel(persist=True) as (window, _app):
+        saved = []
+        monkeypatch.setattr(panelmod.cfgmod, 'save', lambda obj: saved.append(deepcopy(obj)))
+        assert window.cmb_email_accounts.currentData() == 1
+        assert window.ed_email_addr.text() == 'b@example.test'
+        window.sp_email_smtp_port.setValue(2587)
+        window.cmb_email_accounts.setCurrentIndex(0)
+        assert window.ed_email_addr.text() == 'a@example.test'
+        assert window.sp_email_imap_port.value() == 1143 and not window.cb_email_imap_ssl.isChecked()
+        window.sp_email_imap_port.setValue(2143)
+        window.cmb_email_accounts.setCurrentIndex(1)
+        assert window.sp_email_smtp_port.value() == 2587
+        window._save_settings(silent=True)
+        email = saved[-1]['email']
+        assert email['active_account'] == 'custom-b'
+        assert [(a['id'], a['imap_port'], a['smtp_port']) for a in email['accounts']] == [
+            ('custom-a', 2143, 1587), ('custom-b', 1993, 2587),
+        ]
+
+
+def test_mail_panel_opens_and_repairs_invalid_port_without_silent_fallback(monkeypatch):
+    from copy import deepcopy
+    from noah.actions import email_imap
+    from noah.ui import panel as panelmod
+
+    config = deepcopy(panelmod.cfgmod.load())
+    config['email'].update(imap_port='invalid', accounts=[
+        {'id': 'broken', 'address': 'user@example.test', 'imap_port': 'invalid', 'smtp_port': 465},
+    ], active_account='broken')
+    current = [config]
+    monkeypatch.setattr(panelmod.cfgmod, 'load', lambda *a, **kw: deepcopy(current[0]))
+    monkeypatch.setattr(panelmod.cfgmod, 'save', lambda obj: current.__setitem__(0, deepcopy(obj)))
+    with _open_panel(persist=True) as (window, _app):
+        assert window.sp_email_imap_port.value() == 0
+        window._save_settings(silent=True)
+        assert 'imap_port' in email_imap._cfg()['error']
+        window.sp_email_imap_port.setValue(1143)
+        window._save_settings(silent=True)
+        assert email_imap._cfg()['imap_port'] == 1143
+        assert 'error' not in email_imap._cfg()
+
+
+def test_dictation_stop_delivers_one_result_to_chat_input(panel, monkeypatch):
+    from threading import enumerate as running_threads
+    from noah import dictation, voice
+
+    window, _app = panel
+    listeners = []
+
+    class Listener:
+        def __init__(self, on_text, **_):
+            self.on_text = on_text
+            listeners.append(self)
+
+        def start(self):
+            return True
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(voice, 'Listener', Listener)
+    monkeypatch.setattr(dictation, 'insert_text_into_active_window', lambda *a, **kw: pytest.fail('chat dictation pasted externally'))
+    assert getattr(window, '_dictation_mgr', None) is None
+    original = window.input.text()
+    try:
+        window.input.setText('Черновик:')
+        window._dictate_clicked('chat')
+        # Wait for the startup worker without pumping unrelated Qt events.
+        for worker in running_threads():
+            if worker.name == "noah-dictation-start":
+                worker.join(timeout=5)
+        assert not window._dictation_start_pending
+        assert window._dictation_mgr.active and len(listeners) == 1
+        window._dictate_clicked('chat')
+        assert window._dictation_mgr.status()['state'] == 'recognizing'
+        listeners[0].on_text('голосовая заметка точка')
+        listeners[0].on_text('duplicate')
+        assert window.input.text() == 'Черновик: Голосовая заметка.'
+        assert window._dictation_mgr.status()['history_count'] == 1
+    finally:
+        window.input.setText(original)

@@ -1402,13 +1402,12 @@ def test_round2_dialogue_providers_context_panel_regen_and_telegram(tmp_path, mo
     assert len(reset_deltas) >= 1 and reset_deltas[0].get("rid") == "regen-1", sent_bus
     core._memory.close()
 
-    # 6) split_telegram_text: режет длинный текст <= 4000 и закрывает/открывает fenced code block ```python
+    # 6) split_telegram_text: разбивает длинный текст без изменения его содержимого
     long_code = "```python\n" + "\n".join(f"print({i})  # line padding for chunking test" for i in range(250)) + "\n```"
     chunks = split_telegram_text(long_code, max_len=1200)
     assert len(chunks) >= 3
     assert all(len(c) <= 1200 for c in chunks)
-    assert chunks[0].rstrip().endswith("```")
-    assert chunks[1].startswith("```python\n")
+    assert "".join(chunks) == long_code
 
     # GatewayRouter.poll_telegram_once отправляет все чанки длинного ответа вместо обрезки [:4000]
     import noah.actions.telegram as tg_mod

@@ -352,3 +352,107 @@ def test_pdf_page_ranges_are_clipped_and_keep_requested_order():
     assert _parse_page_spec('2,1000000000000-1,1-1000000000000,2', 3) == [1, 2, 0]
     assert _parse_page_spec('1000000000000-999999999999,8-9', 3) == []
     assert _parse_page_spec('1-1000000000000', 0) == []
+
+
+def test_powerpoint_edits_decline_invalid_targets_without_modifying_document(tmp_path):
+    import pytest
+    pptx = pytest.importorskip('pptx')
+    from pptx.util import Inches
+    from noah.actions import office
+
+    path = tmp_path / 'custom.pptx'
+    prs = pptx.Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[5])  # title only
+    slide.shapes.title.text = 'Original title'
+    slide.shapes.add_textbox(Inches(1), Inches(2), Inches(3), Inches(1)).text = 'Do not overwrite'
+    prs.save(path)
+    original = path.read_bytes()
+    assert 'не найден' in office.office_pptx_edit(str(path), slide_index=99, title='Wrong slide')
+    assert 'не найден' in office.office_pptx_edit(str(path), slide_index=-1, title='Wrong slide')
+    assert 'не изменена' in office.office_pptx_edit(str(path), slide_index=1)
+    assert 'не изменена' in office.office_pptx_edit(str(path), slide_index=1, title='New', content='Body')
+    assert path.read_bytes() == original
+    assert 'обновлена' in office.office_pptx_edit(str(path), slide_index=1, title='New')
+    updated = pptx.Presentation(path)
+    assert len(updated.slides) == 1
+    assert updated.slides[0].shapes.title.text == 'New'
+    assert updated.slides[0].shapes[-1].text == 'Do not overwrite'
+    assert 'добавлен' in office.office_pptx_edit(str(path), add_slide=True, title='Second', content='Body')
+    assert pptx.Presentation(path).slides[1].placeholders[1].text == 'Body'
+
+
+def test_excel_edit_preserves_identifier_text_and_refuses_invalid_coordinates(tmp_path):
+    import pytest
+    openpyxl = pytest.importorskip('openpyxl')
+    from noah.actions import office
+
+    path = tmp_path / 'identifiers.xlsx'
+    assert 'готова' in office.office_xlsx_create(str(path), content='initial')
+    original = path.read_bytes()
+    for cell in ('XFE1', 'A1048577', 'A1:B2'):
+        assert 'недопустимый адрес' in office.office_xlsx_edit(str(path), cell=cell, value='42', append_rows='extra')
+        assert path.read_bytes() == original
+    assert 'не изменена' in office.office_xlsx_edit(str(path), sheet='Unrequested sheet')
+    assert path.read_bytes() == original
+    assert 'обновлена' in office.office_xlsx_edit(
+        str(path), cell='A1', value='00123', append_rows='1234567890123456|NaN|1e999|42|2.5|=D2+E2',
+    )
+    workbook = openpyxl.load_workbook(path)
+    try:
+        assert workbook.active['A1'].value == '00123'
+        assert [cell.value for cell in workbook.active[2]][:6] == ['1234567890123456', 'NaN', '1e999', 42, 2.5, '=D2+E2']
+    finally:
+        workbook.close()
+
+
+def test_pdf_merge_accepts_commas_in_paths_and_never_replaces_input(tmp_path):
+    import pytest
+    from noah.actions import office
+    pypdf = pytest.importorskip('pypdf')
+
+    first, second = tmp_path / 'Report, July.pdf', tmp_path / 'Report, August.pdf'
+    for path, width in ((first, 100), (second, 200)):
+        writer = pypdf.PdfWriter()
+        writer.add_blank_page(width=width, height=150)
+        writer.write(path)
+        writer.close()
+    sources = f'{first}|{second}'
+    original = first.read_bytes()
+    alias = tmp_path / 'same-input.pdf'
+    os.link(first, alias)
+    for destination in (first, alias):
+        assert 'совпадает' in office.office_pdf_merge(str(destination), sources)
+        assert 'совпадает' in office.office_pdf_split(str(first), '1', str(destination))
+        assert first.read_bytes() == destination.read_bytes() == original
+    merged = tmp_path / 'merged.pdf'
+    assert 'объединено 2' in office.office_pdf_merge(str(merged), sources)
+    split = tmp_path / 'split.pdf'
+    assert 'извлечено 2' in office.office_pdf_split(str(merged), '2,1', str(split))
+    assert [page.mediabox.width for page in pypdf.PdfReader(split).pages] == [200, 100]
+
+
+def test_word_replace_updates_existing_headers_and_footers_without_rewriting_noops(tmp_path):
+    import pytest
+    docx = pytest.importorskip('docx')
+    from noah.actions import office
+
+    path = tmp_path / 'sections.docx'
+    doc = docx.Document()
+    section = doc.sections[0]
+    header = section.header.paragraphs[0]
+    header.add_run('Old').bold = True
+    header.add_run(' title').italic = True
+    section.footer.paragraphs[0].text = 'Old title'
+    doc.add_section()
+    doc.save(path)
+    original = path.read_bytes()
+    assert 'не изменён' in office.office_docx_edit(str(path), replace_from='Absent', replace_to='New')
+    assert 'не изменён' in office.office_docx_edit(str(path), replace_from='Old title', replace_to='Old title')
+    assert path.read_bytes() == original
+    assert 'заменено блоков: 2' in office.office_docx_edit(str(path), replace_from='Old title', replace_to='New')
+    updated = docx.Document(path)
+    assert updated.sections[0].header.paragraphs[0].text == 'New'
+    assert updated.sections[0].header.paragraphs[0].runs[0].bold
+    assert updated.sections[0].footer.paragraphs[0].text == 'New'
+    assert updated.sections[1].header.is_linked_to_previous
+    assert updated.sections[0].first_page_header.is_linked_to_previous

@@ -77,3 +77,12 @@ def test_parallel_successful_rules_update_counter_without_lost_increment(rules_p
         runs = [pool.submit(n8n.trigger_local_rule, 'parallel') for _ in range(2)]
         assert all(run.result(timeout=5)['ok'] for run in runs)
     assert n8n.list_local_rules()[0]['runs'] == 2
+
+
+def test_invalid_rule_arguments_never_create_rule(rules_path):
+    import json
+
+    for invalid in ('{broken', 'null', '[1]', '"text"'):
+        response = json.loads(n8n.n8n(action='add_rule', name_or_id='Not created', args_json=invalid))
+        assert response['ok'] is False
+    assert n8n.list_local_rules() == []

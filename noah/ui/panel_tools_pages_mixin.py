@@ -236,12 +236,16 @@ class _PanelToolsPagesMixin:
         cols = kb.get("columns") if isinstance(kb, dict) else {}
         if not isinstance(cols, dict):
             return
+        selected = self._kanban_selected_card_id()
         for ck, lst in lists.items():
             lst.clear()
             for card in (cols.get(ck) or [])[:30]:
                 it = QListWidgetItem(str(card.get("title") or ""))
                 it.setData(Qt.UserRole, str(card.get("id") or ""))
                 lst.addItem(it)
+                if selected and it.data(Qt.UserRole) == selected:
+                    lst.setCurrentItem(it)
+                    self._kanban_select_col(ck)
 
     def _search_agents_page(self) -> QWidget:
         w, v = self._wrap_scroll_page(

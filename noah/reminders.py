@@ -21,12 +21,37 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 
-def parse_due(due: str) -> float | None:
+def valid_reminder_timestamp(value: object) -> float | None:
+    """A stored timestamp must be finite and displayable in local time."""
+    if isinstance(value, bool):
+        return None
+    try:
+        stamp = float(value)
+        if math.isfinite(stamp):
+            datetime.fromtimestamp(stamp)
+            return stamp
+    except (TypeError, ValueError, OverflowError, OSError):
+        pass
+    return None
+
+
+def _local_timestamp(value: datetime) -> float | None:
+    try:
+        stamp = value.timestamp()
+        if value.tzinfo is None and datetime.fromtimestamp(stamp) != value:
+            return None  # nonexistent local civil time, e.g. spring DST gap
+        return valid_reminder_timestamp(stamp)
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def parse_due(due: str, *, now_ts: float | None = None) -> float | None:
     """Распознаёт время напоминания → timestamp (epoch) или None."""
     s = str(due or "").strip()
     if not s:
         return None
-    now = datetime.now()
+    now = datetime.fromtimestamp(now_ts) if now_ts is not None else datetime.now()
+    anchor = now_ts if now_ts is not None else now.timestamp()
 
     # относительное: "+90", "45", "+15m", "+2h", "+1d", "+5мин", "через 5 мин"
     m = re.fullmatch(r"(?:через\s+)?\+?(\d{1,6})\s*([a-zа-яё]*)", s, re.IGNORECASE)
@@ -34,13 +59,13 @@ def parse_due(due: str) -> float | None:
         num = int(m.group(1))
         unit = m.group(2).lower().rstrip(".")
         if unit in ("", "s", "sec", "с", "сек", "секунд", "секунды", "секунда"):
-            return (now + timedelta(seconds=num)).timestamp()
+            return valid_reminder_timestamp(anchor + num)
         if unit in ("m", "min", "м", "мин", "минут", "минуты", "минута"):
-            return (now + timedelta(minutes=num)).timestamp()
+            return valid_reminder_timestamp(anchor + num * 60)
         if unit in ("h", "hr", "ч", "час", "часа", "часов"):
-            return (now + timedelta(hours=num)).timestamp()
+            return valid_reminder_timestamp(anchor + num * 3600)
         if unit in ("d", "д", "дн", "день", "дня", "дней"):
-            return (now + timedelta(days=num)).timestamp()
+            return valid_reminder_timestamp(anchor + num * 86400)
 
     # «завтра» / «послезавтра» / «сегодня» (утро, если время не указано)
     m = re.fullmatch(r"(завтра|послезавтра|сегодня)(?:\s+(?:в\s+)?(\d{1,2})[:.](\d{2}))?", s, re.IGNORECASE)
@@ -53,11 +78,12 @@ def parse_due(due: str) -> float | None:
                 cand = base.replace(hour=hh, minute=mm, second=0, microsecond=0)
                 if cand <= now:
                     cand += timedelta(days=1)
-                return cand.timestamp()
+                return _local_timestamp(cand)
+            return None
         cand = base.replace(hour=9, minute=0, second=0, microsecond=0)
         if cand <= now:
             cand += timedelta(days=1)
-        return cand.timestamp()
+        return _local_timestamp(cand)
 
     # время без даты: "18:30", "9:05"
     m = re.fullmatch(r"(\d{1,2})[:.](\d{2})", s)
@@ -67,14 +93,15 @@ def parse_due(due: str) -> float | None:
             cand = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
             if cand <= now:
                 cand += timedelta(days=1)
-            return cand.timestamp()
+            return _local_timestamp(cand)
+        if ":" in s:
+            return None
+        # DD.MM can look like an invalid clock but still be a valid date.
 
     # ISO-форматы
     try:
         dt = datetime.fromisoformat(s)
-        if dt.tzinfo is not None:
-            dt = dt.astimezone().replace(tzinfo=None)
-        return dt.timestamp()
+        return _local_timestamp(dt)
     except ValueError:
         pass
 
@@ -102,7 +129,7 @@ def parse_due(due: str) -> float | None:
                     dt = dt.replace(hour=9, minute=0)  # дата без времени → утро
                     if dt < now:
                         return None
-            return dt.timestamp()
+            return _local_timestamp(dt)
         except ValueError:
             continue
     return None
@@ -295,11 +322,14 @@ class ReminderStore:
         self._conn.commit()
 
     def add(self, text: str, due_ts: float) -> int:
+        stamp = valid_reminder_timestamp(due_ts)
+        if stamp is None:
+            raise ValueError("Некорректное время напоминания.")
         with self._lock:
             cur = self._conn.execute(
                 "INSERT INTO reminders (text, due_ts, created_ts, done, profile) "
                 "VALUES (?, ?, ?, 0, ?)",
-                (str(text), float(due_ts), datetime.now().timestamp(), self.profile),
+                (str(text), stamp, datetime.now().timestamp(), self.profile),
             )
             self._conn.commit()
             return int(cur.lastrowid or 0)
@@ -367,7 +397,7 @@ class ReminderStore:
         """Update one unchanged pending reminder, without altering its identity."""
         with self._lock, self._conn:
             now = datetime.now().timestamp()
-            if profile != self.profile or not math.isfinite(due_ts) or due_ts <= now:
+            if profile != self.profile or valid_reminder_timestamp(due_ts) is None or due_ts <= now:
                 return False
             cur = self._conn.execute(
                 "UPDATE reminders SET text = ?, due_ts = ? "

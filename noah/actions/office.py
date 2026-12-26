@@ -16,9 +16,12 @@
 from __future__ import annotations
 
 import json
+import math
+import re
 import os
 import stat
 import tempfile
+from threading import Lock
 from collections.abc import Callable
 from typing import BinaryIO
 from pathlib import Path
@@ -28,6 +31,7 @@ from noah.paths import app_data_dir
 
 LIMIT_PDF_PAGES = 200
 LIMIT_CHARS = 20000
+_OFFICE_PUBLISH_LOCK = Lock()
 
 
 def _office_revision(path: str | Path) -> tuple[int, int, int, int, int]:
@@ -38,7 +42,8 @@ def _office_revision(path: str | Path) -> tuple[int, int, int, int, int]:
 
 
 def _save_office_file(path: str, write: Callable[[BinaryIO], object], *,
-                      original: tuple[int, int, int, int, int] | None = None) -> None:
+                      original: tuple[int, int, int, int, int] | None = None,
+                      create_only: bool = False) -> None:
     """Serialize beside the destination, then replace only on success."""
     target = Path(path)
     if target.is_symlink():
@@ -57,14 +62,18 @@ def _save_office_file(path: str, write: Callable[[BinaryIO], object], *,
             stream.close()  # Windows needs the handle closed before replace.
             if mode is not None and os.name != "nt":
                 temporary.chmod(mode)
-            if original is not None:
-                try:
-                    current = _office_revision(target)
-                except (FileNotFoundError, ValueError):
-                    current = None
-                if current != original:
-                    raise ValueError("файл изменился после открытия; повторите редактирование с актуальной версией")
-            os.replace(temporary, target)
+            with _OFFICE_PUBLISH_LOCK:
+                if original is not None:
+                    try:
+                        current = _office_revision(target)
+                    except (FileNotFoundError, ValueError):
+                        current = None
+                    if current != original:
+                        raise ValueError("файл изменился после открытия; повторите редактирование с актуальной версией")
+                if create_only:
+                    os.link(temporary, target)  # publish atomically without overwriting
+                else:
+                    os.replace(temporary, target)
         finally:
             stream.close()
             temporary.unlink(missing_ok=True)
@@ -284,7 +293,7 @@ def office_docx_edit(
         replaced = 0
         src = str(replace_from or "")
         dst = str(replace_to or "")
-        if src:
+        if src and src != dst:
             def replace_container(container) -> int:
                 count = sum(_replace_docx_paragraph(p, src, dst) for p in container.paragraphs)
                 seen_cells = set()
@@ -297,14 +306,25 @@ def office_docx_edit(
                 return count
 
             replaced = replace_container(doc)
+            for section in doc.sections:
+                for kind in ("header", "first_page_header", "even_page_header",
+                             "footer", "first_page_footer", "even_page_footer"):
+                    container = getattr(section, kind)
+                    # Accessing paragraphs of a linked part can create a part
+                    # or revisit a header inherited from an earlier section.
+                    if not container.is_linked_to_previous:
+                        replaced += replace_container(container)
         added = 0
-        if title:
-            doc.add_heading(str(title).strip()[:200], level=2)
+        heading = str(title or "").strip()
+        if heading:
+            doc.add_heading(heading[:200], level=2)
             added += 1
         for line in str(append or "").splitlines():
             if line.strip():
                 doc.add_paragraph(line.strip())
                 added += 1
+        if not replaced and not added:
+            return "Office: нет подходящего текста или новых абзацев; документ не изменён."
         _save_office_file(p, doc.save, original=original)
         return (
             f"Office: документ .docx обновлён — {p} "
@@ -380,6 +400,21 @@ def office_xlsx_create(path: str, title: str = "", content: str = "") -> str:
         return f"Office (xlsx): ошибка — {type(exc).__name__}: {exc}"
 
 
+def _xlsx_cell_value(value: str) -> object:
+    text = str(value).strip()
+    if re.fullmatch(r"[+-]?[0-9]+", text):
+        digits = text.lstrip("+-")
+        # Excel rounds long numbers; leading zeros and long IDs are text.
+        if len(digits) > 15 or (len(digits) > 1 and digits.startswith("0")):
+            return value
+        return int(text)
+    try:
+        number = float(text)
+    except (TypeError, ValueError):
+        return value
+    return number if math.isfinite(number) else value
+
+
 def office_xlsx_edit(
     path: str,
     sheet: str = "",
@@ -395,6 +430,15 @@ def office_xlsx_edit(
         p = _resolve_path(path)
         if not os.path.isfile(p):
             return f"Office: файл не найден — {p}"
+        coordinate = str(cell or "").strip().upper()
+        lines = [line for line in str(append_rows or "").splitlines() if line.strip()]
+        if not coordinate and not lines:
+            return "Office: укажите ячейку или строки; таблица не изменена."
+        if coordinate:
+            match = re.fullmatch(r"([A-Z]{1,3})([1-9][0-9]{0,6})", coordinate)
+            if (match is None or int(match[2]) > 1_048_576
+                    or openpyxl.utils.column_index_from_string(match[1]) > 16_384):
+                return "Office: недопустимый адрес ячейки Excel; таблица не изменена."
         macro_enabled = Path(p).suffix.lower() == ".xlsm"
         original = _office_revision(p)
         wb = openpyxl.load_workbook(p, keep_vba=macro_enabled)
@@ -406,36 +450,13 @@ def office_xlsx_edit(
             else:
                 ws = wb.active
 
-            cells_updated = 0
-            if cell:
-                val: object = value
-                # Автоматически распознаём числа для корректных формул Excel
-                try:
-                    if str(value).strip().lstrip("-").isdigit():
-                        val = int(str(value).strip())
-                    else:
-                        val = float(str(value).strip())
-                except Exception:
-                    val = value
-                ws[str(cell).strip().upper()] = val
-                cells_updated += 1
+            if coordinate:
+                ws[coordinate] = _xlsx_cell_value(value)
 
-            rows_added = 0
-            for line in str(append_rows or "").splitlines():
-                if not line.strip():
-                    continue
-                parsed_row: list = []
-                for raw_c in line.split("|"):
-                    s = raw_c.strip()
-                    if s.lstrip("-").isdigit():
-                        parsed_row.append(int(s))
-                    else:
-                        try:
-                            parsed_row.append(float(s))
-                        except Exception:
-                            parsed_row.append(s)
-                ws.append(parsed_row)
-                rows_added += 1
+            for line in lines:
+                if ws.max_row >= 1_048_576 or line.count("|") >= 16_384:
+                    return "Office: добавляемые строки выходят за границы Excel; таблица не изменена."
+                ws.append([_xlsx_cell_value(raw.strip()) for raw in line.split("|")])
 
             _save_office_file(p, wb.save, original=original)
         finally:
@@ -444,7 +465,7 @@ def office_xlsx_edit(
                 wb.vba_archive.close()
         return (
             f"Office: таблица .xlsx обновлена — {p} "
-            f"(лист={ws.title}, ячеек={cells_updated}, добавлено строк={rows_added})."
+            f"(лист={ws.title}, ячеек={int(bool(coordinate))}, добавлено строк={len(lines)})."
         )
     except Exception as exc:
         return f"Office (xlsx_edit): ошибка — {type(exc).__name__}: {exc}"
@@ -524,34 +545,37 @@ def office_pptx_edit(
         return "Office: нет python-pptx — pip install python-pptx"
     try:
         from pptx import Presentation
+        from pptx.enum.shapes import PP_PLACEHOLDER
         p = _resolve_path(path)
         if not os.path.isfile(p):
             return f"Office: файл не найден — {p}"
         original = _office_revision(p)
         prs = Presentation(p)
         idx = int(slide_index or 0)
-        if add_slide or idx <= 0 or idx > len(prs.slides):
+        if not add_slide and (idx < 0 or idx > len(prs.slides)):
+            return f"Office: слайд #{idx} не найден; презентация не изменена."
+        title_text = str(title or "").strip()
+        body_text = str(content or "").strip()
+        if add_slide or idx == 0:
             slide = prs.slides.add_slide(prs.slide_layouts[1])
             action_note = f"добавлен слайд #{len(prs.slides)}"
         else:
+            if not title_text and not body_text:
+                return "Office: укажите заголовок или текст; презентация не изменена."
             slide = prs.slides[idx - 1]
             action_note = f"обновлён слайд #{idx}"
-        if title and slide.shapes.title is not None:
-            slide.shapes.title.text = str(title).strip()[:120]
-        if content:
-            title_el = getattr(slide.shapes.title, "_element", None)
-            placed = False
-            for ph in slide.placeholders:
-                if getattr(ph, "_element", None) is not title_el and getattr(ph, "has_text_frame", False):
-                    ph.text_frame.text = str(content).strip()[:2000]
-                    placed = True
-                    break
-            if not placed and len(slide.shapes) > 0:
-                for sh in slide.shapes:
-                    if getattr(sh, "_element", None) is not title_el and getattr(sh, "has_text_frame", False):
-                        sh.text_frame.text = str(content).strip()[:2000]
-                        placed = True
-                        break
+        title_shape = slide.shapes.title
+        if title_text and title_shape is None:
+            return "Office: на слайде нет поля заголовка; презентация не изменена."
+        if body_text:
+            body_types = {PP_PLACEHOLDER.BODY, PP_PLACEHOLDER.OBJECT, PP_PLACEHOLDER.SUBTITLE}
+            targets = [ph for ph in slide.placeholders
+                       if ph.has_text_frame and ph.placeholder_format.type in body_types]
+            if len(targets) != 1:
+                return "Office: на слайде нет однозначного поля для текста; презентация не изменена."
+            targets[0].text_frame.text = body_text[:2000]
+        if title_text:
+            title_shape.text = title_text[:120]
         _save_office_file(p, prs.save, original=original)
         return f"Office: презентация .pptx обновлена — {p} ({action_note})."
     except Exception as exc:
@@ -697,23 +721,25 @@ def office_pdf_merge(path: str, inputs: str = "") -> str:
     try:
         from pypdf import PdfWriter
         out_p = _resolve_path(path)
-        Path(out_p).parent.mkdir(parents=True, exist_ok=True)
-        raw_list = [s.strip() for s in str(inputs or "").replace("|", ",").split(",") if s.strip()]
+        raw = str(inputs or "")
+        raw_list = [item.strip() for item in raw.split("|" if "|" in raw else ",") if item.strip()]
         if len(raw_list) < 2:
             return "Office (pdf_merge): передайте минимум 2 входных PDF через ',' или '|'."
-        writer = PdfWriter()
-        merged_count = 0
-        for item in raw_list:
-            src = _resolve_path(item)
+        sources = [_resolve_path(item) for item in raw_list]
+        for src in sources:
             if not os.path.isfile(src):
                 return f"Office (pdf_merge): входной файл не найден — {src}"
-            writer.append(src)
-            merged_count += 1
+            if os.path.exists(out_p) and os.path.samefile(src, out_p):
+                return "Office (pdf_merge): выходной файл совпадает с входным; файлы не изменены."
+        Path(out_p).parent.mkdir(parents=True, exist_ok=True)
+        writer = PdfWriter()
         try:
+            for src in sources:
+                writer.append(src)
             _save_office_file(out_p, writer.write)
         finally:
             writer.close()
-        return f"Office: объединено {merged_count} PDF в {out_p}"
+        return f"Office: объединено {len(sources)} PDF в {out_p}"
     except Exception as exc:
         return f"Office (pdf_merge): ошибка — {type(exc).__name__}: {exc}"
 
@@ -751,23 +777,26 @@ def office_pdf_split(path: str, pages: str = "1", out_path: str = "") -> str:
         src = _resolve_path(path)
         if not os.path.isfile(src):
             return f"Office: файл не найден — {src}"
-        reader = PdfReader(src)
-        indices = _parse_page_spec(pages, len(reader.pages))
-        if not indices:
-            return f"Office (pdf_split): не выбрано ни одной корректной страницы из {len(reader.pages)}."
         if out_path:
             dst = _resolve_path(out_path)
         else:
             sp = Path(src)
             dst = str(sp.with_name(f"{sp.stem}_pages.pdf"))
-        Path(dst).parent.mkdir(parents=True, exist_ok=True)
-        writer = PdfWriter()
-        for idx in indices:
-            writer.add_page(reader.pages[idx])
-        try:
-            _save_office_file(dst, writer.write)
-        finally:
-            writer.close()
+        if os.path.exists(dst) and os.path.samefile(src, dst):
+            return "Office (pdf_split): выходной файл совпадает с входным; файл не изменён."
+        with open(src, "rb") as stream:
+            reader = PdfReader(stream)
+            indices = _parse_page_spec(pages, len(reader.pages))
+            if not indices:
+                return f"Office (pdf_split): не выбрано ни одной корректной страницы из {len(reader.pages)}."
+            Path(dst).parent.mkdir(parents=True, exist_ok=True)
+            writer = PdfWriter()
+            try:
+                for idx in indices:
+                    writer.add_page(reader.pages[idx])
+                _save_office_file(dst, writer.write)
+            finally:
+                writer.close()
         return f"Office: извлечено {len(indices)} стр. из {src} → {dst}"
     except Exception as exc:
         return f"Office (pdf_split): ошибка — {type(exc).__name__}: {exc}"

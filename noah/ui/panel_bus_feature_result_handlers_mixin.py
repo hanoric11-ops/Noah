@@ -233,7 +233,9 @@ class _PanelBusFeatureResultHandlersMixin:
                             and wf.get("name") == selected), None)
             if updated is not None and getattr(self, "wf_canvas", None) is not None:
                 self.wf_canvas.set_workflow(updated, run)
-        elif msg.get("active_workflow") is not None or action.startswith("wf_"):
+        elif msg.get("ok", True) and not action.startswith("wf_kanban_") and (
+            msg.get("active_workflow") is not None or action in {"wf_list", "wf_delete"}
+        ):
             awf = msg.get("active_workflow")
             if awf is None and isinstance(msg.get("workflows"), list) and msg["workflows"]:
                 awf = msg["workflows"][0]

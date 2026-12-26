@@ -451,3 +451,77 @@ def test_island_widget_notification_wrappers_ast_and_qt(monkeypatch):
         assert steps == [5, -5]
     finally:
         isl.close()
+
+
+def test_mixer_real_subprocess_boundary_reports_partial_and_refreshes_state(tmp_path, monkeypatch):
+    import json
+    import sys
+
+    import pytest
+    from noah import media_control as mc
+    from noah.core_home_media import handle_home_media
+
+    if not sys.platform.startswith('linux'):
+        pytest.skip('requires the Linux pactl subprocess backend')
+    state = tmp_path / 'state.json'
+    state.write_text(json.dumps({'volume': 30, 'writes': []}))
+    pactl = tmp_path / 'pactl'
+    pactl.write_text(f'#!{sys.executable}\n' + f'''import json, os, sys
+from pathlib import Path
+path = Path({str(state)!r})
+data = json.loads(path.read_text())
+args = sys.argv[1:]
+if args == ['list', 'sink-inputs']:
+    assert os.environ['LC_ALL'] == 'C'
+    for i, name, volume in [(12, 'Player', data['volume']), (13, 'Player Helper', 40)]:
+        print(f'Sink Input #{{i}}\\nMute: no\\nVolume: {{volume}}%\\napplication.name = "{{name}}"')
+    sys.exit(0)
+data['writes'].append(args)
+if args == ['set-sink-input-volume', '12', '65%']:
+    data['volume'] = 65
+    path.write_text(json.dumps(data))
+    sys.exit(0)
+path.write_text(json.dumps(data))
+sys.exit(1)
+''')
+    pactl.chmod(0o755)
+    monkeypatch.setattr(mc.shutil, 'which', lambda name: str(pactl) if name == 'pactl' else None)
+    assert not mc.set_app_volume('play', level_pct=65)['ok']
+    assert not mc.set_app_volume('Player', muted='false')['ok']
+    assert not mc.set_app_volume('Player')['ok']
+    assert json.loads(state.read_text())['writes'] == []
+    result = handle_home_media({'app_name': 'Player', 'level': 65, 'muted': True}, 'app_mixer_set',
+                               get_media_status=None, send_media_command=None)
+    assert not result['ok'] and result['applied'] == 1 and result['requested'] == 2
+    assert result['sessions'][0]['volume_pct'] == 65 and not result['sessions'][0]['muted']
+    assert result['sessions'][1]['volume_pct'] == 40
+    assert json.loads(state.read_text())['writes'] == [
+        ['set-sink-input-volume', '12', '65%'], ['set-sink-input-mute', '12', '1'],
+    ]
+
+
+def test_windows_mixer_only_changes_exact_application_and_reports_partial(monkeypatch):
+    import sys
+    from types import ModuleType, SimpleNamespace
+    from noah import media_control as mc
+
+    touched = []
+
+    def session(name):
+        def mute(*_):
+            raise OSError('fixture device failure')
+
+        volume = SimpleNamespace(SetMasterVolume=lambda level, _: touched.append((name, level)), SetMute=mute)
+        return SimpleNamespace(Process=SimpleNamespace(name=lambda: name),
+                               _ctl=SimpleNamespace(QueryInterface=lambda _: volume))
+
+    package = ModuleType('pycaw')
+    api = ModuleType('pycaw.pycaw')
+    api.AudioUtilities = SimpleNamespace(GetAllSessions=lambda: [session('Player'), session('Player Helper')])
+    api.ISimpleAudioVolume = object()
+    monkeypatch.setitem(sys.modules, 'pycaw', package)
+    monkeypatch.setitem(sys.modules, 'pycaw.pycaw', api)
+    monkeypatch.setattr(mc.sys, 'platform', 'win32')
+    result = mc.set_app_volume('Player', level_pct=65, muted=True)
+    assert not result['ok'] and result['applied'] == 1 and result['requested'] == 2
+    assert touched == [('Player', .65)]

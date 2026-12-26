@@ -47,7 +47,7 @@ def handle_home_media(
             level_pct=message.get("level"),
             muted=message.get("muted"),
         )
-        if res.get("ok"):
+        if res.get("ok") or res.get("applied", 0) > 0:
             res["sessions"] = list_app_audio_sessions()
         return {"action": act, **res}
 

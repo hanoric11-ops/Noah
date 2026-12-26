@@ -34,6 +34,7 @@ def handle_automation(
                 wf = eng.create_from_template(tpl, custom_name=wf_name)
                 auto_extra["workflows"] = eng.list_workflows()
                 auto_extra["active_workflow"] = wf
+                ok = wf is not None
                 msg_out = f"Создан сценарий из шаблона «{tpl}»: {wf.get('name') if wf else 'ошибка'}."
             elif act == "wf_add_step":
                 step_act = str(message.get("action_name") or "brain_ipw").strip()
@@ -41,6 +42,7 @@ def handle_automation(
                 wf = eng.add_step(wf_name, title=step_ttl, action_name=step_act)
                 auto_extra["workflows"] = eng.list_workflows()
                 auto_extra["active_workflow"] = wf
+                ok = wf is not None
                 msg_out = (
                     f"Добавлен шаг «{step_ttl}» в сценарий «{wf.get('name')}»."
                     if wf
@@ -64,7 +66,7 @@ def handle_automation(
             elif act == "wf_history":
                 msg_out = json.dumps(eng.history(limit=10), ensure_ascii=False, indent=2)
             elif act == "wf_delete":
-                ok_d = eng.delete_workflow(wf_name)
+                ok_d = ok = eng.delete_workflow(wf_name)
                 wfs = eng.list_workflows()
                 auto_extra["workflows"] = wfs
                 auto_extra["active_workflow"] = wfs[0] if wfs else None
@@ -80,14 +82,17 @@ def handle_automation(
                     note=str(message.get("note") or ""),
                 )
                 auto_extra["kanban"] = kb
+                ok = bool(kb.get("ok"))
                 msg_out = "Карточка добавлена на Канбан-доску." if kb.get("ok") else str(kb.get("error") or "Ошибка")
             elif act == "wf_kanban_move":
                 kb = eng.kanban_move(str(message.get("card_id") or ""), str(message.get("column") or "plan"))
                 auto_extra["kanban"] = kb
+                ok = bool(kb.get("ok"))
                 msg_out = "Карточка перемещена." if kb.get("ok") else str(kb.get("error") or "Ошибка")
             elif act == "wf_kanban_delete":
                 kb = eng.kanban_delete(str(message.get("card_id") or ""))
                 auto_extra["kanban"] = kb
+                ok = bool(kb.get("ok"))
                 msg_out = "Карточка удалена." if kb.get("ok") else str(kb.get("error") or "Ошибка")
             else:
                 wfs = eng.list_workflows()

@@ -60,7 +60,7 @@ def _dlp_guard_text(text: str) -> str | None:
     return outbound_text_block_reason(text)
 
 
-def _api(cfg: dict, method: str, path: str, **kw) -> tuple[int, dict]:
+def _api(cfg: dict, method: str, path: str, **kw) -> tuple[bool, dict]:
     """Низкоуровневый запрос к Telegram Bot API. Возвращает (ok, data)."""
     if requests is None:
         return False, {"error": "requests не установлен — интеграция недоступна."}
@@ -91,11 +91,33 @@ def telegram_status() -> str:
         return "Telegram: токен бота не задан. Добавьте telegram.bot_token в config.json."
     ok, data = _api(cfg, "GET", "/bot<token>/getMe".replace("<token>", cfg["token"]))
     if ok:
-        u = data.get("result", {})
+        u = data.get("result")
+        if not isinstance(u, dict):
+            return "Telegram: API вернул некорректные сведения о боте."
         return (f"Telegram: подключение OK. Бот @{u.get('username')} "
                 f"({u.get('first_name')}), id={u.get('id')}. "
                 f"Чат по умолчанию: {cfg['chat_id'] or 'не задан'}.")
     return f"Telegram: ошибка подключения — {data.get('error') or data}."
+
+
+def parse_telegram_updates(result: object, *, offset: int = 0) -> list[dict] | None:
+    if not isinstance(result, list):
+        return None
+    unique = {}
+    for entry in result:
+        if not isinstance(entry, dict):
+            continue
+        uid = entry.get("update_id")
+        if type(uid) is int and uid > 0 and uid >= offset:
+            unique.setdefault(uid, entry)
+    return [unique[uid] for uid in sorted(unique)]
+
+
+def telegram_message(update: dict) -> tuple[dict, dict, dict]:
+    message = update.get("message") or update.get("edited_message")
+    message = message if isinstance(message, dict) else {}
+    sender, chat = message.get("from"), message.get("chat")
+    return message, sender if isinstance(sender, dict) else {}, chat if isinstance(chat, dict) else {}
 
 
 def telegram_get_updates(limit: int = 20, offset: int | None = None) -> str:
@@ -107,72 +129,53 @@ def telegram_get_updates(limit: int = 20, offset: int | None = None) -> str:
     cfg = _cfg()
     if not cfg["token"]:
         return "Telegram: токен бота не задан. Добавьте telegram.bot_token в config.json."
-    limit = max(1, min(int(limit or 20), 100))
+    try:
+        limit = max(1, min(int(limit or 20), 100))
+        cursor = max(0, int(offset or 0))
+    except (TypeError, ValueError, OverflowError):
+        return "Telegram: limit и offset должны быть целыми числами."
     params: dict = {"limit": limit, "timeout": 0}
-    if offset is not None and int(offset) > 0:
-        params["offset"] = int(offset)
+    if cursor:
+        params["offset"] = cursor
     ok, data = _api(cfg, "GET", f"/bot{cfg['token']}/getUpdates", params=params)
     if not ok:
         return f"Telegram: ошибка getUpdates — {data.get('error') or data}."
-    updates = data.get("result", []) or []
+    updates = parse_telegram_updates(data.get("result"), offset=cursor)
+    if updates is None:
+        return "Telegram: API вернул некорректный список обновлений."
     if not updates:
         return "Telegram: новых сообщений нет."
     rows = []
     for upd in updates:
-        msg = upd.get("message") or upd.get("edited_message") or {}
-        who = (msg.get("from") or {}).get("username") or (msg.get("from") or {}).get("first_name") or "?"
-        text = (msg.get("text") or msg.get("caption") or "").replace("\n", " ")
+        msg, sender, _ = telegram_message(upd)
+        who = sender.get("username") or sender.get("first_name") or "?"
+        text = str(msg.get("text") or msg.get("caption") or "").replace("\n", " ")
         rows.append(f"• [{upd.get('update_id')}] {who}: {text[:160]}")
     return f"Telegram: получено {len(updates)} обновлений:\n" + "\n".join(rows)
 
 
 def split_telegram_text(text: str, max_len: int = 4000) -> list[str]:
-    """Разбить длинный текст на части <= max_len (лимит Telegram 4096), сохраняя абзацы и код-блоки ```."""
+    """Split plain text losslessly, budgeting conservatively in UTF-16 units."""
     s = str(text or "")
-    if not s:
-        return []
     limit = max(32, min(4096, int(max_len or 4000)))
-    if len(s) <= limit:
-        return [s]
-
-    chunks: list[str] = []
-    rest = s
-    while rest:
-        if len(rest) <= limit:
-            chunks.append(rest)
-            break
-        # Оставляем запас в 5 символов, чтобы при необходимости безопасно закрыть ```
-        win = max(16, limit - 5)
-        cut = rest.rfind("\n\n", 0, win + 1)
-        if cut < win // 2:
-            cut = rest.rfind("\n", 0, win + 1)
-        if cut < win // 2:
-            cut = rest.rfind(" ", 0, win + 1)
-        if cut <= 0:
-            cut = win
-        part = rest[:cut].rstrip()
-        if not part:
-            part = rest[:win]
-            cut = win
-        tail = rest[cut:].lstrip("\n")
-
-        # Проверяем незакрытый fenced code block (``` ...)
-        active_fence: str | None = None
-        for ln in part.splitlines():
-            stripped = ln.lstrip()
-            if stripped.startswith("```"):
-                if active_fence is None:
-                    active_fence = stripped.split()[0] if stripped.split() else "```"
-                    if len(stripped) > 3 and stripped[3:].strip():
-                        active_fence = "```" + stripped[3:].strip().split()[0]
-                else:
-                    active_fence = None
-        if active_fence is not None and tail:
-            part = part + "\n```"
-            tail = f"{active_fence}\n{tail}"
-
-        chunks.append(part)
-        rest = tail
+    chunks = []
+    start = 0
+    while start < len(s):
+        end = start
+        units = 0
+        preferred = start
+        while end < len(s):
+            char = s[end]
+            units += 2 if ord(char) > 0xffff else 1
+            if units > limit:
+                break
+            end += 1
+            if char.isspace() and units >= limit // 2:
+                preferred = end
+        if end < len(s) and preferred > start:
+            end = preferred
+        chunks.append(s[start:end])
+        start = end
     return chunks
 
 

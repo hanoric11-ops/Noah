@@ -241,14 +241,19 @@ class WorkflowEngine:
             self._refresh()
             return [asdict(w) for w in self._data["workflows"]]
 
+    def _find_workflow(self, key: str, *, id_only: bool = False) -> WorkflowDef | None:
+        workflows = self._data["workflows"]
+        target = next((w for w in workflows if w.id.lower() == key), None)
+        if target is None and not id_only:
+            target = next((w for w in workflows if w.name.lower() == key), None)
+        return target
+
     def get_workflow(self, wf_id_or_name: str) -> dict[str, Any] | None:
         key = str(wf_id_or_name or "").strip().lower()
         with self._lock:
             self._refresh()
-            for w in self._data["workflows"]:
-                if w.id.lower() == key or w.name.lower() == key:
-                    return asdict(w)
-        return None
+            w = self._find_workflow(key)
+            return asdict(w) if w is not None else None
 
     def save_workflow(self, wf_dict: dict[str, Any]) -> dict[str, Any]:
         wf = WorkflowDef.from_dict(wf_dict)
@@ -294,45 +299,46 @@ class WorkflowEngine:
         key = str(wf_id_or_name or "").strip().lower()
         with self._lock:
             self._refresh()
-            for w in self._data["workflows"]:
-                if w.id.lower() == key or w.name.lower() == key:
-                    w.steps.append(
-                        WorkflowStep(
-                            id=uuid.uuid4().hex[:8],
-                            title=str(title or action_name or "Шаг").strip(),
-                            kind=str(kind or "action").strip().lower(),
-                            action_name=str(action_name or "").strip(),
-                            args=dict(args or {}),
-                            condition_contains=str(condition_contains or ""),
-                        )
+            w = self._find_workflow(key)
+            if w is not None:
+                w.steps.append(
+                    WorkflowStep(
+                        id=uuid.uuid4().hex[:8],
+                        title=str(title or action_name or "Шаг").strip(),
+                        kind=str(kind or "action").strip().lower(),
+                        action_name=str(action_name or "").strip(),
+                        args=dict(args or {}),
+                        condition_contains=str(condition_contains or ""),
                     )
-                    self._save()
-                    return asdict(w)
+                )
+                self._save()
+                return asdict(w)
         return None
 
     def delete_workflow(self, wf_id_or_name: str) -> bool:
         key = str(wf_id_or_name or "").strip().lower()
         with self._lock:
             self._refresh()
-            before = len(self._data["workflows"])
-            self._data["workflows"] = [
-                w for w in self._data["workflows"]
-                if w.id.lower() != key and w.name.lower() != key
-            ]
-            changed = len(self._data["workflows"]) != before
-            if changed:
-                self._save()
-            return changed
+            w = self._find_workflow(key)
+            if w is None:
+                return False
+            self._data["workflows"].remove(w)
+            prefix = f"{w.id}\0"
+            self._data["file_mtimes"] = {
+                k: v for k, v in self._data["file_mtimes"].items() if not k.startswith(prefix)
+            }
+            self._save()
+            return True
 
     def toggle_workflow(self, wf_id_or_name: str, enabled: bool | None = None) -> dict[str, Any] | None:
         key = str(wf_id_or_name or "").strip().lower()
         with self._lock:
             self._refresh()
-            for w in self._data["workflows"]:
-                if w.id.lower() == key or w.name.lower() == key:
-                    w.enabled = (not w.enabled) if enabled is None else bool(enabled)
-                    self._save()
-                    return asdict(w)
+            w = self._find_workflow(key)
+            if w is not None:
+                w.enabled = (not w.enabled) if enabled is None else bool(enabled)
+                self._save()
+                return asdict(w)
         return None
 
     def _run_step(self, step: WorkflowStep, ctx: dict[str, Any], safe_only: bool) -> tuple[bool, str]:
@@ -386,7 +392,8 @@ class WorkflowEngine:
         trigger_summary: str = "ручной запуск",
         safe_only: bool = False,
         now_ts: float | None = None,
-        _expected_last_run: float | None = None,
+        _expected_trigger: tuple[float, str, dict[str, Any]] | None = None,
+        _file_event: tuple[str, str, float] | None = None,
     ) -> dict[str, Any]:
         import math as _math
         try:
@@ -400,16 +407,22 @@ class WorkflowEngine:
             self._refresh()
             if self._load_error:
                 return {"ok": False, "status": "store_unavailable", "error": "Хранилище сценариев недоступно.", "step_results": []}
-            target = next(
-                (w for w in self._data["workflows"] if w.id.lower() == key or w.name.lower() == key),
-                None,
-            )
+            target = self._find_workflow(key, id_only=_expected_trigger is not None)
             if target is None:
                 return {"ok": False, "status": "not_found", "error": f"Сценарий «{wf_id_or_name}» не найден.", "step_results": []}
             if target.id in self._store.running:
                 return {"ok": False, "status": "busy", "error": "Этот сценарий уже выполняется.", "step_results": []}
-            if _expected_last_run is not None and (not target.enabled or target.last_run_ts != _expected_last_run):
+            if _expected_trigger is not None and (
+                not target.enabled or (target.last_run_ts, target.trigger_type, target.trigger_config or {}) != _expected_trigger
+            ):
                 return {"ok": False, "status": "superseded", "error": "Автоматический запуск больше не актуален.", "step_results": []}
+            if _file_event is not None:
+                watch_path, cache_key, mtime = _file_event
+                if target.trigger_type != "file_changed" or str((target.trigger_config or {}).get("path") or "").strip() != watch_path:
+                    return {"ok": False, "status": "superseded", "step_results": []}
+                # Acknowledge this subscriber's event in the same write as the
+                # durable start record, not during discovery.
+                self._data["file_mtimes"][cache_key] = mtime
             steps_copy = [WorkflowStep.from_dict(asdict(s)) for s in target.steps]
             wf_id = target.id
             wf_name = target.name
@@ -514,7 +527,7 @@ class WorkflowEngine:
                 return default
 
         ts = _sfloat(now_ts, time.time())
-        to_run: list[tuple[str, str, float]] = []
+        to_run: list[tuple[str, str, tuple[float, str, dict[str, Any]], tuple[str, str, float] | None]] = []
 
         with self._lock:
             self._refresh()
@@ -527,10 +540,11 @@ class WorkflowEngine:
                     continue
                 t = w.trigger_type
                 tcfg = w.trigger_config or {}
+                expected = (w.last_run_ts, t, tcfg)
                 if t == "schedule":
                     interval_min = max(1, int(round(_sfloat(tcfg.get("interval_min"), 60.0))))
                     if ts - _sfloat(w.last_run_ts, 0.0) >= interval_min * 60.0:
-                        to_run.append((w.id, f"расписание (каждые {interval_min} мин)", w.last_run_ts))
+                        to_run.append((w.id, f"расписание (каждые {interval_min} мин)", expected, None))
                 elif t == "system_alert" and isinstance(metrics, dict):
                     cooldown_min = max(5, int(round(_sfloat(tcfg.get("cooldown_min"), 60.0))))
                     if ts - _sfloat(w.last_run_ts, 0.0) < cooldown_min * 60.0:
@@ -552,7 +566,7 @@ class WorkflowEngine:
                     if _math.isfinite(cv) and cv >= cpu_th:
                         reasons.append(f"CPU {cv:.0f}% >= {cpu_th:.0f}%")
                     if reasons:
-                        to_run.append((w.id, "системный порог: " + ", ".join(reasons), w.last_run_ts))
+                        to_run.append((w.id, "системный порог: " + ", ".join(reasons), expected, None))
                 elif t == "file_changed":
                     watch_path = str(tcfg.get("path") or "").strip()
                     if watch_path:
@@ -560,10 +574,15 @@ class WorkflowEngine:
                         if p.exists():
                             try:
                                 mtime = p.stat().st_mtime
-                                prev_mt = previous_mtimes.get(watch_path)
-                                file_mtimes[watch_path] = mtime
-                                if prev_mt is not None and mtime > float(prev_mt):
-                                    to_run.append((w.id, f"изменён файл: {p.name}", w.last_run_ts))
+                                # NUL cannot occur in a real path, so these keys
+                                # cannot collide with legacy path-only markers.
+                                cache_key = f"{w.id}\0{watch_path}"
+                                prev_mt = previous_mtimes.get(cache_key, previous_mtimes.get(watch_path))
+                                if prev_mt is None:
+                                    file_mtimes[cache_key] = mtime
+                                elif mtime != _sfloat(prev_mt, mtime):
+                                    to_run.append((w.id, f"изменён файл: {p.name}", expected,
+                                                   (watch_path, cache_key, mtime)))
                             except Exception:
                                 pass
             if file_mtimes != previous_mtimes:
@@ -571,9 +590,9 @@ class WorkflowEngine:
                 self._save()
 
         runs = []
-        for wf_id, trig_note, expected in to_run:
+        for wf_id, trig_note, expected, file_event in to_run:
             result = self.run_workflow(wf_id, trigger_summary=trig_note, safe_only=True,
-                                       now_ts=ts, _expected_last_run=expected)
+                                       now_ts=ts, _expected_trigger=expected, _file_event=file_event)
             if "wf_id" in result:
                 runs.append(result)
         return runs

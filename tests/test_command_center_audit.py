@@ -664,7 +664,8 @@ def test_command_center_audit_round4_regressions(tmp_path: Path, monkeypatch: py
         bus,
         {"type": "translator.action", "action": "capture_translate", "region": ["bad", 0, 100, 100]},
     )
-    assert seen_regions == [None] and sent_msgs[-1]["type"] == "translator.result"
+    assert seen_regions == [] and sent_msgs[-1]["type"] == "translator.result"
+    assert not sent_msgs[-1]["ok"] and "снимок не сделан" in sent_msgs[-1]["error"]
 
     # 4. Контракты panel.py и remote/__init__.py
     from tests.panel_source import panel_implementation_source

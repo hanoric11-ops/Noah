@@ -221,3 +221,69 @@ def test_mobile_workflow_catalog_does_not_serialize_desktop_action_arguments(tmp
     assert public == [{'id': wf['id'], 'name': wf['name'], 'trigger_type': 'file_changed',
                        'enabled': True, 'step_count': 1}]
     assert 'fixture-secret' not in json.dumps(public)
+
+
+def test_file_event_retries_only_subscriber_whose_start_could_not_be_saved(tmp_path, monkeypatch):
+    watched = tmp_path / 'watched.txt'
+    watched.write_text('old')
+    engine = WorkflowEngine(tmp_path)
+    for name in ('one', 'two'):
+        engine.save_workflow({'name': name, 'trigger_type': 'file_changed',
+                              'trigger_config': {'path': str(watched)}, 'steps': [{'kind': 'notify'}]})
+    assert engine.poll_triggers() == []
+    stamp = watched.stat().st_mtime + 10
+    os.utime(watched, (stamp, stamp))
+    real_save = engine._save
+    calls = 0
+
+    def fail_first_save():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError('simulated transient disk failure')
+        return real_save()
+
+    monkeypatch.setattr(engine, '_save', fail_first_save)
+    assert [run['wf_name'] for run in engine.poll_triggers()] == ['two']
+    restarted = WorkflowEngine(tmp_path)
+    assert [run['wf_name'] for run in restarted.poll_triggers()] == ['one']
+    assert restarted.poll_triggers() == []
+
+
+def test_scheduler_drops_stale_candidate_after_trigger_edit(tmp_path, monkeypatch):
+    engine = WorkflowEngine(tmp_path)
+    other = WorkflowEngine(tmp_path)
+    wf = engine.save_workflow({'name': 'Scheduled', 'trigger_type': 'schedule',
+                               'trigger_config': {'interval_min': 1}, 'steps': [{'kind': 'notify'}]})
+    run = engine.run_workflow
+
+    def edit_before_run(*args, **kwargs):
+        other.save_workflow({**wf, 'trigger_config': {'interval_min': 60}})
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(engine, 'run_workflow', edit_before_run)
+    assert engine.poll_triggers(now_ts=600) == []
+    assert other.history() == []
+    assert other.get_workflow(wf['id'])['last_run_ts'] == 0
+
+
+def test_run_prefers_id_to_matching_name(tmp_path):
+    engine = WorkflowEngine(tmp_path)
+    engine.save_workflow({'id': 'first-id', 'name': 'scheduled-id'})
+    engine.save_workflow({'id': 'scheduled-id', 'name': 'Scheduled', 'trigger_type': 'schedule',
+                          'steps': [{'kind': 'notify'}]})
+    result, = engine.poll_triggers(now_ts=4000)
+    assert result['wf_id'] == 'scheduled-id'
+    assert engine.run_workflow('scheduled-id')['wf_id'] == 'scheduled-id'
+
+
+def test_workflow_management_resolves_id_before_name_and_deletes_only_one(tmp_path):
+    engine = WorkflowEngine(tmp_path)
+    engine.save_workflow({'id': 'other', 'name': 'target'})
+    target = engine.save_workflow({'id': 'target', 'name': 'Named differently'})
+    assert engine.get_workflow('target') == target
+    assert engine.toggle_workflow('target', False)['id'] == 'target'
+    assert engine.add_step('target', title='Test', kind='notify')['id'] == 'target'
+    assert engine.delete_workflow('target')
+    other, = engine.list_workflows()
+    assert other['id'] == 'other' and other['enabled'] and not other['steps']

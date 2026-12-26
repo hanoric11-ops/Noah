@@ -18,7 +18,6 @@ import base64
 import email
 from email.header import decode_header
 from email.message import EmailMessage
-from email.utils import parseaddr
 import hashlib
 import imaplib
 import json
@@ -63,6 +62,26 @@ def _normalize_account(sec: dict, *, fallback_enabled: bool = True) -> dict:
     preset_name = str(sec.get("preset") or "yandex").strip().lower()
     preset = MAIL_PRESETS.get(preset_name, MAIL_PRESETS["yandex"])
     addr = str(sec.get("address") or sec.get("user") or "").strip()
+    invalid = []
+
+    def integer(field: str, default: int, *, port: bool = False) -> int:
+        raw = sec.get(field)
+        if raw is None or raw == "":
+            return default
+        try:
+            if not isinstance(raw, (int, str)) or isinstance(raw, bool):
+                raise ValueError
+            value = int(raw)
+            if port and not 1 <= value <= 65535:
+                raise ValueError
+            return value
+        except ValueError:
+            invalid.append(field)
+            return default
+
+    imap_port = integer("imap_port", preset["imap_port"], port=True)
+    smtp_port = integer("smtp_port", preset["smtp_port"], port=True)
+    timeout = max(5, min(60, integer("timeout", 15)))
     return {
         "id": str(sec.get("id") or addr or preset_name).strip(),
         "label": str(sec.get("label") or addr or preset["title"]).strip(),
@@ -71,11 +90,13 @@ def _normalize_account(sec: dict, *, fallback_enabled: bool = True) -> dict:
         "address": addr,
         "password": str(sec.get("password") or sec.get("app_password") or "").strip(),
         "imap_host": str(sec.get("imap_host") or preset["imap_host"]).strip(),
-        "imap_port": int(sec.get("imap_port") or preset["imap_port"]),
+        "imap_port": imap_port,
         "smtp_host": str(sec.get("smtp_host") or preset["smtp_host"]).strip(),
-        "smtp_port": int(sec.get("smtp_port") or preset["smtp_port"]),
+        "smtp_port": smtp_port,
+        "smtp_tls_mode": str(sec.get("smtp_tls_mode") or "auto").strip().lower(),
         "use_ssl": bool(sec.get("use_ssl", preset["use_ssl"])),
-        "timeout": max(5, min(60, int(sec.get("timeout") or 15))),
+        "timeout": timeout,
+        **({"invalid_fields": tuple(invalid)} if invalid else {}),
     }
 
 
@@ -101,29 +122,47 @@ def _accounts_from_section(sec: dict) -> list[dict]:
     return out
 
 
-def _cfg(account: str = "") -> dict:
+def _account_settings_error(cfg: dict, protocol: str = "") -> str:
+    fields = [field for field in cfg.get("invalid_fields", ())
+              if not protocol or field == "timeout" or field.startswith(f"{protocol}_")]
+    return f"Почта: исправьте настройки ящика ({', '.join(fields)})." if fields else ""
+
+
+def _cfg(account: str = "", *, protocol: str = "") -> dict:
     from noah.config import load as _load_cfg
     raw = _load_cfg() or {}
     sec = raw.get("email") or raw.get("yandex_mail") or {}
     global_enabled = bool(sec.get("enabled", True))
     accounts = _accounts_from_section(sec)
     wanted = str(account or sec.get("active_account") or "").strip().lower()
+    def selected_config(selected: dict) -> dict:
+        cfg = {**selected, "enabled": global_enabled and selected["enabled"]}
+        error = _account_settings_error(cfg, protocol)
+        if error:
+            cfg["error"] = error
+        return cfg
+
     if wanted:
-        # Prefer an exact account ID/address over labels and provider names.
-        for fields in (("id", "address"), ("label", "preset")):
+        # Account IDs identify a mailbox even when two servers share a login.
+        for fields in (("id",), ("address",), ("label", "preset")):
             matches = [acc for acc in accounts if any(
                 wanted == str(acc.get(field) or "").lower() for field in fields
             )]
             if len(matches) == 1:
-                return {**matches[0], "enabled": global_enabled and matches[0]["enabled"]}
+                return selected_config(matches[0])
             if len(matches) > 1:
                 return {"error": "Почта: неоднозначный аккаунт. Укажите точный email или id из списка аккаунтов."}
         return {"error": "Почта: указанный аккаунт не найден. Проверьте список аккаунтов."}
     if accounts:
-        primary = _normalize_account(sec, fallback_enabled=global_enabled)
-        selected = primary if primary["address"] and primary["password"] else accounts[0]
-        return {**selected, "enabled": global_enabled and selected["enabled"]}
-    return _normalize_account(sec, fallback_enabled=global_enabled)
+        # In a multi-account setup the top-level fields are a legacy mirror,
+        # not another mailbox. Prefer the matching real account when possible.
+        legacy_address = str(sec.get("address") or "").strip().lower()
+        matches = [item for item in accounts if legacy_address and item["address"].lower() == legacy_address]
+        if len(matches) > 1:
+            return {"error": "Почта: неоднозначный аккаунт. Укажите точный email или id из списка аккаунтов."}
+        selected = matches[0] if matches else accounts[0]
+        return selected_config(selected)
+    return selected_config(_normalize_account(sec, fallback_enabled=global_enabled))
 
 
 def _dlp_guard_text(text: str) -> str | None:
@@ -231,17 +270,19 @@ def mail_accounts() -> str:
         return "Почта: ни одного аккаунта пока не настроено."
     lines = [f"Почтовые аккаунты ({len(accounts)}):"]
     for idx, acc in enumerate(accounts, 1):
+        error = _account_settings_error(acc)
         st = "вкл" if acc.get("enabled", True) else "выкл"
         lines.append(
             f"  {idx}. [{acc.get('preset', 'custom')}] {acc.get('address') or '(без адреса)'} "
-            f"({acc.get('imap_host')}:{acc.get('imap_port')}, {st})"
+            f"({acc.get('imap_host')}:{acc.get('imap_port')}, {st}; id: {acc.get('id')})"
+            + (f" — {error}" if error else "")
         )
     return "\n".join(lines)
 
 
 def mail_status(account: str = "") -> str:
     """Проверить настройки и подключение к почтовому ящику по IMAP (safe)."""
-    cfg = _cfg(account)
+    cfg = _cfg(account, protocol="imap")
     if cfg.get("error"):
         return cfg["error"]
     if not cfg["enabled"]:
@@ -338,14 +379,17 @@ def _fetch_literals(data, wanted: set[str]) -> dict[str, bytes]:
 def mail_list(max_results: int = 10, folder: str = "INBOX", unread_only: bool = False,
               account: str = "") -> str:
     """Список последних писем из папки по IMAP (safe)."""
-    cfg = _cfg(account)
+    cfg = _cfg(account, protocol="imap")
     if cfg.get("error"):
         return cfg["error"]
     if not cfg["enabled"]:
         return "Почта (IMAP/SMTP) выключена в Настройках."
     if not (cfg["address"] and cfg["password"]):
         return _not_configured_msg(cfg)
-    limit = max(1, min(int(max_results or 10), 50))
+    try:
+        limit = max(1, min(int(max_results or 10), 50))
+    except (TypeError, ValueError, OverflowError):
+        return "Почта: укажите целое число писем для списка."
     fld = str(folder or "INBOX")
     criteria = "UNSEEN" if unread_only else "ALL"
     try:
@@ -399,7 +443,7 @@ def mail_list(max_results: int = 10, folder: str = "INBOX", unread_only: bool = 
 
 def mail_read(msg_id: str, folder: str = "INBOX", account: str = "") -> str:
     """Прочитать текст конкретного письма по id (safe)."""
-    cfg = _cfg(account)
+    cfg = _cfg(account, protocol="imap")
     if cfg.get("error"):
         return cfg["error"]
     if not cfg["enabled"]:
@@ -453,20 +497,39 @@ def mail_read(msg_id: str, folder: str = "INBOX", account: str = "") -> str:
                 pass
 
 
+def _single_mailbox(value: str) -> str | None:
+    if not value or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        return None
+    try:
+        message = EmailMessage()
+        message["To"] = value
+        header = message["To"]
+        if header.defects or len(header.addresses) != 1 or any(g.display_name is not None for g in header.groups):
+            return None
+        mailbox = header.addresses[0]
+        return mailbox.addr_spec if mailbox.username and mailbox.domain else None
+    except (ValueError, IndexError):
+        return None
+
+
 def mail_send(to: str, subject: str, text: str, account: str = "") -> str:
     """Отправить письмо по SMTP (confirm — внешняя коммуникация, DLP-контроль)."""
-    cfg = _cfg(account)
+    cfg = _cfg(account, protocol="smtp")
     if cfg.get("error"):
         return cfg["error"]
     if not cfg["enabled"]:
         return "Почта (IMAP/SMTP) выключена в Настройках."
-    recipient = str(to or "").strip()
-    subj = str(subject or "").strip()
+    smtp_mode = cfg.get("smtp_tls_mode", "auto")
+    if smtp_mode not in {"auto", "implicit", "starttls"}:
+        return "Почта: недопустимый режим TLS для SMTP."
+    recipient = str(to or "")
+    subj = str(subject or "")
     if any(ch in field for field in (recipient, subj) for ch in "\r\n\x00"):
         return "Почта: недопустимый символ в получателе или теме."
-    to_addr = parseaddr(recipient)[1] or recipient
+    to_addr = _single_mailbox(recipient)
+    subj = subj.strip()
     body = str(text or "").strip()
-    if not (to_addr and "@" in to_addr and body):
+    if not (to_addr and body):
         return "Почта: укажите корректный адрес получателя ('to') и текст ('text')."
     reason = _dlp_guard_text(f"{to_addr}\n{subj}\n{body}")
     if reason:
@@ -474,35 +537,51 @@ def mail_send(to: str, subject: str, text: str, account: str = "") -> str:
     if not (cfg["address"] and cfg["password"]):
         return _not_configured_msg(cfg)
 
+    from_addr = _single_mailbox(cfg["address"])
+    if not from_addr:
+        return "Почта: исправьте адрес отправителя в настройках ящика."
+
     from noah.supervisor import guard_outbound_url, find_whitelist_block_in_exception
     wl_ok, wl_msg = guard_outbound_url(cfg["smtp_host"], service=cfg["smtp_host"], exact_only=True)
     if not wl_ok:
         return wl_msg
 
-    msg = EmailMessage()
-    msg["From"] = cfg["address"]
-    msg["To"] = to_addr
-    msg["Subject"] = subj or "(без темы)"
-    msg.set_content(body)
-
+    accepted = False
+    submission_error = None
     try:
+        msg = EmailMessage()
+        msg["From"] = from_addr
+        msg["To"] = to_addr
+        msg["Subject"] = subj or "(без темы)"
+        msg.set_content(body)
         tls = ssl.create_default_context()
-        if cfg["use_ssl"] and int(cfg["smtp_port"]) == 465:
-            with smtplib.SMTP_SSL(cfg["smtp_host"], cfg["smtp_port"], timeout=cfg["timeout"], context=tls) as srv:
-                srv.login(cfg["address"], cfg["password"])
-                srv.send_message(msg)
+        implicit_tls = smtp_mode == "implicit" or (smtp_mode == "auto" and cfg["smtp_port"] == 465)
+        options = {"timeout": cfg["timeout"]}
+        if implicit_tls:
+            client = smtplib.SMTP_SSL(cfg["smtp_host"], cfg["smtp_port"], context=tls, **options)
         else:
-            with smtplib.SMTP(cfg["smtp_host"], cfg["smtp_port"], timeout=cfg["timeout"]) as srv:
-                srv.ehlo()
-                srv.starttls(context=tls)
+            client = smtplib.SMTP(cfg["smtp_host"], cfg["smtp_port"], **options)
+        with client as srv:
+            try:
+                if not implicit_tls:
+                    srv.ehlo()
+                    srv.starttls(context=tls)
                 srv.login(cfg["address"], cfg["password"])
                 srv.send_message(msg)
-        return f"Почта ({cfg['preset']} · {cfg['address']}): письмо отправлено на {to_addr} (тема: {msg['Subject']})."
+                accepted = True
+            except Exception as exc:
+                submission_error = exc
+                raise
     except Exception as exc:
-        blk = find_whitelist_block_in_exception(exc)
-        if blk is not None:
-            return str(blk)
-        return f"Почта: ошибка отправки SMTP — {type(exc).__name__}"
+        if not accepted:
+            exc = submission_error if submission_error is not None else exc
+            # A recent block from another operation can mask the actual error.
+            blk = find_whitelist_block_in_exception(exc, recent_fallback=False)
+            if blk is not None:
+                return str(blk)
+            return f"Почта: ошибка отправки SMTP — {type(exc).__name__}"
+        # DATA was accepted. A failed QUIT must not invite a duplicate retry.
+    return f"Почта ({cfg['preset']} · {cfg['address']}): письмо отправлено на {to_addr} (тема: {msg['Subject']}); SMTP-сервер принял письмо, доставка не подтверждена."
 
 
 def mail(action: str = "status", to: str = "", subject: str = "", text: str = "",

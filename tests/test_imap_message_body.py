@@ -2,6 +2,8 @@ import re
 from email import message_from_bytes
 from email.message import EmailMessage
 
+import pytest
+
 from noah.actions import email_imap
 
 
@@ -38,7 +40,7 @@ def test_list_and_read_use_stable_uid_and_reject_old_generation(monkeypatch):
         def logout(self):
             calls.append('logout')
 
-    monkeypatch.setattr(email_imap, '_cfg', lambda _: dict(enabled=True, address='fixture', password='fixture'))
+    monkeypatch.setattr(email_imap, '_cfg', lambda _, **kwargs: dict(enabled=True, address='fixture', password='fixture'))
     monkeypatch.setattr(email_imap, '_imap_connect', lambda _: Inbox())
     assert 'полный id' in email_imap.mail_read('7')
     assert not calls
@@ -52,7 +54,7 @@ def test_list_and_read_use_stable_uid_and_reject_old_generation(monkeypatch):
     calls.clear()
     assert 'другому ящику или папке' in email_imap.mail_read(ref, folder='Archive')
     with monkeypatch.context() as patch:
-        patch.setattr(email_imap, '_cfg', lambda _: dict(enabled=True, address='other', password='fixture'))
+        patch.setattr(email_imap, '_cfg', lambda _, **kwargs: dict(enabled=True, address='other', password='fixture'))
         assert 'другому ящику или папке' in email_imap.mail_read(ref)
     assert not calls
     generation = b'43'
@@ -102,7 +104,7 @@ def test_imap_uid_roundtrip_over_loopback(monkeypatch):
             client.login('test', 'fixture')
             return client
 
-        monkeypatch.setattr(email_imap, '_cfg', lambda _: dict(enabled=True, address='fixture', password='fixture'))
+        monkeypatch.setattr(email_imap, '_cfg', lambda _, **kwargs: dict(enabled=True, address='fixture', password='fixture'))
         monkeypatch.setattr(email_imap, '_imap_connect', connect)
         try:
             ref = re.search(r'id=([0-9a-f]{24}:808:142) ', email_imap.mail_list(folder='台北 & Archive'))[1]
@@ -164,14 +166,13 @@ def test_imap_starttls_must_succeed_before_credentials_are_sent(monkeypatch):
     assert calls == ['starttls', 'shutdown']
 
 
-def test_imap_and_smtp_over_verified_tls(tmp_path, monkeypatch):
+@pytest.mark.parametrize("implicit_tls,smtp_mode", [(True, "auto"), (False, "auto"), (True, "implicit"), (False, "starttls")])
+def test_imap_and_smtp_over_verified_tls(tmp_path, monkeypatch, implicit_tls, smtp_mode):
     import shutil
     import ssl
     import subprocess
     from socketserver import StreamRequestHandler, ThreadingTCPServer
     from threading import Thread
-
-    import pytest
 
     openssl = shutil.which('openssl')
     if not openssl:
@@ -191,19 +192,49 @@ def test_imap_and_smtp_over_verified_tls(tmp_path, monkeypatch):
             sock, addr = super().get_request()
             try:
                 sock.settimeout(3)
-                return tls.wrap_socket(sock, server_side=True), addr
+                return (tls.wrap_socket(sock, server_side=True) if implicit_tls else sock), addr
             except OSError:
                 sock.close()
                 raise
 
-    class Handler(StreamRequestHandler):
+    class MailHandler(StreamRequestHandler):
+        def setup(self):
+            super().setup()
+            self.encrypted = implicit_tls
+
+        def upgrade(self):
+            self.rfile.close()
+            try:
+                self.connection = tls.wrap_socket(self.connection, server_side=True)
+            except OSError:
+                return False
+            self.rfile = self.connection.makefile('rb')
+            self.wfile = type(self.wfile)(self.connection)
+            self.encrypted = True
+            return True
+
+        def finish(self):
+            try:
+                super().finish()
+            finally:
+                if self.encrypted and not implicit_tls:
+                    self.connection.close()
+
+    class Handler(MailHandler):
         def handle(self):
             self.wfile.write(b'* OK fixture\r\n')
             while line := self.rfile.readline():
                 tag, verb, *_ = line.split()
                 seen.append(verb)
                 if verb == b'CAPABILITY':
-                    self.wfile.write(b'* CAPABILITY IMAP4rev1\r\n')
+                    self.wfile.write(b'* CAPABILITY IMAP4rev1' + (b'' if self.encrypted else b' STARTTLS') + b'\r\n')
+                elif verb == b'STARTTLS':
+                    self.wfile.write(tag + b' OK start TLS\r\n')
+                    if not self.upgrade():
+                        break
+                    continue
+                elif verb == b'LOGIN':
+                    assert self.encrypted
                 elif verb == b'LOGOUT':
                     self.wfile.write(b'* BYE fixture\r\n')
                 self.wfile.write(tag + b' OK completed\r\n')
@@ -216,14 +247,15 @@ def test_imap_and_smtp_over_verified_tls(tmp_path, monkeypatch):
         monkeypatch.setattr('noah.supervisor.guard_outbound_url', lambda *_a, **_kw: (True, ''))
         monkeypatch.setattr(ssl, 'create_default_context', lambda: client_context)
         cfg = dict(imap_host='localhost', imap_port=server.server_address[1], timeout=3,
-                   use_ssl=True, address='fixture', password='fixture')
+                   use_ssl=implicit_tls, address='fixture', password='fixture')
         try:
             with pytest.raises(ssl.SSLCertVerificationError):
                 email_imap._imap_connect({**cfg, 'imap_host': '127.0.0.1'})
-            assert not seen
+            assert seen == ([] if implicit_tls else [b'CAPABILITY', b'STARTTLS'])
+            seen.clear()
             client = email_imap._imap_connect(cfg)
             client.logout()
-            assert seen == [b'CAPABILITY', b'LOGIN', b'LOGOUT']
+            assert seen == ([b'CAPABILITY'] if implicit_tls else [b'CAPABILITY', b'STARTTLS', b'CAPABILITY']) + [b'LOGIN', b'LOGOUT']
         finally:
             server.shutdown()
             worker.join(timeout=3)
@@ -231,15 +263,27 @@ def test_imap_and_smtp_over_verified_tls(tmp_path, monkeypatch):
     from noah.actions.registry import execute
 
     submitted = []
+    smtp_commands = []
+    advertise_starttls = True
+    accept_data = True
 
-    class Submission(StreamRequestHandler):
+    class Submission(MailHandler):
         def handle(self):
             self.wfile.write(b'220 localhost fixture\r\n')
             while line := self.rfile.readline():
                 verb = line.split()[0].upper()
+                smtp_commands.append(verb)
                 if verb == b'EHLO':
-                    self.wfile.write(b'250-localhost\r\n250 AUTH PLAIN\r\n')
+                    if self.encrypted or not advertise_starttls:
+                        self.wfile.write(b'250-localhost\r\n250 AUTH PLAIN\r\n')
+                    else:
+                        self.wfile.write(b'250-localhost\r\n250 STARTTLS\r\n')
+                elif verb == b'STARTTLS':
+                    self.wfile.write(b'220 start TLS\r\n')
+                    if not self.upgrade():
+                        return
                 elif verb == b'AUTH':
+                    assert self.encrypted
                     self.wfile.write(b'235 authenticated\r\n')
                 elif verb in (b'MAIL', b'RCPT'):
                     self.wfile.write(b'250 OK\r\n')
@@ -248,10 +292,13 @@ def test_imap_and_smtp_over_verified_tls(tmp_path, monkeypatch):
                     lines = []
                     while (part := self.rfile.readline()) and part != b'.\r\n':
                         lines.append(part)
-                    submitted.append(message_from_bytes(b''.join(lines)))
-                    self.wfile.write(b'250 accepted\r\n')
+                    if accept_data:
+                        submitted.append(message_from_bytes(b''.join(lines)))
+                        self.wfile.write(b'250 accepted\r\n')
+                    else:
+                        self.wfile.write(b'554 rejected\r\n')
                 elif verb == b'QUIT':
-                    self.wfile.write(b'221 goodbye\r\n')
+                    self.wfile.write(b'500 quit failed\r\n')
                     return
                 else:
                     self.wfile.write(b'502 unsupported\r\n')
@@ -261,17 +308,38 @@ def test_imap_and_smtp_over_verified_tls(tmp_path, monkeypatch):
         worker.start()
         # Route just this fixture's configured implicit-TLS port to the
         # ephemeral listener, keeping the real smtplib protocol and TLS.
-        smtp_ssl = email_imap.smtplib.SMTP_SSL
-        monkeypatch.setattr(email_imap.smtplib, 'SMTP_SSL',
-                            lambda host, _port, **kw: smtp_ssl(host, server.server_address[1], **kw))
+        if implicit_tls and smtp_mode == "auto":
+            smtp_ssl = email_imap.smtplib.SMTP_SSL
+            monkeypatch.setattr(email_imap.smtplib, 'SMTP_SSL',
+                                lambda host, _port, **kw: smtp_ssl(host, server.server_address[1], **kw))
         settings = {'email': {'enabled': True, 'address': 'sender@example.test', 'password': 'fixture',
-                              'smtp_host': 'localhost', 'smtp_port': 465}}
+                              'use_ssl': False, 'smtp_host': 'localhost', 'smtp_tls_mode': smtp_mode,
+                              'smtp_port': 465 if implicit_tls and smtp_mode == 'auto' else server.server_address[1]}}
         monkeypatch.setattr('noah.config.load', lambda **_: settings)
         args = dict(action='send', to='recipient@example.test', subject='Проверка', text='Тестовое письмо')
         try:
             execute('mail', args)
+            assert not submitted and not smtp_commands
+            from time import time
+            from noah import supervisor
+
+            # A recent block from a different request must not mask TLS errors.
+            monkeypatch.setattr(supervisor, '_RECENT_BLOCKS', [{'ts': time(), 'host': 'unrelated.example.test'}])
+            settings['email']['smtp_host'] = '127.0.0.1'
+            assert 'SSLCertVerificationError' in execute('mail', args, confirmed=True)
+            assert b'AUTH' not in smtp_commands and b'MAIL' not in smtp_commands and not submitted
+            settings['email']['smtp_host'] = 'localhost'
+            if not implicit_tls:
+                advertise_starttls = False
+                assert 'SMTPNotSupportedError' in execute('mail', args, confirmed=True)
+                assert b'AUTH' not in smtp_commands and b'MAIL' not in smtp_commands and not submitted
+                advertise_starttls = True
+            accept_data = False
+            assert 'SMTPDataError' in execute('mail', args, confirmed=True)
             assert not submitted
-            assert 'отправлено' in execute('mail', args, confirmed=True)
+            accept_data = True
+            result = execute('mail', args, confirmed=True)
+            assert 'отправлено' in result and 'доставка не подтверждена' in result
             assert len(submitted) == 1
             assert submitted[0]['To'] == args['to']
             assert email_imap._decode_mime(submitted[0]['Subject']) == args['subject']
@@ -303,7 +371,7 @@ def test_mail_list_batches_headers_and_handles_unordered_partial_fetch(monkeypat
         def logout(self):
             pass
 
-    monkeypatch.setattr(email_imap, '_cfg', lambda _: dict(enabled=True, address='fixture', password='fixture'))
+    monkeypatch.setattr(email_imap, '_cfg', lambda _, **kwargs: dict(enabled=True, address='fixture', password='fixture'))
     monkeypatch.setattr(email_imap, '_imap_connect', lambda _: Inbox())
     listing = email_imap.mail_list(max_results=3)
     assert listing.index('newer') < listing.index('older')
@@ -320,7 +388,7 @@ def test_mailbox_names_quote_spaces_backslashes_and_quotes():
 def test_invalid_mailbox_name_is_rejected_without_connecting(monkeypatch):
     import pytest
 
-    monkeypatch.setattr(email_imap, '_cfg', lambda _: dict(enabled=True, address='fixture', password='fixture'))
+    monkeypatch.setattr(email_imap, '_cfg', lambda _, **kwargs: dict(enabled=True, address='fixture', password='fixture'))
     monkeypatch.setattr(email_imap, '_imap_connect', lambda _: pytest.fail('unexpected connection'))
     assert 'недопустимое имя' in email_imap.mail_list(folder='Work\rArchive')
 
@@ -348,9 +416,96 @@ def test_read_requests_bounded_literal_without_parsing_oversize_message(monkeypa
         def logout(self):
             calls.append('logout')
 
-    monkeypatch.setattr(email_imap, '_cfg', lambda _: cfg)
+    monkeypatch.setattr(email_imap, '_cfg', lambda _, **kwargs: cfg)
     monkeypatch.setattr(email_imap, '_imap_connect', lambda _: Inbox())
     monkeypatch.setattr(email_imap, '_MAX_PREVIEW_MESSAGE_BYTES', 16)
     monkeypatch.setattr(email_imap.email, 'message_from_bytes', lambda _: pytest.fail('parsed truncated MIME'))
     assert 'почтовом клиенте' in email_imap.mail_read(f'{scope}:42:91')
     assert calls == [('FETCH', '91', '(UID BODY.PEEK[]<0.17>)'), 'logout']
+
+
+def test_active_account_id_selects_correct_server_when_login_is_shared(monkeypatch):
+    settings = {'email': {'active_account': 'mailbox-b', 'accounts': [
+        {'id': 'mailbox-a', 'address': 'user@example.test', 'imap_host': 'a.example.test'},
+        {'id': 'mailbox-b', 'address': 'user@example.test', 'imap_host': 'b.example.test'},
+        {'id': 'mailbox-c', 'address': 'mailbox-b', 'imap_host': 'c.example.test'},
+    ]}}
+    monkeypatch.setattr('noah.config.load', lambda: settings)
+    assert email_imap._cfg()['imap_host'] == 'b.example.test'
+    assert email_imap._cfg('mailbox-a')['imap_host'] == 'a.example.test'
+    assert 'неоднозначный' in email_imap._cfg('user@example.test')['error']
+
+
+@pytest.mark.parametrize('bad_port', ['not-a-port', 0, 65536, True, 993.5])
+def test_invalid_mail_port_blocks_only_selected_account(monkeypatch, bad_port):
+    settings = {'email': {'active_account': 'broken', 'accounts': [
+        {'id': 'broken', 'address': 'first@example.test', 'imap_port': bad_port},
+        {'id': 'working', 'address': 'second@example.test', 'imap_port': '1143'},
+    ]}}
+    monkeypatch.setattr('noah.config.load', lambda: settings)
+    monkeypatch.setattr(email_imap, '_imap_connect', lambda *_: pytest.fail('invalid settings reached transport'))
+    assert 'imap_port' in email_imap.mail_status()
+    assert 'error' not in email_imap._cfg(protocol='smtp')
+    assert email_imap._cfg('working')['imap_port'] == 1143
+    accounts = email_imap.mail_accounts()
+    assert 'id: broken' in accounts and 'imap_port' in accounts and 'id: working' in accounts
+
+
+def test_legacy_mail_fields_do_not_override_selected_account_or_its_enabled_flag(monkeypatch):
+    settings = {'email': {'enabled': True, 'address': 'a@example.test', 'password': 'stale',
+                          'imap_host': 'stale.example.test', 'smtp_host': 'stale.example.test', 'accounts': [
+        {'id': 'first', 'address': 'a@example.test', 'password': 'new', 'enabled': False,
+         'imap_host': 'a.example.test', 'smtp_host': 'a.example.test'},
+        {'id': 'second', 'address': 'b@example.test', 'password': 'other', 'imap_host': 'b.example.test'},
+    ]}}
+    monkeypatch.setattr('noah.config.load', lambda: settings)
+    monkeypatch.setattr(email_imap, '_imap_connect', lambda *_: pytest.fail('disabled account reached IMAP'))
+    assert email_imap._cfg()['imap_host'] == 'a.example.test'
+    assert 'выключена' in email_imap.mail_status()
+    assert 'выключена' in email_imap.mail_send('recipient@example.test', 'subject', 'body')
+    assert email_imap._cfg('second')['imap_host'] == 'b.example.test'
+    settings['email']['address'] = 'removed@example.test'
+    assert email_imap._cfg()['id'] == 'first'
+    settings['email']['accounts'] = []
+    assert email_imap._cfg()['imap_host'] == 'stale.example.test'  # legacy single account
+
+
+@pytest.mark.parametrize('bad_limit', ['invalid', float('inf')])
+def test_invalid_mail_list_limit_is_reported_without_connecting(monkeypatch, bad_limit):
+    monkeypatch.setattr('noah.config.load', lambda: {'email': {'address': 'a@example.test', 'password': 'fixture'}})
+    monkeypatch.setattr(email_imap, '_imap_connect', lambda *_: pytest.fail('invalid limit reached IMAP'))
+    assert 'целое число' in email_imap.mail_list(max_results=bad_limit)
+
+
+def test_invalid_smtp_port_does_not_stop_imap_status(monkeypatch):
+    settings = {'email': {'address': 'a@example.test', 'password': 'fixture', 'smtp_port': 0}}
+    monkeypatch.setattr('noah.config.load', lambda: settings)
+
+    class Inbox:
+        def select(self, folder, *, readonly):
+            assert folder == 'INBOX' and readonly
+            return 'OK', [b'3']
+
+        def logout(self):
+            pass
+
+    monkeypatch.setattr(email_imap, '_imap_connect', lambda cfg: Inbox())
+    assert 'писем во Входящих: 3' in email_imap.mail_status()
+    assert 'smtp_port' in email_imap.mail_send('recipient@example.test', 'subject', 'body')
+
+
+@pytest.mark.parametrize('recipient', ['first@example.test, second@example.test', 'Team: a@example.test;',
+                                      'broken@', '@example.test', 'a@example.test\r\n', 'a@exa mple.test'])
+def test_smtp_rejects_ambiguous_or_malformed_recipient_before_network(monkeypatch, recipient):
+    monkeypatch.setattr('noah.config.load', lambda: {'email': {'address': 'a@example.test', 'password': 'fixture'}})
+    monkeypatch.setattr('noah.supervisor.guard_outbound_url', lambda *_a, **_kw: pytest.fail('reached network guard'))
+    assert 'отправлено' not in email_imap.mail_send(recipient, 'Subject', 'Body')
+    assert email_imap._single_mailbox('Имя <a@example.test>') == 'a@example.test'
+
+
+def test_smtp_rejects_malformed_configured_sender_before_network(monkeypatch):
+    monkeypatch.setattr('noah.config.load', lambda: {'email': {'address': 'a@example.test\nBcc: b@example.test',
+                                                            'password': 'fixture'}})
+    monkeypatch.setattr(email_imap, '_dlp_guard_text', lambda *_: None)
+    monkeypatch.setattr('noah.supervisor.guard_outbound_url', lambda *_a, **_kw: pytest.fail('reached network guard'))
+    assert 'адрес отправителя' in email_imap.mail_send('a@example.test', 'Subject', 'Body')

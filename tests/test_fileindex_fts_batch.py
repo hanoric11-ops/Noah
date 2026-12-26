@@ -151,3 +151,57 @@ def test_batch_fts_detects_rows_added_after_scan_snapshot(tmp_path, monkeypatch)
         assert fts_rows == 1
     finally:
         index.close()
+
+
+@pytest.mark.parametrize('scan_mode', ['background', 'folder'])
+def test_index_refreshes_subsecond_edits_and_size_changes_without_duplicate_fts_rows(tmp_path, monkeypatch, scan_mode):
+    from noah import fileindex
+
+    monkeypatch.setattr(fileindex, 'SCAN_PAUSE_S', 0)
+    root = tmp_path / 'docs'
+    root.mkdir()
+    report = root / 'report.txt'
+    report.write_text('previousneedle', encoding='utf-8')
+    os.utime(report, ns=(1_700_000_000_000_000_000,) * 2)
+    index_path = tmp_path / 'index.db'
+    config = {'index_enabled': False, 'index_roots': [str(root)]}
+    index = fileindex.FileIndex(index_path, cfg=config)
+    if not index._has_fts5:
+        index.close()
+        pytest.skip('SQLite FTS5 is unavailable')
+
+    def scan():
+        if scan_mode == 'background':
+            index._scan_all()
+        else:
+            assert index.scan_folder(root) == 1
+
+    try:
+        scan()
+        assert [item['path'] for item in index.search_content('previousneedle')] == [str(report)]
+        first_stat = report.stat()
+        report.write_text('modifiedneedle', encoding='utf-8')  # same size, < 1s newer
+        os.utime(report, ns=(first_stat.st_atime_ns, first_stat.st_mtime_ns + 500_000_000))
+        scan()
+        assert not index.search_content('previousneedle')
+        assert index.search_content('modifiedneedle')[0]['path'] == str(report)
+        second_stat = report.stat()
+        report.write_text('synchronizedneedle plus more text', encoding='utf-8')
+        os.utime(report, ns=(second_stat.st_atime_ns, second_stat.st_mtime_ns))
+        scan()
+        assert not index.search_content('modifiedneedle')
+        assert index.search_content('synchronizedneedle')[0]['size'] == report.stat().st_size
+        with monkeypatch.context() as patch:
+            patch.setattr(index, '_read_snippet_for_fts', lambda *_: pytest.fail('unchanged file was reread'))
+            scan()
+        assert index._conn.execute('SELECT count(*) FROM files_fts').fetchone()[0] == 1
+    finally:
+        index.close()
+    reopened = fileindex.FileIndex(index_path, cfg=config)
+    try:
+        assert reopened.search_content('synchronizedneedle')[0]['path'] == str(report)
+        report.unlink()
+        reopened.rebuild()
+        assert not reopened.search_content('synchronizedneedle')
+    finally:
+        reopened.close()

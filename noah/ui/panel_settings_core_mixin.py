@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from noah.ui.panel_helpers import _no_wheel
 from pathlib import Path
+from uuid import uuid4
 from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QPushButton, QLabel, QCheckBox, QComboBox, QFormLayout, QGroupBox, QFileDialog, QSizePolicy, QSpinBox
 from PySide6.QtCore import Qt
 from noah import supervisor as supervisor_mod
@@ -677,15 +678,8 @@ class _PanelSettingsCoreMixin:
         ]
         if not self._email_accounts_data and (_ecfg.get("address") or _ecfg.get("password")):
             self._email_accounts_data.append({
+                **{k: v for k, v in _ecfg.items() if k not in {"accounts", "active_account", "enabled"}},
                 "id": str(_ecfg.get("address") or _ecfg.get("preset") or "yandex"),
-                "preset": str(_ecfg.get("preset") or "yandex"),
-                "address": str(_ecfg.get("address") or ""),
-                "password": str(_ecfg.get("password") or ""),
-                "imap_host": str(_ecfg.get("imap_host") or "imap.yandex.ru"),
-                "imap_port": int(_ecfg.get("imap_port") or 993),
-                "smtp_host": str(_ecfg.get("smtp_host") or "smtp.yandex.ru"),
-                "smtp_port": int(_ecfg.get("smtp_port") or 465),
-                "use_ssl": bool(_ecfg.get("use_ssl", True)),
             })
 
         _acc_row = QHBoxLayout()
@@ -720,6 +714,39 @@ class _PanelSettingsCoreMixin:
         flin.addRow("IMAP-сервер:", self.ed_email_imap)
         flin.addRow("SMTP-сервер:", self.ed_email_smtp)
 
+        def _mail_port_value(raw, default: int) -> int:
+            if raw is None or raw == "":
+                return default
+            if isinstance(raw, (int, str)) and not isinstance(raw, bool):
+                try:
+                    port = int(raw)
+                    if 1 <= port <= 65535:
+                        return port
+                except ValueError:
+                    pass
+            # Keep invalid settings visibly invalid until the user fixes them.
+            return 0
+
+        self.sp_email_imap_port = QSpinBox()
+        self.sp_email_smtp_port = QSpinBox()
+        for field, key, default in ((self.sp_email_imap_port, "imap_port", 993),
+                                    (self.sp_email_smtp_port, "smtp_port", 465)):
+            field.setRange(0, 65535)
+            field.setSpecialValueText("Исправьте порт")
+            field.setValue(_mail_port_value(_ecfg.get(key), default))
+            _no_wheel(field)
+        self.cb_email_imap_ssl = QCheckBox("Прямой TLS (иначе STARTTLS)")
+        self.cb_email_imap_ssl.setChecked(bool(_ecfg.get("use_ssl", True)))
+        self.cmb_email_smtp_tls = QComboBox()
+        for label, mode in (("Авто по порту", "auto"), ("Прямой TLS", "implicit"), ("STARTTLS", "starttls")):
+            self.cmb_email_smtp_tls.addItem(label, mode)
+        _no_wheel(self.cmb_email_smtp_tls)
+        self.cmb_email_smtp_tls.setCurrentIndex(self.cmb_email_smtp_tls.findData(_ecfg.get("smtp_tls_mode") or "auto"))
+        flin.addRow("Порт IMAP:", self.sp_email_imap_port)
+        flin.addRow("Защита IMAP:", self.cb_email_imap_ssl)
+        flin.addRow("Порт SMTP:", self.sp_email_smtp_port)
+        flin.addRow("Защита SMTP:", self.cmb_email_smtp_tls)
+
         def _refresh_mail_accounts_combo(select_idx: int = 0) -> None:
             self.cmb_email_accounts.blockSignals(True)
             self.cmb_email_accounts.clear()
@@ -734,7 +761,11 @@ class _PanelSettingsCoreMixin:
                     self.cmb_email_accounts.setCurrentIndex(select_idx)
             self.cmb_email_accounts.blockSignals(False)
 
+        loaded_mail_idx = -1
+
         def _load_mail_account_fields(idx: int) -> None:
+            nonlocal loaded_mail_idx
+            loaded_mail_idx = idx
             if not (0 <= idx < len(self._email_accounts_data)):
                 return
             acc = self._email_accounts_data[idx]
@@ -745,37 +776,39 @@ class _PanelSettingsCoreMixin:
             self.ed_email_pass.setText(str(acc.get("password") or ""))
             self.ed_email_imap.setText(str(acc.get("imap_host") or "imap.yandex.ru"))
             self.ed_email_smtp.setText(str(acc.get("smtp_host") or "smtp.yandex.ru"))
+            self.sp_email_imap_port.setValue(_mail_port_value(acc.get("imap_port"), 993))
+            self.sp_email_smtp_port.setValue(_mail_port_value(acc.get("smtp_port"), 465))
+            self.cb_email_imap_ssl.setChecked(bool(acc.get("use_ssl", True)))
+            mode = str(acc.get("smtp_tls_mode") or "auto").strip().lower()
+            self.cmb_email_smtp_tls.setCurrentIndex(self.cmb_email_smtp_tls.findData(mode))
 
         def _on_mail_account_selected(combo_idx: int) -> None:
             data_idx = self.cmb_email_accounts.itemData(combo_idx)
-            if isinstance(data_idx, int) and data_idx >= 0:
-                _load_mail_account_fields(data_idx)
+            if not isinstance(data_idx, int) or data_idx == loaded_mail_idx:
+                return
+            if 0 <= loaded_mail_idx < len(self._email_accounts_data):
+                old = self._mail_account_from_fields(self._email_accounts_data[loaded_mail_idx])
+                self._email_accounts_data[loaded_mail_idx] = old
+                self.cmb_email_accounts.setItemText(loaded_mail_idx, f"[{old['preset']}] {old['address'] or '(новый ящик)'}")
+            _load_mail_account_fields(data_idx)
 
         def _add_mail_account() -> None:
             cur_addr = self.ed_email_addr.text().strip()
             cur_pass = self.ed_email_pass.text()
-            cur_preset = self.cmb_email_preset.currentText().strip() or "yandex"
             if cur_addr or cur_pass:
-                entry = {
-                    "id": cur_addr or f"acc-{len(self._email_accounts_data) + 1}",
-                    "preset": cur_preset,
-                    "address": cur_addr,
-                    "password": cur_pass,
-                    "imap_host": self.ed_email_imap.text().strip() or "imap.yandex.ru",
-                    "imap_port": 993,
-                    "smtp_host": self.ed_email_smtp.text().strip() or "smtp.yandex.ru",
-                    "smtp_port": 465,
-                    "use_ssl": True,
-                }
-                existing = next((i for i, a in enumerate(self._email_accounts_data)
-                                 if str(a.get("address") or "").lower() == cur_addr.lower() and cur_addr), None)
+                existing = self.cmb_email_accounts.currentData()
+                if not isinstance(existing, int) or not 0 <= existing < len(self._email_accounts_data):
+                    existing = next((i for i, a in enumerate(self._email_accounts_data)
+                                     if cur_addr and str(a.get("address") or "").lower() == cur_addr.lower()), None)
+                previous = self._email_accounts_data[existing] if existing is not None else {}
+                entry = self._mail_account_from_fields(previous)
                 if existing is not None:
                     self._email_accounts_data[existing] = entry
                 else:
                     self._email_accounts_data.append(entry)
             new_idx = len(self._email_accounts_data)
             self._email_accounts_data.append({
-                "id": f"gmail-{new_idx + 1}",
+                "id": uuid4().hex,
                 "preset": "gmail",
                 "address": "",
                 "password": "",
@@ -796,11 +829,16 @@ class _PanelSettingsCoreMixin:
                 if self._email_accounts_data:
                     _load_mail_account_fields(max(0, idx - 1))
                 else:
+                    _load_mail_account_fields(-1)
                     self.ed_email_addr.clear()
                     self.ed_email_pass.clear()
                 self._save_settings(silent=True)
 
-        _refresh_mail_accounts_combo(0)
+        wanted = str(_ecfg.get("active_account") or _ecfg.get("address") or "").strip().lower()
+        active_idx = next((i for field in ("id", "address") for i, acc in enumerate(self._email_accounts_data)
+                           if wanted and wanted == str(acc.get(field) or "").strip().lower()), 0)
+        _refresh_mail_accounts_combo(active_idx)
+        _load_mail_account_fields(active_idx if self._email_accounts_data else -1)
         self.cmb_email_accounts.currentIndexChanged.connect(_on_mail_account_selected)
         _btn_acc_add.clicked.connect(_add_mail_account)
         _btn_acc_del.clicked.connect(_del_mail_account)

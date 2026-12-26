@@ -22,6 +22,9 @@ from collections import deque
 
 log = logging.getLogger("noah.dictation")
 
+_TARGETS = {"active_window", "clipboard", "chat"}
+_CLIPBOARD_LOCK = threading.Lock()
+
 _PUNCT_REPLACEMENTS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"\b(?:новая строка|с новой строки|абзац)\b", re.IGNORECASE), "\n"),
     (re.compile(r"\b(?:вопросительный знак|знак вопроса)\b", re.IGNORECASE), "?"),
@@ -196,20 +199,15 @@ def insert_text_into_active_window(text: str, paste_mode: str = "clipboard_paste
     if not clean:
         return {"ok": False, "copied": False, "pasted": False, "text": "", "message": "Пустой текст для вставки."}
 
-    copied = set_clipboard_text(clean)
-    if not copied:
-        return {
-            "ok": False,
-            "copied": False,
-            "pasted": False,
-            "text": clean,
-            "message": "Не удалось поместить текст в буфер обмена.",
-        }
-
-    pasted = False
-    if paste_mode == "clipboard_paste":
-        time.sleep(0.05)
-        pasted = _send_ctrl_v()
+    with _CLIPBOARD_LOCK:
+        copied = set_clipboard_text(clean)
+        if not copied:
+            return {"ok": False, "copied": False, "pasted": False, "text": clean,
+                    "message": "Не удалось поместить текст в буфер обмена."}
+        pasted = False
+        if paste_mode == "clipboard_paste":
+            time.sleep(0.05)
+            pasted = _send_ctrl_v()
 
     if pasted:
         msg = "Текст вставлен в активное окно."
@@ -227,6 +225,10 @@ class DictationManager:
         self._input_device = input_device
         self._listener = None
         self._lock = threading.Lock()
+        self._lifecycle = threading.RLock()
+        self._session = 0
+        self._state = "idle"
+        self._start_error = ""
         self._active = False
         self._target = "active_window"
         self._history: deque[dict] = deque(maxlen=25)
@@ -243,12 +245,14 @@ class DictationManager:
 
     def history(self) -> list[dict]:
         with self._lock:
-            return list(self._history)
+            return [dict(item) for item in self._history]
 
     def process_recognized_text(self, raw_text: str, target: str | None = None) -> dict:
         with self._lock:
             cur_target = self._target
         tgt = str(target or cur_target or "active_window").strip().lower()
+        if tgt not in _TARGETS:
+            return {"ok": False, "text": "", "target": tgt, "message": "Неизвестная цель диктовки."}
         clean = clean_dictation_text(raw_text)
         if not clean:
             return {"ok": False, "text": "", "target": tgt, "message": "Речь не распознана."}
@@ -267,46 +271,84 @@ class DictationManager:
             self._history.appendleft(dict(res))
         return res
 
-    def _handle_raw(self, raw_text: str) -> None:
-        res = self.process_recognized_text(raw_text)
-        if res.get("ok"):
-            self._on_result(res)
-        else:
-            self._on_error(str(res.get("message") or "Не удалось распознать речь."))
+    def _complete(self, session: int, target: str, *, text: str = "", error: str = "") -> None:
+        with self._lock:
+            if session != self._session:
+                return
+            if self._state == "starting" and error:
+                self._start_error = error
+                return
+            if self._state != "recognizing":
+                return
+            self._state = "delivering"
+        try:
+            if error:
+                self._on_error(error)
+            else:
+                result = self.process_recognized_text(text, target=target)
+                if result.get("ok"):
+                    self._on_result(result)
+                else:
+                    self._on_error(str(result.get("message") or "Не удалось распознать речь."))
+        finally:
+            with self._lock:
+                if session == self._session:
+                    self._state = "idle"
 
     def start(self, target: str = "active_window", input_device=None) -> dict:
-        with self._lock:
-            if self._active:
-                return {"ok": True, "active": True, "target": self._target, "message": "Диктовка уже идёт."}
-            self._target = target or "active_window"
+        target = str(target or "active_window").strip().lower()
+        if target not in _TARGETS:
+            return {"ok": False, "active": self.active, "error": "Неизвестная цель диктовки."}
+        with self._lifecycle:
+            with self._lock:
+                if self._active:
+                    return {"ok": True, "active": True, "target": self._target, "message": "Диктовка уже идёт."}
+                if self._state != "idle":
+                    return {"ok": False, "active": False, "busy": True, "error": "Предыдущая диктовка ещё распознаётся."}
+                self._state = "starting"
+                self._start_error = ""
+                self._session += 1
+                session = self._session
             dev = input_device if input_device is not None else self._input_device
             try:
                 from noah.voice import Listener
                 lst = Listener(
-                    on_text=self._handle_raw,
-                    on_error=self._on_error,
+                    on_text=lambda raw: self._complete(session, target, text=raw),
+                    on_error=lambda err: self._complete(session, target, error=str(err) or "Ошибка диктовки."),
                     input_device=dev,
                     min_seconds=0.35,
                 )
+                opened = lst.start()
             except Exception as exc:
-                return {"ok": False, "active": False, "error": f"Не удалось создать микрофонный тракт: {exc}"}
-            if not lst.start():
-                return {"ok": False, "active": False, "error": "Микрофон недоступен или не открылся."}
-            self._listener = lst
-            self._active = True
-            return {"ok": True, "active": True, "target": self._target, "message": "Диктовка запущена — говорите…"}
+                opened = False
+                with self._lock:
+                    self._start_error = f"Не удалось открыть микрофон: {type(exc).__name__}."
+            with self._lock:
+                if not opened:
+                    self._state = "idle"
+                    return {"ok": False, "active": False, "error": self._start_error or "Микрофон недоступен или не открылся."}
+                self._listener = lst
+                self._target = target
+                self._active = True
+                self._state = "recording"
+            return {"ok": True, "active": True, "target": target, "message": "Диктовка запущена — говорите…"}
 
     def stop(self) -> dict:
-        with self._lock:
-            lst = self._listener
-            was_active = self._active
-            self._listener = None
-            self._active = False
-        if lst is not None:
-            try:
-                lst.stop()
-            except Exception as exc:
-                return {"ok": False, "active": False, "error": str(exc)}
+        with self._lifecycle:
+            with self._lock:
+                lst = self._listener
+                was_active = self._active
+                self._listener = None
+                self._active = False
+                if lst is not None:
+                    self._state = "recognizing"
+            if lst is not None:
+                try:
+                    lst.stop()
+                except Exception as exc:
+                    with self._lock:
+                        self._state = "idle"
+                    return {"ok": False, "active": False, "error": str(exc)}
         return {
             "ok": True,
             "active": False,
@@ -315,15 +357,15 @@ class DictationManager:
         }
 
     def toggle(self, target: str = "active_window", input_device=None) -> dict:
-        if self.active:
-            return self.stop()
-        return self.start(target=target, input_device=input_device)
+        with self._lifecycle:
+            return self.stop() if self.active else self.start(target=target, input_device=input_device)
 
     def status(self) -> dict:
         with self._lock:
             return {
                 "ok": True,
                 "active": self._active,
+                "state": self._state,
                 "target": self._target,
                 "history_count": len(self._history),
                 "last": dict(self._history[0]) if self._history else None,
