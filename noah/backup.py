@@ -39,6 +39,7 @@ MARKER = "RESTORE_PENDING.json"          # пометка восстановле
 VERSION_FILE = ".last_backup_version"    # какая версия уже забэкаплена
 BOOT_HEALTH_FILE = "boot_health.json"    # счётчик неудачных стартов для автоотката
 MAX_AUTO_KEEP = 5
+_RESTORE_STATE = {MARKER.lower(), VERSION_FILE.lower(), BOOT_HEALTH_FILE.lower()}
 
 # что попадает в бэкап (внутри проекта)
 SNAPSHOT_TOP = ("config.json",)
@@ -194,7 +195,7 @@ def create_backup(base: Path, tag: str = "", version: str = "") -> Path:
                         continue
                     if p.suffix.lower() in _SKIP_BACKUP_EXTS:
                         continue
-                    if p.name.lower() in _PRIVATE_BACKUP_FILES or p.name == MARKER or p.name.endswith((".shm", ".wal", "-wal", "-shm", "-journal")):
+                    if p.name.lower() in (_PRIVATE_BACKUP_FILES | _RESTORE_STATE) or p.name.endswith((".shm", ".wal", "-wal", "-shm", "-journal")):
                         continue
                     try:
                         if p.stat().st_size > 25 * 1024 * 1024:
@@ -268,39 +269,63 @@ def ensure_version_backup(base: Path, version: str, keep: int = MAX_AUTO_KEEP) -
 
 
 # ------------------------------------------------------------------ восстановление
+def _named_archive(base: Path, name: str) -> Path | None:
+    if (not isinstance(name, str) or not name.lower().endswith(".zip")
+            or any(c in name for c in "/\\:") or name != name.strip()):
+        return None
+    path = backups_dir(base) / name
+    return path if path.is_file() and not path.is_symlink() else None
+
+
 def request_restore(base: Path, zip_name: str) -> bool:
     """Пометить бэкап к восстановлению при следующем запуске Ной."""
     base = Path(base)
-    z = backups_dir(base) / str(zip_name or "")
-    if not z.exists():
+    z = _named_archive(base, zip_name)
+    if z is None:
         return False
-    (base / "data").mkdir(parents=True, exist_ok=True)
-    (base / "data" / MARKER).write_text(
-        json.dumps({"zip": z.name, "when": time.time()}, ensure_ascii=False),
-        encoding="utf-8")
+    data = base / "data"
+    data.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".noah-request-", dir=data) as work:
+        staged = Path(work) / MARKER
+        staged.write_text(json.dumps({"zip": z.name, "when": time.time()}, ensure_ascii=False), encoding="utf-8")
+        os.replace(staged, data / MARKER)
     return True
 
 
 def pending_restore(base: Path) -> str | None:
     """Имя ждущего бэкапа или None."""
-    p = Path(base) / "data" / MARKER
+    base = Path(base)
     try:
-        info = json.loads(p.read_text(encoding="utf-8"))
-        z = backups_dir(Path(base)) / str(info.get("zip") or "")
-        if z.exists():
-            return z.name
-    except Exception:
-        pass
-    return None
+        info = json.loads((base / "data" / MARKER).read_text(encoding="utf-8"))
+        z = _named_archive(base, info.get("zip"))
+        return z.name if z is not None else None
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 def apply_pending(base: Path) -> str | None:
-    """Stage and validate the archive before replacing any live files."""
-    name = pending_restore(base)
-    if not name:
-        return None
+    """Stage and validate the requested archive before replacing live files."""
     base = Path(base).resolve()
-    marker = base / "data" / MARKER
+    name = pending_restore(base)
+    if name:
+        return _apply_archive(base, name, marker=base / "data" / MARKER)
+    return None
+
+
+def restore_at_startup(base: Path, threshold: int = 2) -> tuple[str | None, str | None]:
+    """Choose one restore per boot; a manual request takes precedence."""
+    base = Path(base)
+    if (base / "data" / MARKER).exists():
+        restored = apply_pending(base)
+        if restored:
+            st = get_boot_health(base)
+            st["consecutive_failures"] = 0
+            _save_boot_health(base, st)
+        return restored, None
+    return None, maybe_rollback_on_crash_loop(base, threshold)
+
+
+def _apply_archive(base: Path, name: str, marker: Path | None = None) -> str | None:
     work = None
     completed: list[tuple[Path, Path | None]] = []
     preserve_work = False
@@ -317,13 +342,18 @@ def apply_pending(base: Path) -> str | None:
                     raise ValueError("небезопасный путь в архиве")
                 if rel.parts[0] != "data" and rel.parts != ("config.json",):
                     raise ValueError("неподдерживаемый путь в архиве")
+                if len(rel.parts) == 2 and rel.parts[0] == "data" and rel.name.lower() in _RESTORE_STATE:
+                    continue  # Legacy snapshots may contain transient boot state.
                 target = base / rel
-                if target.resolve() != target or target == marker or target in entries:
+                if target.resolve() != target or target in entries:
                     raise ValueError("недопустимый или повторяющийся путь восстановления")
                 staged = work / f"new-{len(entries)}"
                 with archive.open(member) as src, staged.open("wb") as dst:
                     shutil.copyfileobj(src, dst)
                 entries[target] = staged
+
+        if not entries:
+            raise ValueError("архив не содержит данных для восстановления")
 
         # Old SQLite sidecars must not be replayed against the restored snapshot.
         for target, staged in list(entries.items()):
@@ -348,7 +378,8 @@ def apply_pending(base: Path) -> str | None:
             completed.append((target, old))
             if staged is not None:
                 os.replace(staged, target)
-        marker.unlink()
+        if marker is not None:
+            marker.unlink()
         return name
     except Exception as exc:
         for target, old in reversed(completed):
@@ -360,7 +391,7 @@ def apply_pending(base: Path) -> str | None:
             except OSError:
                 preserve_work = True
                 log.exception("Не удалось откатить файл восстановления: %s", target)
-        log.warning("Восстановление %s не завершено; запрос сохранён: %s", name, exc)
+        log.warning("Восстановление %s не завершено: %s", name, exc)
         if preserve_work:
             log.error("Исходные файлы для ручного восстановления сохранены в %s", work)
         return None
@@ -435,18 +466,18 @@ def is_valid_backup(zip_path: Path) -> bool:
 def maybe_rollback_on_crash_loop(base: Path, threshold: int = 2) -> str | None:
     """При >= threshold неудачных стартах подряд автоматически откатить последний валидный бэкап."""
     base = Path(base)
+    if (base / "data" / MARKER).exists():
+        return None
     st = get_boot_health(base)
     fails = int(st.get("consecutive_failures") or 0)
     if fails < max(2, int(threshold)):
         return None
     for item in list_backups(base):
         name = str(item.get("name") or "")
-        z = backups_dir(base) / name
-        if not z.is_file() or not is_valid_backup(z):
+        z = _named_archive(base, name)
+        if z is None or not is_valid_backup(z):
             continue
-        if not request_restore(base, name):
-            continue
-        applied = apply_pending(base)
+        applied = _apply_archive(base.resolve(), name)
         if applied:
             st["consecutive_failures"] = 0
             st["last_auto_rollback"] = applied
