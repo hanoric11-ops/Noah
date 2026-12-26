@@ -12,10 +12,14 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Installer smoke requires Windows.' }
 $appId = '{8A9D5F24-6E41-4A1E-9C35-48E72A93D038}_is1'
-foreach ($root in @('HKCU:\Software', 'HKLM:\Software', 'HKLM:\Software\WOW6432Node')) {
-    if (Test-Path -LiteralPath "$root\Microsoft\Windows\CurrentVersion\Uninstall\$appId") {
-        throw 'An existing Noah installation was found. Use a clean Windows account or VM.'
-    }
+$uninstallKeys = @('HKCU:\Software', 'HKLM:\Software', 'HKLM:\Software\WOW6432Node') | ForEach-Object {
+    "$_\Microsoft\Windows\CurrentVersion\Uninstall\$appId"
+}
+function Get-NoahRegistration {
+    $uninstallKeys | Where-Object { Test-Path -LiteralPath $_ }
+}
+if (@(Get-NoahRegistration).Count -ne 0) {
+    throw 'An existing Noah installation was found. Use a clean Windows account or VM.'
 }
 $commonPrefs = Join-Path $env:ProgramData 'Noah\installer_prefs.json'
 if (Test-Path -LiteralPath $commonPrefs) { throw 'Existing machine-wide Noah installer preferences; use a clean VM.' }
@@ -123,6 +127,21 @@ function Confirm-UserFixture($Phase) {
     }
 }
 
+function Confirm-NoahRegistration($Phase, [version]$Version) {
+    $keys = @(Get-NoahRegistration)
+    if ($keys.Count -ne 1) { throw "$Phase did not leave exactly one Noah uninstall registration." }
+    $entry = Get-ItemProperty -LiteralPath $keys[0]
+    if ((Read-Version $entry.DisplayVersion) -ne $Version) {
+        throw "$Phase registered a different version from the installed binary."
+    }
+    if ($entry.UninstallString.Trim('"') -ine $uninstaller) {
+        throw "$Phase registered an uninstaller outside the expected installation."
+    }
+    return $keys[0]
+}
+
+$registration = $null
+
 try {
     New-Item -ItemType Directory -Path $runDir | Out-Null
     $report = (New-Item -ItemType Directory -Force -Path $ReportDir).FullName
@@ -142,6 +161,7 @@ try {
         if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Previous Noah.exe is missing.' }
         $oldVersion = Read-Version (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
         if ($oldVersion -ge $newVersion) { throw 'The previous installer must contain an older version.' }
+        $registration = Confirm-NoahRegistration 'Previous install' $oldVersion
         Initialize-UserFixture
     }
     foreach ($phase in @('install', 'reinstall')) {
@@ -151,6 +171,11 @@ try {
         }
         $installedVersion = Read-Version (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
         if ($installedVersion -ne $newVersion) { throw 'Installed Noah version does not match VERSION.txt.' }
+        $currentRegistration = Confirm-NoahRegistration $phase $installedVersion
+        if ($registration -and $currentRegistration -ne $registration) {
+            throw "$phase changed the original uninstall registry location."
+        }
+        $registration = $currentRegistration
         if ($expectedExeHash -and (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $expectedExeHash) {
             throw 'Installed Noah.exe does not match the portable build.'
         }
@@ -181,6 +206,7 @@ try {
         if (Test-Path -LiteralPath $uninstaller) {
             Invoke-Checked $uninstaller "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$log.uninstall`"" 'Uninstall' 120
             Confirm-UserFixture 'Uninstall'
+            if (@(Get-NoahRegistration).Count -ne 0) { throw 'Noah uninstall registration remained after uninstall.' }
             if ((Test-Path -LiteralPath $exe) -or (Test-Path -LiteralPath (Join-Path $target 'installer_prefs.json')) -or
                 (Test-Path -LiteralPath $commonPrefs)) { throw 'Installed binary or preferences remained after uninstall.' }
         }
