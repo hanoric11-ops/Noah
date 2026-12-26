@@ -95,3 +95,37 @@ def test_write_aliases_require_the_same_confirmation():
     action = REGISTRY['clipboard']
     for alias in ('write', ' COPY ', 'write_clipboard', 'copy_to_clipboard'):
         assert action.risk_for({'action': alias}) == 'confirm'
+
+
+def test_real_windows_clipboard_round_trip(tmp_path, monkeypatch):
+    import os
+    import sys
+
+    import pytest
+
+    if sys.platform != 'win32' or os.environ.get('NOAH_TEST_WINDOWS_CLIPBOARD') != '1':
+        pytest.skip('requires an opted-in disposable Windows desktop')
+    path = tmp_path / 'native-clips.sqlite'
+    core = SimpleNamespace(_cliplog_path=path)
+    store = ClipStore(path)
+    monkeypatch.setattr(clip, 'get_store', lambda: store)
+    # Exercise PowerShell from a core without a GUI, even if another test
+    # has already initialized QApplication in the pytest process.
+    monkeypatch.setattr(clip, '_qt_clipboard', lambda: None)
+    old = '  Пример 🙂\r\n\tстрока\r\n\r\n'
+    current = '  ' + ('я🙂' * 2500) + '\r\n'
+    try:
+        for text in (old, current):
+            clip._write_clipboard_raw(text)
+            actual = clip._read_clipboard_raw()
+            assert actual == text
+            handle_clipboard(core, None, {'type': 'clip.copied', 'text': actual})
+        assert clip.clipboard('restore').startswith('Вернул')
+        assert clip._read_clipboard_raw() == old
+        clip._write_clipboard_raw('')
+        assert clip._read_clipboard_raw() == ''
+    finally:
+        try:
+            clip._write_clipboard_raw('')
+        finally:
+            store.close()

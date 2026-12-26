@@ -31,6 +31,7 @@ def _short(text: str, n: int = 80) -> str:
 
 
 _PS = ["powershell", "-NoProfile", "-NonInteractive", "-STA", "-Command"]
+_PS_CLIPBOARD = "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Windows.Forms; "
 _EMPTY = "(буфер обмена пуст)"
 _WRITE_ACTIONS = {"write", "copy", "write_clipboard", "copy_to_clipboard"}
 
@@ -68,9 +69,9 @@ def _read_clipboard_raw() -> str:
     if cb is not None:
         return cb.text()
     if sys.platform == "win32":
-        commands = [_PS + ["$ErrorActionPreference='Stop'; "
+        commands = [_PS + [_PS_CLIPBOARD +
                            "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); "
-                           "[Console]::Write([string](Get-Clipboard -Raw))"]]
+                           "[Console]::Write([Windows.Forms.Clipboard]::GetText())"]]
     elif sys.platform == "darwin":
         commands = [["pbpaste"]]
     else:
@@ -91,9 +92,11 @@ def _write_clipboard_raw(text: str) -> None:
         cb.setText(text)
         return
     if sys.platform == "win32":
-        commands = [_PS + ["$ErrorActionPreference='Stop'; "
+        commands = [_PS + [_PS_CLIPBOARD +
                            "[Console]::InputEncoding=[Text.UTF8Encoding]::new($false); "
-                           "$text=[Console]::In.ReadToEnd(); Set-Clipboard -Value $text"]]
+                           "$text=[Console]::In.ReadToEnd(); "
+                           "if ($text.Length) { [Windows.Forms.Clipboard]::SetText($text) } "
+                           "else { [Windows.Forms.Clipboard]::Clear() }"]]
     elif sys.platform == "darwin":
         commands = [["pbcopy"]]
     else:
