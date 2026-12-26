@@ -143,3 +143,69 @@ def test_restore_rejects_outside_archive_member_before_writing(tmp_path):
     assert (base / 'config.json').read_bytes() == original
     assert not (tmp_path / 'outside.txt').exists()
     assert backup.pending_restore(base) == 'restore.zip'
+
+
+def test_manual_restore_wins_over_newer_automatic_backup_at_startup(tmp_path):
+    import os
+
+    base = _make_base(tmp_path)
+    cfg = base / 'config.json'
+    cfg.write_text('{"selection":"manual"}', encoding='utf-8')
+    manual = backup.create_backup(base, tag='manual')
+    cfg.write_text('{"selection":"automatic"}', encoding='utf-8')
+    automatic = backup.create_backup(base, tag='automatic')
+    os.utime(automatic, (manual.stat().st_mtime + 2,) * 2)
+    for _ in range(2):
+        backup.record_boot_attempt(base)
+    assert backup.request_restore(base, manual.name)
+    assert backup.restore_at_startup(base) == (manual.name, None)
+    assert json.loads(cfg.read_text(encoding='utf-8')) == {'selection': 'manual'}
+    assert backup.pending_restore(base) is None
+    assert backup.get_boot_health(base)['consecutive_failures'] == 0
+
+
+def test_failed_manual_restore_is_not_replaced_by_crash_loop_rollback(tmp_path):
+    base = _make_base(tmp_path)
+    original = (base / 'config.json').read_bytes()
+    backup.create_backup(base)
+    bad = backup.backups_dir(base) / 'broken.zip'
+    bad.write_bytes(b'incomplete copy')
+    for _ in range(2):
+        backup.record_boot_attempt(base)
+    assert backup.request_restore(base, bad.name)
+    assert backup.restore_at_startup(base) == (None, None)
+    assert backup.maybe_rollback_on_crash_loop(base) is None
+    assert backup.pending_restore(base) == bad.name
+    assert (base / 'config.json').read_bytes() == original
+
+
+def test_auto_rollback_skips_metadata_only_archive_and_preserves_live_boot_state(tmp_path):
+    import os
+    import zipfile
+
+    base = _make_base(tmp_path)
+    backup.record_boot_attempt(base, 'previous')
+    good = backup.create_backup(base)
+    with zipfile.ZipFile(good) as archive:
+        assert f'data/{backup.BOOT_HEALTH_FILE}' not in archive.namelist()
+    empty = good.with_name('noah_backup_metadata.zip')
+    with zipfile.ZipFile(empty, 'w') as archive:
+        archive.writestr('backup_info.txt', 'no data')
+    os.utime(empty, (good.stat().st_mtime + 2,) * 2)
+    backup.record_boot_attempt(base, 'current')
+    assert backup.restore_at_startup(base) == (None, good.name)
+    state = backup.get_boot_health(base)
+    assert state['last_version'] == 'current'
+    assert state['last_auto_rollback'] == good.name
+    assert not (base / 'data' / backup.MARKER).exists()
+
+
+def test_restore_request_accepts_only_named_zip_in_backup_directory(tmp_path):
+    base = _make_base(tmp_path)
+    backup.backups_dir(base).mkdir()
+    outside = base / 'other.zip'
+    outside.write_bytes(b'not a backup')
+    assert not backup.request_restore(base, str(outside))
+    assert not backup.request_restore(base, '../other.zip')
+    assert not backup.request_restore(base, '')
+    assert backup.pending_restore(base) is None

@@ -832,10 +832,9 @@ def main() -> None:
     try:
         from noah import backup as _bk
         _bk_root = _bk.resolve_backup_root()
-        _restored = _bk.apply_pending(_bk_root)
+        _restored, _rolled = _bk.restore_at_startup(_bk_root, threshold=2)
         if _restored:
             journal.log("запуск", f"применён отложенный бэкап ДО открытия БД: {_restored}")
-        _rolled = _bk.maybe_rollback_on_crash_loop(_bk_root, threshold=2)
         if _rolled:
             journal.error("запуск",
                           f"выполнен автооткат к последнему валидному бэкапу после 2+ сбоев старта: {_rolled}")
