@@ -66,6 +66,8 @@ def fresh_panel():
 @contextmanager
 def _open_panel(*, persist=False):
     pytest.importorskip("PySide6")
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from shiboken6 import isValid
     from PySide6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])
     from noah.ui import panel as panelmod
@@ -100,17 +102,20 @@ def _open_panel(*, persist=False):
         p._boot_timer.stop()
         yield p, app
     finally:
-        if p is not None:
-            try:
+        try:
+            if p is not None:
+                # Closing a QWidget only hides it. Dispose the native objects
+                # on the GUI thread while QApplication and the doubles still
+                # exist, rather than letting Python process exit order do it.
+                floating = (p.avatar, p.island, getattr(p, "_translator_popup", None))
                 p._really_quit = True
-                for tname in ("_home_timer", "_sensor_timer", "_rem_sync_timer", "_boot_timer", "_sessions_refresh"):
-                    t = getattr(p, tname, None)
-                    if t is not None:
-                        t.stop()
-                p.close()
-            except Exception:
-                pass
-        mp.undo()
+                assert p.close()
+                for widget in (*floating, p):
+                    if widget is not None and isValid(widget):
+                        widget.deleteLater()
+                        QCoreApplication.sendPostedEvents(widget, QEvent.Type.DeferredDelete)
+        finally:
+            mp.undo()
 
 
 def test_panel_final_close_does_not_reopen_avatar(fresh_panel):
