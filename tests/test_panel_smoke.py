@@ -3272,11 +3272,11 @@ def test_mail_panel_opens_and_repairs_invalid_port_without_silent_fallback(monke
         assert 'error' not in email_imap._cfg()
 
 
-def test_dictation_stop_delivers_one_result_to_chat_input(panel, monkeypatch):
+def test_dictation_stop_delivers_one_result_to_chat_input(fresh_panel, monkeypatch):
     from threading import enumerate as running_threads
     from noah import dictation, voice
 
-    window, _app = panel
+    window, _app = fresh_panel
     listeners = []
 
     class Listener:
@@ -3293,21 +3293,17 @@ def test_dictation_stop_delivers_one_result_to_chat_input(panel, monkeypatch):
     monkeypatch.setattr(voice, 'Listener', Listener)
     monkeypatch.setattr(dictation, 'insert_text_into_active_window', lambda *a, **kw: pytest.fail('chat dictation pasted externally'))
     assert getattr(window, '_dictation_mgr', None) is None
-    original = window.input.text()
-    try:
-        window.input.setText('Черновик:')
-        window._dictate_clicked('chat')
-        # Wait for the startup worker without pumping unrelated Qt events.
-        for worker in running_threads():
-            if worker.name == "noah-dictation-start":
-                worker.join(timeout=5)
-        assert not window._dictation_start_pending
-        assert window._dictation_mgr.active and len(listeners) == 1
-        window._dictate_clicked('chat')
-        assert window._dictation_mgr.status()['state'] == 'recognizing'
-        listeners[0].on_text('голосовая заметка точка')
-        listeners[0].on_text('duplicate')
-        assert window.input.text() == 'Черновик: Голосовая заметка.'
-        assert window._dictation_mgr.status()['history_count'] == 1
-    finally:
-        window.input.setText(original)
+    window.input.setText('Черновик:')
+    window._dictate_clicked('chat')
+    # Wait for the startup worker without pumping unrelated Qt events.
+    for worker in running_threads():
+        if worker.name == "noah-dictation-start":
+            worker.join(timeout=5)
+    assert not window._dictation_start_pending
+    assert window._dictation_mgr.active and len(listeners) == 1
+    window._dictate_clicked('chat')
+    assert window._dictation_mgr.status()['state'] == 'recognizing'
+    listeners[0].on_text('голосовая заметка точка')
+    listeners[0].on_text('duplicate')
+    assert window.input.text() == 'Черновик: Голосовая заметка.'
+    assert window._dictation_mgr.status()['history_count'] == 1

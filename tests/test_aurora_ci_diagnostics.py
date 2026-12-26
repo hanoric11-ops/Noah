@@ -45,3 +45,18 @@ def test_full_suite_detects_a_timeout_without_revealing_the_stack(tmp_path):
     assert suite_annotations(tmp_path / "missing.xml", log) == [
         "::error::Full pytest suite timed out before producing a report."
     ]
+
+
+def test_panel_crash_annotation_reports_only_repository_frame(tmp_path):
+    from scripts.annotate_aurora_smoke import suite_annotations
+
+    log = tmp_path / "log.txt"
+    log.write_text(r'''tests/test_panel_smoke.py::test_dictation PASSED
+Windows fatal exception: access violation
+Current thread 0x1234 (most recent call first):
+  File "C:\Private\repo\tests\test_panel_smoke.py", line 110 in _open_panel
+''', encoding="utf-8")
+    assert suite_annotations(tmp_path / "missing.xml", log) == [
+        "::error file=tests/test_panel_smoke.py::Panel run exited unsuccessfully; last case logged: test_dictation.",
+        "::error file=tests/test_panel_smoke.py,line=110::First repository frame on the crashed thread.",
+    ]
