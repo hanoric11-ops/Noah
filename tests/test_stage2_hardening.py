@@ -455,14 +455,17 @@ def test_25_game_saves_scan_backup_rotate_restore_analyze(tmp_path):
     # Проверка защиты от zip-slip при восстановлении
     bad_zip = gs.game_saves_backups_dir("cyberquest") / "save_99999999_evil.zip"
     with zipfile.ZipFile(bad_zip, "w") as zf:
+        zf.writestr("slot1.sav", "must not replace the live slot")
         zf.writestr("../../outside.txt", "evil")
     res_evil = gs.restore_game_backup("CyberQuest", archive=bad_zip.name)
     assert res_evil["ok"] is False and "Небезопасный путь" in res_evil["error"]
+    assert save1.read_bytes() == b"SAVE_V2_MODIFIED"
     bad_zip.unlink()
 
     # Фоновый автобэкап: пока не менялось -> skipped, изменили -> created
     ab1 = gs.auto_backup_tracked_games(only_if_changed=True)
-    assert ab1["total"] == 1 and ab1["skipped"] == 1
+    assert ab1["total"] == 1 and ab1["created"] == 1
+    assert gs.auto_backup_tracked_games(only_if_changed=True)["skipped"] == 1
     save1.write_bytes(b"SAVE_V4_AUTO")
     ab2 = gs.auto_backup_tracked_games(only_if_changed=True)
     assert ab2["total"] == 1 and ab2["created"] == 1

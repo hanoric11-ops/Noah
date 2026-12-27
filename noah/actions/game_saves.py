@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -267,12 +268,16 @@ def create_game_backup(
         "total_bytes": sum(v["size"] for v in manifest.values()),
         "files": manifest,
     }
-    with zipfile.ZipFile(zp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for rel in sorted(manifest.keys()):
-            fp = save_dir / rel
-            if fp.is_file():
-                safe_zip_write(zf, fp, arcname=rel)
-        zf.writestr("noah_save_meta.json", json.dumps(meta, ensure_ascii=False, indent=2))
+    try:
+        with tempfile.TemporaryDirectory(prefix=".noah-save-", dir=bdir) as work:
+            staged = Path(work) / "backup.zip"
+            with zipfile.ZipFile(staged, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for rel in sorted(manifest):
+                    safe_zip_write(zf, save_dir / rel, arcname=rel)
+                zf.writestr("noah_save_meta.json", json.dumps(meta, ensure_ascii=False, indent=2))
+            os.replace(staged, zp)
+    except (OSError, ValueError, zipfile.BadZipFile) as exc:
+        return {"ok": False, "error": f"Не удалось создать бэкап сохранений: {exc}"}
 
     keep_n = max(1, int(keep or DEFAULT_KEEP))
     all_zips = sorted(bdir.glob("save_*.zip"), reverse=True)
@@ -329,25 +334,69 @@ def restore_game_backup(game: str, archive: str = "latest", path: str = "") -> d
         return {"ok": False, "error": "Неизвестен путь назначения для восстановления сохранений."}
 
     pre_bak = None
-    if save_dir.is_dir() and any(save_dir.rglob("*")):
-        res_pre = create_game_backup(g_name, path=str(save_dir), only_if_changed=False)
-        if res_pre.get("ok"):
-            pre_bak = res_pre.get("archive")
+    work = None
+    preserve_work = False
+    replaced: list[tuple[Path, Path | None]] = []
+    try:
+        root_res = save_dir.resolve()
+        root_res.parent.mkdir(parents=True, exist_ok=True)
+        work = Path(tempfile.mkdtemp(prefix=".noah-game-restore-", dir=root_res.parent))
+        pending: dict[Path, Path] = {}
+        with zipfile.ZipFile(target_zip) as zf:
+            for info in zf.infolist():
+                if info.is_dir() or info.filename == "noah_save_meta.json":
+                    continue
+                rel = Path(info.filename.replace("\\", "/"))
+                dst = root_res / rel
+                if (not rel.parts or rel.is_absolute() or rel.drive or ":" in str(rel)
+                        or ".." in rel.parts or dst.resolve() != dst or dst in pending):
+                    raise ValueError(f"Небезопасный путь внутри архива: {info.filename}")
+                staged = work / f"new-{len(pending)}"
+                with zf.open(info) as src, staged.open("wb") as out:
+                    shutil.copyfileobj(src, out)
+                pending[dst] = staged
+        if not pending:
+            raise ValueError("В архиве нет сохранений.")
 
-    save_dir.mkdir(parents=True, exist_ok=True)
-    root_res = save_dir.resolve()
-    restored_files = 0
-    with zipfile.ZipFile(target_zip, "r") as zf:
-        for info in zf.infolist():
-            if info.is_dir() or info.filename == "noah_save_meta.json":
-                continue
-            dst = (root_res / info.filename).resolve()
-            if root_res not in dst.parents and dst != root_res:
-                return {"ok": False, "error": f"Небезопасный путь внутри архива: {info.filename}"}
+        # Validate every destination before rotating snapshots or changing live files.
+        for dst in pending:
+            if (dst.exists() and not dst.is_file()) or any(
+                parent in pending or (parent.exists() and not parent.is_dir())
+                for parent in dst.parents
+            ):
+                raise ValueError("Не удалось подготовить путь сохранения.")
+        if root_res.is_dir() and any(p.is_file() for p in root_res.rglob("*")):
+            res_pre = create_game_backup(g_name, path=str(root_res), only_if_changed=False,
+                                         keep=max(DEFAULT_KEEP, len(zips) + 1))
+            if not res_pre.get("ok"):
+                raise OSError("Не удалось создать пре-бэкап; сохранения не изменены.")
+            pre_bak = res_pre["archive"]
+
+        for dst, staged in pending.items():
             dst.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(info, "r") as src, open(dst, "wb") as out:
-                shutil.copyfileobj(src, out)
-            restored_files += 1
+            old = None
+            if dst.exists():
+                old = work / f"old-{len(replaced)}"
+                os.replace(dst, old)
+            replaced.append((dst, old))
+            os.replace(staged, dst)
+        restored_files = len(replaced)
+    except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as exc:
+        for dst, old in reversed(replaced):
+            try:
+                if old is not None:
+                    os.replace(old, dst)
+                else:
+                    dst.unlink(missing_ok=True)
+            except OSError:
+                preserve_work = True
+        result = {"ok": False, "error": str(exc), "pre_backup": pre_bak}
+        if preserve_work:
+            result["recovery_dir"] = str(work)
+        return result
+    finally:
+        if work is not None and not preserve_work:
+            shutil.rmtree(work, ignore_errors=True)
 
     return {
         "ok": True,
@@ -547,7 +596,10 @@ def game_saves(
     if act == "restore":
         res = restore_game_backup(game, archive=archive, path=path)
         if not res.get("ok"):
-            return f"Восстановление не выполнено: {res.get('error')}"
+            details = f"Восстановление не выполнено: {res.get('error')}"
+            if res.get("recovery_dir"):
+                details += f" Исходные файлы сохранены в: {res['recovery_dir']}."
+            return details
         extra = f" (пре-бэкап: {res['pre_backup']})" if res.get("pre_backup") else ""
         return (
             f"Сохранения «{res['game']}» восстановлены из {res['archive']} "
