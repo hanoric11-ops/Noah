@@ -52,7 +52,7 @@ def test_gmail_serializes_unicode_without_accepting_multiline_headers(monkeypatc
     gmail = import_module('noah.actions.gmail')
     calls = []
     monkeypatch.setattr(gmail, '_cfg', lambda: {'user': 'me'})
-    monkeypatch.setattr(gmail, '_api', lambda *a, **kw: (calls.append(kw['json']['raw']) or True, {}))
+    monkeypatch.setattr(gmail, '_api', lambda *a, **kw: (calls.append(kw['json']['raw']) or True, {'id': 'fixture-message'}))
     monkeypatch.setattr('noah.config.load', lambda **kwargs: {})
     args = {'action': 'send', 'to': 'reader@example.invalid', 'text': 'Привет!', 'subject': 'Тема'}
     assert 'недопустимый' in execute('gmail', {**args, 'subject': 'Тема\r\nBcc: copy@example.invalid'}, confirmed=True)
