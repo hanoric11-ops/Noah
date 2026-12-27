@@ -18,27 +18,7 @@ HTTPS к `discord.com` / `api.discord.com` — хосты разрешёны в 
 
 Токен маскируется в отчётах, не печатается полным текстом.
 """
-# v0.34.0 (пункт 3/4: минимизация нагрузки на старт): requests импортируется
-# лениво через proxy — без него цепочка старта noah.core экономит ~60-90 мс.
-# requests — жёсткая зависимость (requirements.txt), но в runtime он нужен
-# только при реальном внешнем запросе.
-class _LazyRequests:
-    """Первый доступ к атрибуту импортирует requests.
-
-    Если requests не установлен — поднимает ModuleNotFoundError; в
-    вызовах защита отсутствия библиотеки остаётся на старых `requests is None`
-    (proxy — объект, поэтому в installed-среде всё работает как раньше).
-    """
-
-    def __getattr__(self, name):
-        if name == "_missing":
-            return None
-        import requests as _r
-        return getattr(_r, name)
-
-
-requests = _LazyRequests()
-
+import re
 
 from noah.actions.registry import Action, register, runtime_authorized
 
@@ -47,12 +27,21 @@ DEFAULT_BASE = "https://discord.com/api/v10"
 
 def _cfg() -> dict:
     from noah.config import load as _load_cfg
-    sec = (_load_cfg() or {}).get("discord") or {}
-    token = str(sec.get("bot_token") or (_load_cfg() or {}).get("discord_bot_token") or "").strip()
-    channel = str(sec.get("channel_id") or (_load_cfg() or {}).get("discord_channel_id") or "").strip()
+    snapshot = _load_cfg() or {}
+    section = snapshot.get("discord")
+    sec = section if isinstance(section, dict) else {}
+    token = str(sec.get("bot_token", snapshot.get("discord_bot_token")) or "").strip()
+    channel = str(sec.get("channel_id", snapshot.get("discord_channel_id")) or "").strip()
     base = str(sec.get("base_url") or DEFAULT_BASE).rstrip("/")
-    timeout = int(sec.get("timeout") or 15)
+    try:
+        timeout = min(60, max(1, int(sec.get("timeout") or 15)))
+    except (TypeError, ValueError, OverflowError):
+        timeout = 15
     return {"token": token, "channel": channel, "base": base, "timeout": timeout}
+
+
+def _id(value) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,19}", value) is not None
 
 
 def _headers(cfg: dict) -> dict:
@@ -64,8 +53,10 @@ def _dlp_guard_text(text: str) -> str | None:
     return outbound_text_block_reason(text)
 
 
-def _api(cfg: dict, method: str, path: str, **kw) -> tuple[int, dict]:
-    if requests is None:
+def _api(cfg: dict, method: str, path: str, **kw) -> tuple[bool, list | dict]:
+    try:
+        import requests
+    except ImportError:
         return False, {"error": "requests не установлен — интеграция недоступна."}
     if not cfg["token"]:
         return False, {"error": "Нет токена Discord-бота. Задайте discord.bot_token в config.json."}
@@ -94,12 +85,12 @@ def discord_status() -> str:
     if not cfg["token"]:
         return "Discord: токен бота не задан. Добавьте discord.bot_token в config.json."
     ok, data = _api(cfg, "GET", "/users/@me")
-    if ok:
-        u = data or {}
+    if ok and isinstance(data, dict) and _id(data.get("id")) and isinstance(data.get("username"), str):
+        u = data
         return (f"Discord: подключение OK. Бот {u.get('username')} "
                 f"({u.get('discriminator')}), id={u.get('id')}. "
                 f"Канал по умолчанию: {cfg['channel'] or 'не задан'}.")
-    return f"Discord: ошибка подключения — {data.get('error') or data}."
+    return "Discord: некорректный профиль бота." if ok else f"Discord: ошибка подключения — {data['error']}."
 
 
 def discord_get_messages(channel_id: str | None = None, limit: int = 20) -> str:
@@ -114,11 +105,23 @@ def discord_get_messages(channel_id: str | None = None, limit: int = 20) -> str:
     target = str(channel_id or cfg["channel"] or "").strip()
     if not target:
         return "Discord: нет channel_id (ни в аргументе, ни в конфиге)."
-    limit = max(1, min(int(limit or 20), 100))
+    if not _id(target):
+        return "Discord: некорректный channel_id."
+    try:
+        limit = max(1, min(int(limit or 20), 100))
+    except (TypeError, ValueError, OverflowError):
+        return "Discord: limit должен быть целым числом."
     ok, data = _api(cfg, "GET", f"/channels/{target}/messages", params={"limit": limit})
     if not ok:
         return f"Discord: ошибка getMessages — {data.get('error') or data}."
-    msgs = data if isinstance(data, list) else []
+    if not isinstance(data, list) or any(
+        not isinstance(m, dict) or not _id(m.get("id"))
+        or not isinstance(m.get("author"), dict)
+        or not isinstance(m.get("content"), str)
+        for m in data
+    ):
+        return "Discord: некорректный список сообщений."
+    msgs = data
     if not msgs:
         return "Discord: в канале нет сообщений."
     rows = []
@@ -137,17 +140,27 @@ def discord_send_message(text: str, channel_id: str | None = None) -> str:
     cfg = _cfg()
     if not cfg["token"]:
         return "Discord: токен бота не задан. Добавьте discord.bot_token в config.json."
-    text = str(text or "").strip()
-    if not text:
+    text = str(text or "")
+    if not text.strip():
         return "Discord: текст пуст — ничего не отправлено."
+    try:
+        if len(text.encode("utf-16-le")) > 4000:
+            return "Discord: сообщение превышает лимит 2000 единиц UTF-16 — ничего не отправлено."
+    except UnicodeEncodeError:
+        return "Discord: недопустимый Unicode в сообщении."
     reason = _dlp_guard_text(text)
     if reason:
         return f"Discord: отправка БLOCKED стражом — {reason}."
     target = str(channel_id or cfg["channel"] or "").strip()
     if not target:
         return "Discord: нет channel_id (ни в аргументе, ни в конфиге)."
-    ok, data = _api(cfg, "POST", f"/channels/{target}/messages", json={"content": text})
+    if not _id(target):
+        return "Discord: некорректный channel_id."
+    ok, data = _api(cfg, "POST", f"/channels/{target}/messages",
+                    json={"content": text, "allowed_mentions": {"parse": []}})
     if ok:
+        if not isinstance(data, dict) or not _id(data.get("id")) or data.get("channel_id") != target:
+            return "Discord: API не подтвердил отправку в выбранный канал."
         return f"Discord: отправлено в {target} (длина {len(text)})."
     return f"Discord: ошибка отправки — {data.get('error') or data}."
 
@@ -183,7 +196,7 @@ register(Action(
     parameters={
         "type": "object",
         "properties": {
-"action": {"type": "string", "description": "status/messages/send.", "default": "status"},
+            "action": {"type": "string", "description": "status/messages/send.", "default": "status"},
             "text": {"type": "string", "description": "Текст сообщения."},
             "channel_id": {"type": "string", "description": "Канал (по умолчанию — из конфига)."},
             "limit": {"type": "integer", "description": "Лимит сообщений."},
