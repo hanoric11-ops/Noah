@@ -602,6 +602,15 @@ def load(*, strict_policy: bool = False) -> dict:
             supervisor = raw.get("supervisor", {})
             if not isinstance(supervisor, dict) or type(supervisor.get("isolated_worker", True)) is not bool:
                 raise ValueError("Invalid supervisor configuration")
+        # Migrate legacy Discord fields before defaults fill the nested keys.
+        # Explicitly empty current credentials must not revive a legacy token.
+        if isinstance(raw, dict) and isinstance(raw.get("discord", {}), dict):
+            discord = raw.get("discord", {})
+            for field, legacy in (("bot_token", "discord_bot_token"), ("channel_id", "discord_channel_id")):
+                if field not in discord and legacy in raw:
+                    discord[field] = raw[legacy]
+            if discord:
+                raw["discord"] = discord
         # The bundled template is not a user configuration. Installer choices
         # override it, but existing explicit user values always win on upgrades.
         bundled = rpath == RESOURCE_DIR / "config.default.json"
