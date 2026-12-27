@@ -49,6 +49,8 @@ class _LazyRequests:
 requests = _LazyRequests()
 
 
+from urllib.parse import quote
+
 from noah.actions.registry import Action, register, runtime_authorized
 
 DEFAULT_BASE = "https://gmail.googleapis.com/gmail/v1"
@@ -56,7 +58,12 @@ DEFAULT_BASE = "https://gmail.googleapis.com/gmail/v1"
 
 def _cfg() -> dict:
     from noah.config import load as _load_cfg
-    sec = (_load_cfg() or {}).get("gmail") or {}
+    section = (_load_cfg() or {}).get("gmail")
+    sec = section if isinstance(section, dict) else {}
+    try:
+        timeout = max(1, min(int(sec.get("timeout") or 15), 60))
+    except (TypeError, ValueError, OverflowError):
+        timeout = 15
     return {
         "access_token": str(sec.get("access_token") or "").strip(),
         "refresh_token": str(sec.get("refresh_token") or "").strip(),
@@ -64,7 +71,7 @@ def _cfg() -> dict:
         "client_secret": str(sec.get("client_secret") or "").strip(),
         "user": str(sec.get("user_email") or sec.get("user") or "me").strip(),
         "base": str(sec.get("base_url") or DEFAULT_BASE).rstrip("/"),
-        "timeout": int(sec.get("timeout") or 15),
+        "timeout": timeout,
     }
 
 
@@ -100,8 +107,8 @@ def _refresh_access(cfg: dict) -> str | None:
         ok, data = json_payload(r)
         if ok and isinstance(data, dict):
             token = data.get("access_token")
-            if token:
-                return str(token)
+            if isinstance(token, str) and token and not any(ch.isspace() for ch in token):
+                return token
     except Exception:
         pass
     return None
@@ -115,15 +122,26 @@ def _api(cfg: dict, method: str, path: str, **kw) -> tuple[bool, dict]:
     if not wl_ok:
         return False, {"error": wl_msg}
     access = cfg["access_token"]
-    if not access:
+    refreshed = not access
+    if refreshed:
         access = _refresh_access(cfg)
     if not access:
         return False, {"error": "Нет OAuth-токена. Задайте gmail.access_token (и при необходимости refresh_token)."}
     url = cfg["base"] + path
+
+    def request(token):
+        return requests.request(method, url, headers=_headers(cfg, token),
+                                json=kw.get("json"), params=kw.get("params"),
+                                timeout=cfg["timeout"], allow_redirects=False)
+
     try:
-        r = requests.request(method, url, headers=_headers(cfg, access),
-                             json=kw.get("json"), params=kw.get("params"),
-                             timeout=cfg["timeout"], allow_redirects=False)
+        r = request(access)
+        # A definitive HTTP 401 rejected this request. Do not repeat on
+        # timeouts, rate limits, server errors, or after a second 401.
+        if r.status_code == 401 and not refreshed:
+            updated = _refresh_access(cfg)
+            if updated and updated != access:
+                r = request(updated)
     except Exception as exc:
         return False, {"error": f"Сетевой сбой: {type(exc).__name__}."}
     ok, data = json_payload(r)
@@ -134,33 +152,60 @@ def _api(cfg: dict, method: str, path: str, **kw) -> tuple[bool, dict]:
     return True, data
 
 
+def _user_path(cfg: dict, resource: str) -> str:
+    user = cfg["user"]
+    # Dot segments must not be normalized into a different API resource.
+    if not user or user in (".", "..") or any(c in user for c in "/\\?#%"):
+        raise ValueError("некорректный Gmail user_email")
+    return f"/users/{quote(user, safe='')}/{resource}"
+
+
+def _user_api(cfg: dict, method: str, resource: str, **kw) -> tuple[bool, dict]:
+    try:
+        path = _user_path(cfg, resource)
+    except ValueError as exc:
+        return False, {"error": str(exc)}
+    return _api(cfg, method, path, **kw)
+
+
 def gmail_status() -> str:
     """Проверить настройки и доступность Gmail API (safe)."""
     cfg = _cfg()
     if not (cfg["access_token"] or cfg["refresh_token"]):
         return ("Gmail: OAuth-токен не задан. Задайте gmail.access_token "
                 "(или refresh_token с client_id/client_secret) в config.json.")
-    ok, data = _api(cfg, "GET", f"/users/{cfg['user']}/profile")
+    ok, data = _user_api(cfg, "GET", "profile")
     if ok:
-        return (f"Gmail: подключение OK. Аккаунт {cfg['user']}, "
-                f"последний заголовок: {str(data.get('historyId'))[:24]}…")
+        account = data.get("emailAddress")
+        if not isinstance(account, str) or not account:
+            return "Gmail: API не подтвердил профиль аккаунта."
+        return (f"Gmail: подключение OK. Аккаунт {account}, "
+                f"ID истории: {str(data.get('historyId'))[:24]}…")
     return f"Gmail: ошибка — {data.get('error') or data}."
 
 
 def gmail_list_messages(max_results: int = 10) -> str:
     """Список последних сообщений из входящих (safe, чтение)."""
     cfg = _cfg()
-    mr = max(1, min(int(max_results or 10), 100))
-    ok, data = _api(cfg, "GET", f"/users/{cfg['user']}/messages",
+    try:
+        mr = max(1, min(int(max_results or 10), 100))
+    except (TypeError, ValueError, OverflowError):
+        return "Gmail: max_results должен быть целым числом."
+    ok, data = _user_api(cfg, "GET", "messages",
                     params={"maxResults": mr, "labelIds": "INBOX"})
     if not ok:
         return f"Gmail: ошибка listMessages — {data.get('error') or data}."
-    msgs = data.get("messages") or []
+    msgs = data.get("messages", [])
+    if not isinstance(msgs, list) or any(
+        not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]
+        for item in msgs
+    ):
+        return "Gmail: некорректный список писем."
     if not msgs:
         return "Gmail: в входящих нет сообщений."
     rows = []
     for m in msgs:
-        rows.append(f"• id={m.get('id')} ({m.get('snippet', '')[:140]})")
+        rows.append(f"• id={m.get('id')} ({str(m.get('snippet') or '')[:140]})")
     return f"Gmail: получено {len(msgs)} сообщений:\n" + "\n".join(rows)
 
 
@@ -172,8 +217,8 @@ def gmail_send_message(to: str, subject: str, text: str) -> str:
     cfg = _cfg()
     to = str(to or "").strip()
     subject = str(subject or "").strip()
-    text = str(text or "").strip()
-    if not (to and text):
+    text = str(text or "")
+    if not (to and text.strip()):
         return "Gmail: нужны 'to' и 'text' для отправки."
     if any(ch in field for field in (to, subject) for ch in "\r\n\x00"):
         return "Gmail: недопустимый символ в получателе или теме."
@@ -185,9 +230,11 @@ def gmail_send_message(to: str, subject: str, text: str) -> str:
     message["Subject"] = subject
     message.set_content(text)
     encoded = base64.urlsafe_b64encode(message.as_bytes()).decode("ascii")
-    ok, data = _api(cfg, "POST", f"/users/{cfg['user']}/messages/send",
+    ok, data = _user_api(cfg, "POST", "messages/send",
                     json={"raw": encoded})
     if ok:
+        if not isinstance(data.get("id"), str) or not data["id"]:
+            return "Gmail: API не подтвердил отправку (нет ID письма)."
         return f"Gmail: отправлено в {to} (тема: {subject or '—'})."
     return f"Gmail: ошибка отправки — {data.get('error') or data}."
 
