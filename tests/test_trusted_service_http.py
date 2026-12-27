@@ -23,13 +23,18 @@ def test_credentialed_api_refuses_redirect_and_scrubs_transport_error(monkeypatc
         assert method == 'POST' and kwargs['allow_redirects'] is False
         calls.append(url)
         return SimpleNamespace(status_code=307)
-    monkeypatch.setattr(api, 'requests', SimpleNamespace(request=redirect))
+    client = SimpleNamespace(request=redirect)
+    if module == 'discord':
+        import sys
+        monkeypatch.setitem(sys.modules, 'requests', client)
+    else:
+        monkeypatch.setattr(api, 'requests', client)
     ok, data = api._api(cfg, 'POST', '/fake-secret')
     assert not ok and 'Перенаправление' in data['error'] and len(calls) == 1
 
     def broken(method, url, **kwargs):
         raise OSError(url)
-    monkeypatch.setattr(api, 'requests', SimpleNamespace(request=broken))
+    client.request = broken
     ok, data = api._api(cfg, 'POST', '/fake-secret')
     assert not ok and 'fake-secret' not in data['error']
 
