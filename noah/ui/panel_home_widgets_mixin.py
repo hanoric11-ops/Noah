@@ -299,8 +299,8 @@ class _PanelHomeWidgetsMixin:
                             ttl_sec=2.2, accent="#F59E0B",
                         )
                     self.island.refresh_display()
-                elif act_name == "brightness_step" and msg.get("level") is not None:
-                    if msg.get("ok", True):
+                elif act_name == "brightness_step":
+                    if msg.get("ok") and msg.get("level") is not None:
                         self.island.model.push_hud(
                             "☀", f"Яркость {int(msg['level'])}%", "Колесо справа / Shift+колесо",
                             ttl_sec=2.0, accent="#FBBF24",

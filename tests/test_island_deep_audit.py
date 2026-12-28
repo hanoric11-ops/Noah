@@ -1233,7 +1233,6 @@ def test_island_audit_round3_regressions(tmp_path: Path, monkeypatch):
         "self.cb_island_fs_hide",
         "self.cmb_island_screen",
         'self._on_island_settings_changed({"island_enabled": False})',
-        'if msg.get("ok", True):',
     ):
         assert marker in panel_src
 

@@ -18,6 +18,7 @@ from dataclasses import asdict, dataclass
 
 _CACHE_LOCK = threading.Lock()
 _VOLUME_ADJUST_LOCK = threading.Lock()
+_BRIGHTNESS_LOCK = threading.RLock()
 _STATUS_CACHE: dict[str, object] = {"ts": 0.0, "data": None}
 
 _CMD_ALIASES: dict[str, str] = {
@@ -524,7 +525,7 @@ def get_brightness(timeout_s: float = 1.5) -> dict:
         try:
             res = subprocess.run(
                 [ps, "-NoProfile", "-NonInteractive", "-Command",
-                 "(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness | Select-Object -First 1 -ExpandProperty CurrentBrightness)"],
+                 "$ErrorActionPreference='Stop'; Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness | Where-Object Active | Select-Object -First 1 -ExpandProperty CurrentBrightness"],
                 **kw,
             )
             raw = (res.stdout or "").strip()
@@ -538,12 +539,13 @@ def get_brightness(timeout_s: float = 1.5) -> dict:
         bctl = shutil.which("brightnessctl")
         if bctl:
             try:
-                cur = subprocess.run([bctl, "get"], capture_output=True, text=True, timeout=timeout_s, check=False)
-                mx = subprocess.run([bctl, "max"], capture_output=True, text=True, timeout=timeout_s, check=False)
+                cur = subprocess.run([bctl, "--class=backlight", "get"], capture_output=True, text=True, timeout=timeout_s, check=False)
+                mx = subprocess.run([bctl, "--class=backlight", "max"], capture_output=True, text=True, timeout=timeout_s, check=False)
                 if cur.returncode == 0 and mx.returncode == 0:
                     c_v = float(cur.stdout.strip())
-                    m_v = max(1.0, float(mx.stdout.strip()))
-                    return {"ok": True, "level": _clamp_pct(100.0 * c_v / m_v), "backend": "linux:brightnessctl"}
+                    m_v = float(mx.stdout.strip())
+                    if 0 <= c_v <= m_v and m_v > 0 and math.isfinite(m_v):
+                        return {"ok": True, "level": _clamp_pct(100.0 * c_v / m_v), "backend": "linux:brightnessctl"}
             except Exception:
                 pass
         from pathlib import Path as _Path
@@ -552,8 +554,9 @@ def get_brightness(timeout_s: float = 1.5) -> dict:
             for dev in sorted(bl_root.iterdir()):
                 try:
                     c_v = float((dev / "brightness").read_text().strip())
-                    m_v = max(1.0, float((dev / "max_brightness").read_text().strip()))
-                    return {"ok": True, "level": _clamp_pct(100.0 * c_v / m_v), "backend": f"linux:sysfs:{dev.name}"}
+                    m_v = float((dev / "max_brightness").read_text().strip())
+                    if 0 <= c_v <= m_v and m_v > 0 and math.isfinite(m_v):
+                        return {"ok": True, "level": _clamp_pct(100.0 * c_v / m_v), "backend": f"linux:sysfs:{dev.name}"}
                 except Exception:
                     continue
         return {"ok": False, "level": 75, "backend": "linux:none", "error": "Яркость недоступна"}
@@ -563,7 +566,17 @@ def get_brightness(timeout_s: float = 1.5) -> dict:
 
 def set_brightness(level: int, timeout_s: float = 1.8) -> dict:
     """Установить яркость экрана (0..100)."""
-    target = _clamp_pct(level)
+    with _BRIGHTNESS_LOCK:
+        return _set_brightness(level, timeout_s)
+
+
+def _set_brightness(level: int, timeout_s: float) -> dict:
+    try:
+        if isinstance(level, bool) or not math.isfinite(float(level)):
+            raise ValueError
+        target = _clamp_pct(level)
+    except (TypeError, ValueError, OverflowError):
+        return {"ok": False, "error": "Некорректный уровень яркости."}
     if sys.platform.startswith("win"):
         ps = shutil.which("powershell") or shutil.which("powershell.exe") or "powershell"
         kw: dict = {"capture_output": True, "text": True, "encoding": "utf-8", "errors": "replace", "timeout": timeout_s, "check": False}
@@ -572,15 +585,18 @@ def set_brightness(level: int, timeout_s: float = 1.8) -> dict:
         try:
             ps_script = (
                 "$ErrorActionPreference='Stop'; "
-                "$m = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods | Select-Object -First 1; "
+                "$m = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods | Where-Object Active | Select-Object -First 1; "
                 "if ($null -eq $m) { throw 'WmiMonitorBrightnessMethods unavailable' }; "
-                f"$m.WmiSetBrightness(1, {target})"
+                f"$r = Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness "
+                f"-Arguments @{{Timeout=[uint32]0; Brightness=[byte]{target}}}; "
+                "if ($null -eq $r.ReturnValue -or $r.ReturnValue -ne 0) { throw 'WmiSetBrightness failed' }; "
+                "'NOAH_BRIGHTNESS_OK'"
             )
             res = subprocess.run(
                 [ps, "-NoProfile", "-NonInteractive", "-Command", ps_script],
                 **kw,
             )
-            if res.returncode == 0:
+            if res.returncode == 0 and (res.stdout or "").strip() == "NOAH_BRIGHTNESS_OK":
                 return {"ok": True, "level": target, "backend": "windows:wmi", "message": f"Яркость установлена на {target}%."}
             return {"ok": False, "level": target, "backend": "windows:wmi", "error": (res.stderr or "WMI error").strip()}
         except Exception as exc:
@@ -590,11 +606,21 @@ def set_brightness(level: int, timeout_s: float = 1.8) -> dict:
         bctl = shutil.which("brightnessctl")
         if bctl:
             try:
-                res = subprocess.run([bctl, "set", f"{max(5, target)}%"], capture_output=True, text=True, timeout=timeout_s, check=False)
-                if res.returncode == 0:
-                    return {"ok": True, "level": max(5, target), "backend": "linux:brightnessctl", "message": f"Яркость установлена на {max(5, target)}%."}
+                res = subprocess.run([bctl, "--class=backlight", "--machine-readable", "set", f"{max(5, target)}%"],
+                                     capture_output=True, text=True, timeout=timeout_s, check=False)
+                if res.returncode != 0:
+                    return {"ok": False, "backend": "linux:brightnessctl",
+                            "error": (res.stderr or "brightnessctl отклонил изменение яркости.").strip()}
+                rows = [row.split(",") for row in (res.stdout or "").strip().splitlines()]
+                if len(rows) == 1 and len(rows[0]) == 5 and rows[0][1] == "backlight":
+                    current, maximum = int(rows[0][2]), int(rows[0][4])
+                    if 0 <= current <= maximum and maximum > 0:
+                        actual = _clamp_pct(100.0 * current / maximum)
+                        return {"ok": True, "level": actual, "backend": "linux:brightnessctl",
+                                "message": f"Яркость установлена на {actual}%."}
+                return {"ok": False, "backend": "linux:brightnessctl", "error": "brightnessctl не подтвердил уровень яркости."}
             except Exception as exc:
-                return {"ok": False, "level": target, "backend": "linux:brightnessctl", "error": str(exc)}
+                return {"ok": False, "backend": "linux:brightnessctl", "error": str(exc)}
         return {"ok": False, "level": target, "backend": "linux:none", "error": "Установите brightnessctl для управления яркостью на Linux."}
 
     return {"ok": False, "level": target, "backend": f"other:{sys.platform}", "error": "Не поддерживается"}
@@ -602,12 +628,18 @@ def set_brightness(level: int, timeout_s: float = 1.8) -> dict:
 
 def adjust_brightness(delta_pct: int) -> dict:
     """Изменить яркость экрана относительно текущего значения на delta_pct."""
-    cur = get_brightness()
-    base = int(cur.get("level", 75))
-    target = max(5, min(100, base + int(delta_pct)))
-    res = set_brightness(target)
-    res["delta"] = int(delta_pct)
-    return res
+    try:
+        if isinstance(delta_pct, bool):
+            raise ValueError
+        delta = int(delta_pct)
+    except (TypeError, ValueError, OverflowError):
+        return {"ok": False, "error": "Некорректное смещение яркости."}
+    with _BRIGHTNESS_LOCK:
+        cur = get_brightness()
+        if not cur.get("ok"):
+            return {**cur, "delta": delta, "error": "Не удалось прочитать текущую яркость; уровень не изменён."}
+        target = max(5, min(100, int(cur["level"]) + delta))
+        return {**set_brightness(target), "delta": delta}
 
 
 def _parse_pactl_sink_inputs(raw: str) -> list[dict]:

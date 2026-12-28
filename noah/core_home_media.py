@@ -31,12 +31,7 @@ def handle_home_media(
         return {"action": act, **res}
     if act == "brightness_step":
         from noah.media_control import adjust_brightness
-        try:
-            delta = int(message.get("delta", 0) or 0)
-        except (TypeError, ValueError):
-            return {"ok": False, "action": act, "error": "Некорректный шаг яркости."}
-        res = adjust_brightness(delta)
-        return {"action": act, **res}
+        return {"action": act, **adjust_brightness(message.get("delta", 0))}
     if act == "app_mixer_list":
         from noah.media_control import list_app_audio_sessions
         return {"ok": True, "action": act, "sessions": list_app_audio_sessions()}
