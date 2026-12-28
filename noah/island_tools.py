@@ -274,43 +274,34 @@ class TimerManager:
             self._timers = cleaned
             return [self._format_timer(t, cur) for t in self._timers]
 
-    def pause_timer(self, timer_id: str, now: float | None = None) -> dict[str, Any] | None:
+    def _change_timer(self, timer_id: str, action: str, now: float | None) -> dict[str, Any] | None:
         cur = time.monotonic() if now is None else float(now)
         with self._lock:
             for t in self._timers:
-                if t["id"] == timer_id:
-                    if not t["paused"]:
-                        t["remaining_sec"] = max(0.0, float(t["end_ts"]) - cur)
-                        t["paused"] = True
-                    return self._format_timer(t, cur)
+                if t["id"] != timer_id:
+                    continue
+                remaining = float(t["remaining_sec"] if t["paused"] else t["end_ts"] - cur)
+                if remaining <= 0:
+                    # Leave expiry for the next snapshot to report once.
+                    return None
+                pause = not t["paused"] if action == "toggle" else action == "pause"
+                if pause and not t["paused"]:
+                    t["remaining_sec"] = remaining
+                    t["paused"] = True
+                elif not pause and t["paused"]:
+                    t["end_ts"] = cur + remaining
+                    t["paused"] = False
+                return self._format_timer(t, cur)
         return None
+
+    def pause_timer(self, timer_id: str, now: float | None = None) -> dict[str, Any] | None:
+        return self._change_timer(timer_id, "pause", now)
 
     def resume_timer(self, timer_id: str, now: float | None = None) -> dict[str, Any] | None:
-        cur = time.monotonic() if now is None else float(now)
-        with self._lock:
-            for t in self._timers:
-                if t["id"] == timer_id:
-                    if t["paused"]:
-                        rem = max(1.0, float(t["remaining_sec"]))
-                        t["end_ts"] = cur + rem
-                        t["paused"] = False
-                    return self._format_timer(t, cur)
-        return None
+        return self._change_timer(timer_id, "resume", now)
 
     def toggle_timer(self, timer_id: str, now: float | None = None) -> dict[str, Any] | None:
-        cur = time.monotonic() if now is None else float(now)
-        with self._lock:
-            for t in self._timers:
-                if t["id"] == timer_id:
-                    if t["paused"]:
-                        rem = max(1.0, float(t["remaining_sec"]))
-                        t["end_ts"] = cur + rem
-                        t["paused"] = False
-                    else:
-                        t["remaining_sec"] = max(0.0, float(t["end_ts"]) - cur)
-                        t["paused"] = True
-                    return self._format_timer(t, cur)
-        return None
+        return self._change_timer(timer_id, "toggle", now)
 
     def remove_timer(self, timer_id: str) -> bool:
         with self._lock:
@@ -324,7 +315,7 @@ class TimerManager:
             self._timers = []
             return cnt
 
-    def snapshot(self, now: float | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    def snapshot(self, now: float | None = None, *, consume_finished: bool = True) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Вернуть (активные_таймеры, только_что_завершившиеся_таймеры)."""
         cur = time.monotonic() if now is None else float(now)
         active: list[dict[str, Any]] = []
@@ -345,7 +336,8 @@ class TimerManager:
                 else:
                     kept.append(t)
                     active.append(snap)
-            self._timers = kept
+            if consume_finished:
+                self._timers = kept
         return active, finished
 
     @staticmethod
@@ -365,8 +357,8 @@ class TimerManager:
             "id": str(t["id"]),
             "label": str(t["label"]),
             "duration_sec": int(dur),
-            "remaining_sec": int(round(rem)),
-            "remaining_str": fmt_duration(rem),
+            "remaining_sec": math.ceil(rem),
+            "remaining_str": fmt_duration(math.ceil(rem)),
             "paused": bool(t.get("paused")),
             "progress": round(prog, 3),
             "finished": False,
@@ -399,7 +391,7 @@ class TimerManager:
         with self._lock:
             snap = self._sw_snap_unlocked(cur)
             laps = self._stopwatch["laps"]
-            laps.insert(0, {"idx": len(laps) + 1, "elapsed_sec": snap["elapsed_sec"], "elapsed_str": snap["elapsed_str"]})
+            laps.insert(0, {"idx": laps[0]["idx"] + 1 if laps else 1, "elapsed_sec": snap["elapsed_sec"], "elapsed_str": snap["elapsed_str"]})
             self._stopwatch["laps"] = laps[:8]
             return self._sw_snap_unlocked(cur)
 
