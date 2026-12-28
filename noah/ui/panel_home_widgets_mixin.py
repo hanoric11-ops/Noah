@@ -318,7 +318,7 @@ class _PanelHomeWidgetsMixin:
                     )
                 elif act_name in ("offline_keep_awake_on", "offline_keep_awake_off"):
                     self.island.model.set_keep_awake(
-                        act_name == "offline_keep_awake_on",
+                        bool(msg.get("enabled", act_name == "offline_keep_awake_on")),
                         str(msg.get("remaining_str") or ""),
                     )
                 elif act_name == "app_mixer_set":
