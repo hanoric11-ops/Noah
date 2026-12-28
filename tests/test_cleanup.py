@@ -84,3 +84,45 @@ def test_cleanup_temp_removes_only_old(tmp_path, monkeypatch):
     assert "удалено" in out
     assert not os.path.exists(old)
     assert os.path.exists(fresh), "свежий файл не должен удаляться"
+
+
+def test_cleanup_preview_and_delete_use_same_eligible_files(tmp_path, monkeypatch):
+    from noah.actions import cleanup
+    from noah.home_widgets import scan_cleanup_summary
+
+    root = tmp_path / 'temporary'
+    root.mkdir()
+    crash = tmp_path / 'crash'
+    crash.mkdir()
+    old = root / 'old.tmp'
+    old.write_bytes(b'old data')
+    os.utime(old, (time.time() - 10 * 86400,) * 2)
+    fresh = root / 'fresh.tmp'
+    fresh.write_bytes(b'fresher')
+    (crash / 'crash_report.log').write_bytes(b'diagnostic')
+    monkeypatch.setattr(cleanup, '_temp_dirs', lambda: [str(root), str(root / '.')])
+    monkeypatch.setattr(cleanup, '_crash_dir', lambda: str(crash))
+    preview = scan_cleanup_summary(force=True)
+    assert (preview['temp_files'], preview['reclaimable_bytes'], preview['crash_bytes']) == (1, 8, 10)
+    assert 'Итого: можно очистить ~1' in cleanup.cleanup_report()
+    assert 'удалено 1' in cleanup.cleanup_temp(target=str(root))
+    assert not old.exists() and fresh.exists()
+    assert scan_cleanup_summary()['temp_files'] == 0
+    assert (crash / 'crash_report.log').exists()
+    assert 'удалено 1' in cleanup.cleanup_crash(keep=0)
+    assert scan_cleanup_summary()['crash_bytes'] == 0
+
+
+def test_cleanup_refuses_target_outside_canonical_root(tmp_path, monkeypatch):
+    from noah.actions import cleanup
+
+    root = tmp_path / 'temporary'
+    root.mkdir()
+    outside = tmp_path / 'documents'
+    outside.mkdir()
+    marker = outside / 'preserve.txt'
+    marker.write_bytes(b'keep')
+    os.utime(marker, (time.time() - 10 * 86400,) * 2)
+    monkeypatch.setattr(cleanup, '_temp_dirs', lambda: [str(root)])
+    assert 'отмена' in cleanup.cleanup_temp(target=str(root / '..' / 'documents'))
+    assert marker.read_bytes() == b'keep'
