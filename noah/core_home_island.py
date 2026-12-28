@@ -125,18 +125,18 @@ def handle_home_island(
                 label=str(message.get("label") or "Таймер"),
                 timer_id=tid_arg,
             )
-            active, _ = tmgr.snapshot()
-            return {"ok": True, "action": act, "timer": tm, "timers": active}
+            active, finished = tmgr.snapshot()
+            return {"ok": True, "action": act, "timer": tm, "timers": active, "finished": finished}
         if act == "timer_toggle":
             tid_arg = str(message.get("id") or message.get("timer_id") or "").strip()
             tm = tmgr.toggle_timer(tid_arg)
-            active, _ = tmgr.snapshot()
-            return {"ok": tm is not None, "action": act, "timer": tm, "timers": active}
+            active, finished = tmgr.snapshot()
+            return {"ok": tm is not None, "action": act, "timer": tm, "timers": active, "finished": finished}
         if act == "timer_delete":
             tid_arg = str(message.get("id") or message.get("timer_id") or "").strip()
             ok_d = tmgr.remove_timer(tid_arg)
-            active, _ = tmgr.snapshot()
-            return {"ok": ok_d, "action": act, "timers": active}
+            active, finished = tmgr.snapshot()
+            return {"ok": ok_d, "action": act, "timers": active, "finished": finished}
         active, finished = tmgr.snapshot()
         return {"ok": True, "action": act, "timers": active, "finished": finished}
     if act == "park_current":

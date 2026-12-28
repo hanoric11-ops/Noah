@@ -98,8 +98,8 @@ def prepare_chat_turn(
                             payload.update(_hw_store.snapshot())
                         elif off_res.action == "offline_timer_start":
                             from noah.island_tools import get_timer_manager
-                            active_t, _ = get_timer_manager().snapshot()
-                            payload["timers"] = active_t
+                            active_t, finished_t = get_timer_manager().snapshot()
+                            payload.update(timers=active_t, finished=finished_t)
                         elif off_res.action.startswith("offline_media_") or off_res.action == "offline_now_playing":
                             from noah.media_control import get_media_status
                             payload["media"] = get_media_status(force=False)

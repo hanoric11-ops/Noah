@@ -1262,20 +1262,19 @@ class IslandModel:
             for it in (items or [])
             if isinstance(it, dict) and it.get("id")
         }
-        for fin in prev_finished:
-            self._push_timer_finished_alert(fin, cur)
-        for fin in (finished or []):
+        for fin in (prev_finished if finished is None else finished):
             if isinstance(fin, dict):
                 self._push_timer_finished_alert(fin, cur)
-        for pt in prev_active:
-            pid = str(pt.get("id") or "")
-            if pid and pid not in incoming_ids and not pt.get("paused"):
-                try:
-                    rem_s = float(pt.get("remaining_sec") or 0.0)
-                except (TypeError, ValueError):
-                    rem_s = 0.0
-                if rem_s <= 2.5:
-                    self._push_timer_finished_alert(pt, cur)
+        if finished is None:  # Only legacy snapshots lack authoritative finish events.
+            for pt in prev_active:
+                pid = str(pt.get("id") or "")
+                if pid and pid not in incoming_ids and not pt.get("paused"):
+                    try:
+                        rem_s = float(pt.get("remaining_sec") or 0.0)
+                    except (TypeError, ValueError):
+                        rem_s = 0.0
+                    if rem_s <= 2.5:
+                        self._push_timer_finished_alert(pt, cur)
         return self._timer_mgr.sync_from_snapshot(items, now=cur)
 
     def timers_snapshot(self, now: float | None = None) -> list[dict]:

@@ -1555,11 +1555,12 @@ def island_timer(action: str = "list", minutes: int = 25, label: str = "Фоку
     if act in ("toggle", "pause", "resume", "пауза"):
         tid = str(timer_id or "").strip()
         if not tid:
-            active, _ = mgr.snapshot()
+            active, _ = mgr.snapshot(consume_finished=False)
             if not active:
                 return "Активных таймеров сейчас нет."
             tid = active[0]["id"]
-        tm = mgr.toggle_timer(tid)
+        change = {"pause": mgr.pause_timer, "пауза": mgr.pause_timer, "resume": mgr.resume_timer}
+        tm = change.get(act, mgr.toggle_timer)(tid)
         if tm is None:
             return f"Таймер {tid} не найден."
         state = "на паузе" if tm["paused"] else "идёт"
@@ -1573,7 +1574,7 @@ def island_timer(action: str = "list", minutes: int = 25, label: str = "Фоку
         cnt = mgr.clear_timers()
         return f"Очищено таймеров: {cnt}."
 
-    active, finished = mgr.snapshot()
+    active, finished = mgr.snapshot(consume_finished=False)
     if not active and not finished:
         return "Активных таймеров Островка нет."
     lines = [f"Активные таймеры ({len(active)}):"]
