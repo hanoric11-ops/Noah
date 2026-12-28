@@ -1,7 +1,7 @@
 """Системный медиа-контроллер Ноя (clean-room).
 
 Читает состояние воспроизведения ("Сейчас играет") и управляет плеерами
-на Windows (WinRT GSMTC + виртуальные медиа-клавиши) и Linux (playerctl / MPRIS)
+на Windows (WinRT GSMTC) и Linux (playerctl / MPRIS)
 без привязки к закрытым сторонним библиотекам.
 """
 from __future__ import annotations
@@ -24,11 +24,11 @@ _CMD_ALIASES: dict[str, str] = {
     "play_pause": "play_pause",
     "playpause": "play_pause",
     "toggle": "play_pause",
-    "play": "play_pause",
-    "pause": "play_pause",
-    "пауза": "play_pause",
-    "продолжить": "play_pause",
-    "играть": "play_pause",
+    "play": "play",
+    "pause": "pause",
+    "пауза": "pause",
+    "продолжить": "play",
+    "играть": "play",
     "next": "next",
     "skip": "next",
     "forward": "next",
@@ -43,21 +43,25 @@ _CMD_ALIASES: dict[str, str] = {
     "стоп": "stop",
 }
 
-_WIN_MEDIA_VK = {
-    "next": 0xB0,       # VK_MEDIA_NEXT_TRACK
-    "prev": 0xB1,       # VK_MEDIA_PREV_TRACK
-    "stop": 0xB2,       # VK_MEDIA_STOP
-    "play_pause": 0xB3, # VK_MEDIA_PLAY_PAUSE
+_WIN_GSMTC_METHOD = {
+    "play_pause": "TryTogglePlayPauseAsync",
+    "play": "TryPlayAsync",
+    "pause": "TryPauseAsync",
+    "next": "TrySkipNextAsync",
+    "prev": "TrySkipPreviousAsync",
+    "stop": "TryStopAsync",
 }
 
 _PLAYERCTL_CMD = {
     "play_pause": "play-pause",
+    "play": "play",
+    "pause": "pause",
     "next": "next",
     "prev": "previous",
     "stop": "stop",
 }
 
-_WIN_GSMTC_PS = r"""
+_WIN_GSMTC_SESSION_PS = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
@@ -67,11 +71,14 @@ $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-O
 })[0]
 function Await($WinRtTask, $ResultType) {
     $netTask = $asTaskGeneric.MakeGenericMethod($ResultType).Invoke($null, @($WinRtTask))
-    $netTask.Wait(1500) | Out-Null
+    if (-not $netTask.Wait(1500)) { throw 'GSMTC operation timed out' }
     return $netTask.Result
 }
 $mgr = Await ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
 $sess = $mgr.GetCurrentSession()
+"""
+
+_WIN_GSMTC_PS = _WIN_GSMTC_SESSION_PS + r"""
 if ($null -eq $sess) {
     @{ ok = $true; available = $true; playing = $false; status = 'idle'; title = ''; artist = ''; album = ''; source_app = '' } | ConvertTo-Json -Compress
     exit 0
@@ -191,53 +198,26 @@ def _probe_linux_playerctl(timeout_s: float) -> MediaSnapshot:
     return snap
 
 
-def _probe_windows_gsmtc(timeout_s: float) -> MediaSnapshot:
+def _windows_gsmtc_json(script: str, timeout_s: float) -> dict:
     ps = shutil.which("powershell") or shutil.which("powershell.exe") or "powershell"
-    kw: dict = {
-        "capture_output": True,
-        "text": True,
-        "encoding": "utf-8",
-        "errors": "replace",
-        "timeout": max(0.8, timeout_s),
-        "check": False,
-    }
-    if os.name == "nt":
-        kw["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
+    flags = {"creationflags": 0x08000000} if os.name == "nt" else {}
+    res = subprocess.run(
+        [ps, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script],
+        capture_output=True, text=True, encoding="utf-8-sig", errors="replace",
+        timeout=max(0.8, timeout_s), check=True, **flags,
+    )
+    data = json.loads(res.stdout.strip().splitlines()[-1])
+    if not isinstance(data, dict) or type(data.get("ok")) is not bool:
+        raise ValueError("Некорректный ответ GSMTC")
+    return data
+
+
+def _probe_windows_gsmtc(timeout_s: float) -> MediaSnapshot:
     try:
-        res = subprocess.run(
-            [ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-             "-WindowStyle", "Hidden", "-Command", _WIN_GSMTC_PS],
-            **kw,
-        )
-    except Exception as exc:
-        return MediaSnapshot(
-            ok=False,
-            available=True,
-            backend="windows:gsmtc",
-            status_text="Медиа-клавиши готовы (статус GSMTC недоступен)",
-            error=str(exc),
-        )
-    raw = (res.stdout or "").strip()
-    if res.returncode != 0 or not raw:
-        return MediaSnapshot(
-            ok=True,
-            available=True,
-            playing=False,
-            status="idle",
-            backend="windows:gsmtc",
-            status_text="Сейчас ничего не играет",
-        )
-    try:
-        # Берём последнюю строку на случай лишних предупреждений в stdout.
-        data = json.loads(raw.splitlines()[-1])
-    except Exception as exc:
-        return MediaSnapshot(
-            ok=False,
-            available=True,
-            backend="windows:gsmtc",
-            status_text="Медиа-клавиши готовы",
-            error=str(exc),
-        )
+        data = _windows_gsmtc_json(_WIN_GSMTC_PS, timeout_s)
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError) as exc:
+        return MediaSnapshot(ok=False, available=False, backend="windows:gsmtc",
+                             status_text="Статус плеера Windows недоступен", error=type(exc).__name__)
     snap = MediaSnapshot(
         ok=bool(data.get("ok", True)),
         available=bool(data.get("available", True)),
@@ -283,29 +263,36 @@ def get_media_status(timeout_s: float = 2.0, cache_ttl: float = 3.0, force: bool
 
 
 def send_media_command(command: str, timeout_s: float = 2.0) -> dict:
-    """Отправить команду системному плееру: play_pause | next | prev | stop."""
+    """Отправить команду системному плееру: play_pause | play | pause | next | prev | stop."""
     norm = normalize_media_command(command)
     if norm is None:
         return {
             "ok": False,
             "command": str(command or ""),
-            "error": "Неизвестная медиа-команда. Используйте play_pause, next, prev или stop.",
+            "error": "Неизвестная медиа-команда. Используйте play_pause, play, pause, next, prev или stop.",
         }
 
     invalidate_media_cache()
 
     if sys.platform.startswith("win"):
-        vk = _WIN_MEDIA_VK[norm]
+        method = _WIN_GSMTC_METHOD[norm]
+        script = _WIN_GSMTC_SESSION_PS + f"""
+if ($null -eq $sess) {{
+    @{{ok = $false; reason = 'no_session'}} | ConvertTo-Json -Compress
+    exit 0
+}}
+$accepted = Await ($sess.{method}()) ([bool])
+@{{ok = [bool]$accepted}} | ConvertTo-Json -Compress
+"""
+        result = {"ok": False, "command": norm, "backend": "windows:gsmtc"}
         try:
-            import ctypes
-            user32 = ctypes.windll.user32
-            user32.keybd_event(vk, 0, 0, 0)
-            user32.keybd_event(vk, 0, 2, 0)
-            time.sleep(0.08)
-            status = get_media_status(timeout_s=timeout_s, force=True)
-            return {"ok": True, "command": norm, "backend": "windows:vk", "media": status}
-        except Exception as exc:
-            return {"ok": False, "command": norm, "backend": "windows:vk", "error": str(exc)}
+            reply = _windows_gsmtc_json(script, timeout_s)
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+            return {**result, "error": "Не удалось получить подтверждение от плеера Windows."}
+        if not reply["ok"]:
+            reason = "Нет активного плеера Windows." if reply.get("reason") == "no_session" else "Плеер отклонил команду."
+            return {**result, "error": reason}
+        return {**result, "ok": True, "media": get_media_status(timeout_s=timeout_s, force=True)}
 
     if sys.platform.startswith("linux"):
         exe = shutil.which("playerctl")

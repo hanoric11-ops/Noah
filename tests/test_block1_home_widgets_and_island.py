@@ -131,7 +131,7 @@ def test_cleanup_scan_and_weather_cache(tmp_path, monkeypatch):
 
 def test_media_control_linux_and_windows_mocks(monkeypatch):
     mc.invalidate_media_cache()
-    assert mc.normalize_media_command("Пауза") == "play_pause"
+    assert mc.normalize_media_command("Пауза") == "pause"
     assert mc.normalize_media_command("previous") == "prev"
     assert mc.normalize_media_command("неизвестно") is None
 
