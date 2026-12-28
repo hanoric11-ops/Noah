@@ -64,3 +64,15 @@ def test_island_step_does_not_write_if_brightness_cannot_be_read(monkeypatch):
     assert not step(float('inf'))['ok']
     assert not step(True)['ok']
     assert len(calls) == 1
+
+
+def test_island_shows_failed_brightness_without_a_level():
+    from noah.ui.panel_home_widgets_mixin import _PanelHomeWidgetsMixin
+
+    calls = []
+    island = SimpleNamespace(model=SimpleNamespace(push_hud=lambda *args, **kwargs: calls.append(args)),
+                             refresh_display=lambda: None)
+    panel = SimpleNamespace(island=island)
+    _PanelHomeWidgetsMixin._apply_home_widgets(panel, {'action': 'brightness_step', 'ok': False,
+                                                      'error': 'Бэкенд недоступен'})
+    assert calls == [('⚠', 'Яркость', 'Бэкенд недоступен')]
