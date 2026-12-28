@@ -420,15 +420,60 @@ class TimerManager:
         }
 
 
+def _windows_power_request(keep_display: bool):
+    """Return a release callback for a process-owned Windows power request."""
+    import ctypes
+    from ctypes import wintypes
+
+    # The union includes the detailed reason layout for native alignment and
+    # size, even though this request uses only the simple reason string.
+    class DetailedReason(ctypes.Structure):
+        _fields_ = [("module", wintypes.HMODULE), ("reason_id", wintypes.ULONG),
+                    ("count", wintypes.ULONG), ("strings", ctypes.POINTER(wintypes.LPWSTR))]
+
+    class Reason(ctypes.Union):
+        _fields_ = [("simple", wintypes.LPWSTR), ("detailed", DetailedReason)]
+
+    class Context(ctypes.Structure):
+        _fields_ = [("version", wintypes.ULONG), ("flags", wintypes.DWORD), ("reason", Reason)]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create, set_request, clear, close = (kernel.PowerCreateRequest, kernel.PowerSetRequest,
+                                        kernel.PowerClearRequest, kernel.CloseHandle)
+    create.argtypes, create.restype = (ctypes.POINTER(Context),), wintypes.HANDLE
+    for call in (set_request, clear):
+        call.argtypes, call.restype = (wintypes.HANDLE, ctypes.c_int), wintypes.BOOL
+    close.argtypes, close.restype = (wintypes.HANDLE,), wintypes.BOOL
+    context = Context(0, 1, Reason(simple="Noah Keep Awake"))
+    handle = create(ctypes.byref(context))
+    if not handle or handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    applied = []
+
+    def release():
+        try:
+            for request_type in reversed(applied):
+                clear(handle, request_type)
+        finally:
+            if not close(handle):
+                raise ctypes.WinError(ctypes.get_last_error())
+
+    try:
+        for request_type in ((1, 0) if keep_display else (1,)):
+            if not set_request(handle, request_type):
+                raise ctypes.WinError(ctypes.get_last_error())
+            applied.append(request_type)
+    except Exception:
+        release()
+        raise
+    return release
+
+
 class KeepAwakeController:
     """Нативное предотвращение засыпания ОС и экрана («Кофе-режим») без сторонних утилит."""
 
-    _ES_CONTINUOUS = 0x80000000
-    _ES_SYSTEM_REQUIRED = 0x00000001
-    _ES_DISPLAY_REQUIRED = 0x00000002
-
     def __init__(self, *, spawn_inhibit_process: bool = True) -> None:
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._enabled = False
         self._keep_display = True
         self._expires_mono = 0.0
@@ -436,39 +481,49 @@ class KeepAwakeController:
         self._backend = "state"
         self._proc: subprocess.Popen | None = None
         self._spawn_inhibit = bool(spawn_inhibit_process)
+        self._windows_release = None
+        self._timer: threading.Timer | None = None
+        self._error = ""
 
-    def _apply_os_unlocked(self, enable: bool, keep_display: bool, duration_min: int) -> str:
+    def _apply_os_unlocked(self, enable: bool, keep_display: bool) -> str:
         # Завершаем предыдущий ингибитор на Linux, если был запущен
         if self._proc is not None:
             try:
-                self._proc.terminate()
+                if self._proc.stdin is not None:
+                    self._proc.stdin.close()
+                else:
+                    self._proc.terminate()
                 self._proc.wait(timeout=1.5)
             except Exception:
                 try:
                     self._proc.kill()
+                    self._proc.wait(timeout=1.5)
                 except Exception:
                     pass
             self._proc = None
 
-        if sys.platform.startswith("win"):
+        self._error = ""
+        if self._windows_release is not None:
             try:
-                import ctypes
-                k32 = ctypes.windll.kernel32
-                if enable:
-                    flags = self._ES_CONTINUOUS | self._ES_SYSTEM_REQUIRED
-                    if keep_display:
-                        flags |= self._ES_DISPLAY_REQUIRED
-                    k32.SetThreadExecutionState(flags)
-                else:
-                    k32.SetThreadExecutionState(self._ES_CONTINUOUS)
-                return "windows:SetThreadExecutionState"
-            except Exception:
-                return "state"
+                self._windows_release()
+            except OSError:
+                self._error = "Windows не подтвердил освобождение запроса питания."
+                return "windows:power-request"
+            self._windows_release = None
+
+        if not self._spawn_inhibit:
+            return "state"
+        if sys.platform.startswith("win"):
+            if enable:
+                try:
+                    self._windows_release = _windows_power_request(keep_display)
+                except OSError:
+                    self._error = "Windows не принял запрос на предотвращение сна."
+            return "windows:power-request"
 
         if sys.platform.startswith("linux"):
             inh = shutil.which("systemd-inhibit")
             if enable and inh and self._spawn_inhibit:
-                sleep_sec = str(max(60, int(duration_min) * 60)) if duration_min > 0 else "86400"
                 try:
                     self._proc = subprocess.Popen(
                         [
@@ -477,12 +532,14 @@ class KeepAwakeController:
                             "--who=Noah",
                             "--why=Noah Keep Awake",
                             "--mode=block",
-                            "sleep",
-                            sleep_sec,
+                            "cat",
                         ],
+                        stdin=subprocess.PIPE,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                     )
+                    if self._proc.poll() is not None:
+                        raise OSError("systemd-inhibit exited")
                     if not getattr(self, "_atexit_registered", False):
                         self._atexit_registered = True
                         ref = weakref.ref(self)
@@ -499,9 +556,18 @@ class KeepAwakeController:
                     return "linux:systemd-inhibit"
                 except Exception:
                     self._proc = None
+            if enable:
+                self._error = "Не удалось запустить systemd-inhibit."
             return "linux:state"
 
+        if enable:
+            self._error = "Предотвращение сна недоступно на этой платформе."
         return "state"
+
+    def _cancel_timer_unlocked(self):
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
 
     def enable(
         self,
@@ -520,20 +586,30 @@ class KeepAwakeController:
         except (TypeError, ValueError, OverflowError):
             mins = 0
         with self._lock:
+            self._cancel_timer_unlocked()
             self._enabled = True
             self._keep_display = bool(keep_display)
             self._duration_min = mins
             self._expires_mono = (cur + mins * 60.0) if mins > 0 else 0.0
-            self._backend = self._apply_os_unlocked(True, self._keep_display, mins)
+            self._backend = self._apply_os_unlocked(True, self._keep_display)
+            if self._error:
+                self._enabled = False
+                self._duration_min = 0
+                self._expires_mono = 0.0
+            elif mins > 0 and now is None and (self._windows_release is not None or self._proc is not None):
+                self._timer = threading.Timer(mins * 60, self.status)
+                self._timer.daemon = True
+                self._timer.start()
             return self._status_unlocked(cur)
 
     def disable(self, now: float | None = None) -> dict[str, Any]:
         cur = time.monotonic() if now is None else float(now)
         with self._lock:
+            self._cancel_timer_unlocked()
             self._enabled = False
             self._expires_mono = 0.0
             self._duration_min = 0
-            self._backend = self._apply_os_unlocked(False, False, 0)
+            self._backend = self._apply_os_unlocked(False, False)
             return self._status_unlocked(cur)
 
     def toggle(
@@ -544,31 +620,41 @@ class KeepAwakeController:
         now: float | None = None,
     ) -> dict[str, Any]:
         cur = time.monotonic() if now is None else float(now)
-        st = self.status(now=cur)
-        if st["enabled"]:
-            return self.disable(now=cur)
-        return self.enable(duration_min=duration_min, keep_display=keep_display, now=cur)
+        with self._lock:
+            if self.status(now=cur)["enabled"]:
+                return self.disable(now=cur)
+            return self.enable(duration_min=duration_min, keep_display=keep_display, now=now)
 
     def status(self, now: float | None = None) -> dict[str, Any]:
         cur = time.monotonic() if now is None else float(now)
         with self._lock:
             if self._enabled and self._expires_mono > 0.0 and cur >= self._expires_mono:
+                self._cancel_timer_unlocked()
                 self._enabled = False
                 self._expires_mono = 0.0
                 self._duration_min = 0
-                self._backend = self._apply_os_unlocked(False, False, 0)
+                self._backend = self._apply_os_unlocked(False, False)
+            elif self._enabled and self._proc is not None and self._proc.poll() is not None:
+                self._proc = None
+                self._enabled = False
+                self._expires_mono = 0.0
+                self._duration_min = 0
+                self._error = "Процесс systemd-inhibit завершился; сон не заблокирован."
             return self._status_unlocked(cur)
 
     def _status_unlocked(self, cur: float) -> dict[str, Any]:
         rem = max(0, int(round(self._expires_mono - cur))) if (self._enabled and self._expires_mono > 0.0) else 0
-        if not self._enabled:
+        if self._error:
+            summary = self._error
+        elif not self._enabled:
             summary = "Режим «Не спать» выключен."
         elif rem > 0:
             summary = f"Кофе-режим активен (осталось {fmt_duration(rem)})."
         else:
             summary = "Кофе-режим активен (без ограничения времени)."
         return {
-            "ok": True,
+            "ok": not self._error,
+            "error": self._error,
             "enabled": bool(self._enabled),
             "keep_display": bool(self._keep_display),
             "duration_min": int(self._duration_min),

@@ -900,8 +900,12 @@ def test_island_audit_round3_regressions(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(atexit, "register", lambda fn: reg_cbs.append(fn) or fn)
 
     class _FakeProc:
+        stdin = None
+
         def __init__(self):
             self.terminated = False
+        def poll(self):
+            return 0 if self.terminated else None
         def terminate(self):
             self.terminated = True
         def wait(self, timeout=None):

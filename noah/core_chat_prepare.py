@@ -92,7 +92,8 @@ def prepare_chat_turn(
                             "hud": off_res.hud,
                         }
                         if off_res.action in ("offline_keep_awake_on", "offline_keep_awake_off"):
-                            payload["enabled"] = (off_res.action == "offline_keep_awake_on")
+                            payload["ok"] = off_res.ok
+                            payload["enabled"] = off_res.ok and off_res.action == "offline_keep_awake_on"
                         elif off_res.action in ("offline_park_task", "offline_resume_task"):
                             payload.update(_hw_store.snapshot())
                         elif off_res.action == "offline_timer_start":

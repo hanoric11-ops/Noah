@@ -327,7 +327,9 @@ def match_and_execute_offline(
             matched=True,
             reply=str(res.get("summary") or "Кофе-режим включён — экран и ПК не уснут."),
             action="offline_keep_awake_on",
-            hud={"badge": "☕", "title": "Не спать: ВКЛ", "text": "Экран и ПК бодрствуют"},
+            hud=({"badge": "☕", "title": "Не спать: ВКЛ", "text": "Кофе-режим активен"}
+                 if res.get("ok", True) else
+                 {"badge": "⚠", "title": "Не спать: ошибка", "text": str(res.get("error") or res.get("summary") or "Недоступно")}),
             ok=bool(res.get("ok", True)),
         )
 
@@ -342,7 +344,9 @@ def match_and_execute_offline(
             matched=True,
             reply=str(res.get("summary") or "Кофе-режим выключен."),
             action="offline_keep_awake_off",
-            hud={"badge": "🌙", "title": "Не спать: ВЫКЛ", "text": "Обычный режим сна"},
+            hud=({"badge": "🌙", "title": "Не спать: ВЫКЛ", "text": "Обычный режим сна"}
+                 if res.get("ok", True) else
+                 {"badge": "⚠", "title": "Не спать: ошибка", "text": str(res.get("error") or res.get("summary") or "Недоступно")}),
             ok=bool(res.get("ok", True)),
         )
 
