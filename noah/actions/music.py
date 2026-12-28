@@ -1,7 +1,7 @@
 """Действия Блока 2 (clean-room): музыкальные сервисы, диктовка и перевод экрана."""
 from __future__ import annotations
 
-from urllib.parse import quote_plus
+from urllib.parse import quote, quote_plus
 
 from noah.actions.registry import Action, register
 
@@ -54,8 +54,17 @@ def music_now_playing() -> str:
 def music_control(command: str = "play_pause", volume: int | None = None) -> str:
     """Управление воспроизведением музыки (play_pause, next, prev, stop, mute, volume)."""
     import math
+    from noah.media_control import normalize_media_command, send_media_command
+
     cmd_low = str(command or "play_pause").strip().lower()
     notes: list[str] = []
+    volume_only = cmd_low in ("volume_only", "громкость")
+    mute = cmd_low in ("mute", "тишина", "без звука")
+    if not (volume_only or mute or normalize_media_command(cmd_low)):
+        return "Ошибка управления музыкой: неизвестная медиа-команда."
+    if mute:
+        from noah.actions.system import set_volume
+        return set_volume(0)
 
     if volume is not None:
         try:
@@ -70,15 +79,9 @@ def music_control(command: str = "play_pause", volume: int | None = None) -> str
         from noah.actions.system import set_volume
         notes.append(set_volume(vol_int))
 
-    if cmd_low in ("mute", "тишина", "без звука"):
-        from noah.actions.system import set_volume
-        return set_volume(0)
-    if cmd_low in ("volume_only", "громкость"):
-        if volume is not None:
-            return " ".join(notes)
-        return "Укажите уровень громкости (0–100)."
+    if volume_only:
+        return " ".join(notes) if notes else "Укажите уровень громкости (0–100)."
 
-    from noah.media_control import send_media_command
     res = send_media_command(cmd_low)
     if not res.get("ok"):
         err = str(res.get("error") or "не удалось выполнить команду плеера")
@@ -102,7 +105,7 @@ def music_search_play(query: str = "", service: str = "yandex") -> str:
 
     svc_key = _SERVICE_ALIASES.get(str(service or "yandex").strip().lower(), "yandex")
     tmpl = _MUSIC_SERVICES[svc_key]
-    url = tmpl.format(q=quote_plus(q))
+    url = tmpl.format(q=quote(q, safe="") if svc_key == "spotify" else quote_plus(q))
 
     from noah.actions.system import open_url
     res = open_url(url)
@@ -191,7 +194,7 @@ register(Action(
         "properties": {
             "command": {
                 "type": "string",
-                "enum": ["play_pause", "next", "prev", "stop", "mute", "volume_only"],
+                "enum": ["play_pause", "play", "pause", "next", "prev", "stop", "mute", "volume_only"],
                 "description": "Команда плееру",
             },
             "volume": {
