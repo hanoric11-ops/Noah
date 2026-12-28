@@ -117,7 +117,8 @@ def _eligible_temp_files(path: Path, cutoff: float):
         with os.scandir(path) as entries:
             for entry in entries:
                 try:
-                    info = entry.stat(follow_symlinks=False)
+                    # Windows DirEntry.stat omits inode/device/link count.
+                    info = os.stat(entry.path, follow_symlinks=False)
                     if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_mtime < cutoff:
                         yield Path(entry.path), info
                 except OSError:
