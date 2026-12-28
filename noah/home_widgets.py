@@ -457,6 +457,11 @@ def collect_system_metrics(include_gpu: bool = True, include_disk: bool = True) 
     return metrics
 
 
+def invalidate_cleanup_summary() -> None:
+    with _CLEANUP_CACHE_LOCK:
+        _CLEANUP_CACHE.update(ts=0.0, data=None)
+
+
 def scan_cleanup_summary(max_age_days: int = 7, ttl_sec: float = 45.0, force: bool = False) -> dict:
     """Безопасный подсчёт временных файлов и crash-дампов без удаления."""
     now = time.monotonic()
@@ -471,31 +476,15 @@ def scan_cleanup_summary(max_age_days: int = 7, ttl_sec: float = 45.0, force: bo
             ):
                 return dict(cached)
 
-    try:
-        from noah.actions import cleanup as clmod  # noqa: PLC0415
-        temp_dirs = clmod._temp_dirs()
-        crash_dir = clmod._crash_dir()
-        dir_size_fn = clmod._dir_size
-    except Exception:
-        temp_dirs = []
-        crash_dir = ""
-        dir_size_fn = None
+    from noah.actions import cleanup as clmod
 
-    total_files = 0
-    total_bytes = 0
-    if callable(dir_size_fn):
-        for td in temp_dirs:
-            cnt, sz = dir_size_fn(td)
-            total_files += int(cnt)
-            total_bytes += int(sz)
-        c_cnt, c_sz = dir_size_fn(crash_dir) if crash_dir else (0, 0)
-        total_files += int(c_cnt)
-        total_bytes += int(c_sz)
-    else:
-        c_sz = 0
+    candidates = clmod.temp_cleanup_candidates(max_age_days)
+    total_files = sum(count for _, count, _ in candidates)
+    total_bytes = sum(size for _, _, size in candidates)
+    _, c_sz = clmod._dir_size(clmod._crash_dir())
 
     human = _fmt_bytes(total_bytes)
-    if total_bytes <= 0:
+    if total_files == 0:
         summary = "Временные каталоги чистые — удалять сейчас нечего."
     else:
         summary = f"Во временных папках: ~{human} ({total_files} файлов, старше {max_age_days} дн. можно очистить безопасно)."

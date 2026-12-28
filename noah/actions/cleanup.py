@@ -23,6 +23,7 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import time
 import zipfile
 from pathlib import Path
@@ -34,7 +35,7 @@ from noah.paths import app_data_dir, safe_zip_write
 def _temp_dirs() -> "list[str]":
     """Известные временные каталоги (platform-aware)."""
     dirs = []
-    env_tmp = os.environ.get("TEMP") or os.environ.get("TMP") or ""
+    env_tmp = os.environ.get("TMPDIR") or os.environ.get("TEMP") or os.environ.get("TMP") or ""
     if env_tmp and os.path.isdir(env_tmp):
         dirs.append(env_tmp)
     # Unix-стиль /tmp
@@ -98,33 +99,55 @@ def cleanup_status() -> str:
     return "Здоровье системы:\n" + "\n".join(lines)
 
 
+def _canonical_temp_dirs() -> list[Path]:
+    roots = []
+    for value in _temp_dirs():
+        try:
+            path = Path(value).resolve(strict=True)
+            if path.is_dir() and path != path.parent and path not in roots:
+                roots.append(path)
+        except (OSError, RuntimeError, ValueError):
+            continue
+    return roots
+
+
+def _eligible_temp_files(path: Path, cutoff: float):
+    """Yield only regular, old files directly inside the selected directory."""
+    try:
+        with os.scandir(path) as entries:
+            for entry in entries:
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                    if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_mtime < cutoff:
+                        yield Path(entry.path), info
+                except OSError:
+                    continue
+    except OSError:
+        return
+
+
+def temp_cleanup_candidates(max_age_days: int) -> list[tuple[Path, int, int]]:
+    cutoff = time.time() - max_age_days * 86400
+    results = []
+    for root in _canonical_temp_dirs():
+        count = size = 0
+        for _, info in _eligible_temp_files(root, cutoff):
+            count += 1
+            size += info.st_size
+        results.append((root, count, size))
+    return results
+
+
 def cleanup_report(max_age_days: int = 7) -> str:
     """Что можно очистить (safe, без удаления)."""
     max_age = max(1, int(max_age_days or 7))
-    now = time.time()
-    age_sec = max_age * 86400
     lines = [f"Очистка: устаревшие файлы (>{max_age} дн) в временных каталогах."]
-    total_files, total_size = 0, 0
-    for d in _temp_dirs():
-        cnt, sz, old_files = 0, 0, 0
-        try:
-            for entry in os.listdir(d):
-                fp = os.path.join(d, entry)
-                if not os.path.isfile(fp):
-                    continue
-                try:
-                    if now - os.path.getmtime(fp) > age_sec:
-                        old_files += 1
-                        sz += os.path.getsize(fp)
-                except OSError:
-                    continue
-        except OSError:
-            continue
-        cnt = old_files
-        if cnt:
-            lines.append(f"• {d}: {cnt} файлов, {_fmt(sz)}")
-            total_files += cnt
-            total_size += sz
+    total_files = total_size = 0
+    for path, count, size in temp_cleanup_candidates(max_age):
+        if count:
+            lines.append(f"• {path}: {count} файлов, {_fmt(size)}")
+            total_files += count
+            total_size += size
     cc, cs = _dir_size(_crash_dir())
     if cc:
         lines.append(f"• {_crash_dir()}: crash-отчётов {cc}, {_fmt(cs)}")
@@ -132,29 +155,21 @@ def cleanup_report(max_age_days: int = 7) -> str:
     return "\n".join(lines)
 
 
-def _safe_clean(path: str, max_age_sec: int, limit: int) -> tuple[int, int]:
-    """Удалить файлы в path старше max_age_sec, не более limit. (count, bytes)"""
-    removed, freed = 0, 0
-    now = time.time()
-    if not os.path.isdir(path):
-        return 0, 0
-    for entry in os.listdir(path):
+def _safe_clean(path: Path, max_age_sec: int, limit: int) -> tuple[int, int]:
+    removed = freed = 0
+    cutoff = time.time() - max_age_sec
+    for target, scanned in _eligible_temp_files(path, cutoff):
         if removed >= limit:
             break
-        fp = os.path.join(path, entry)
-        if not os.path.isfile(fp):
-            continue
         try:
-            if now - os.path.getmtime(fp) > max_age_sec:
-                try:
-                    sz = os.path.getsize(fp)
-                except OSError:
-                    sz = 0
-                os.remove(fp)
-                freed += sz
-                removed += 1
+            current = target.lstat()
+            if not os.path.samestat(scanned, current) or current.st_mtime >= cutoff or current.st_nlink != 1:
+                continue
+            target.unlink()
         except OSError:
             continue
+        freed += current.st_size
+        removed += 1
     return removed, freed
 
 
@@ -163,31 +178,36 @@ def cleanup_temp(max_age_days: int = 7, limit: int = 500, target: str = "") -> s
     max_age = max(1, int(max_age_days or 7))
     limit = max(1, min(int(limit or 500), 5000))
     max_age_sec = max_age * 86400
-    # если указан target — он должен быть временным каталогом
-    targets = []
+    roots = _canonical_temp_dirs()
+    targets = roots
     if str(target or "").strip():
-        t = str(target).strip()
-        allowed = set(_temp_dirs())
-        if not any(t == d or t.startswith(d + os.sep) for d in allowed):
-            return (f"Чистка: отмена — папка {t} не является временной "
-                    "(только known temp dirs допускаются).")
-        targets = [t]
-    else:
-        targets = _temp_dirs()
+        try:
+            selected = Path(str(target).strip()).resolve(strict=True)
+        except (OSError, RuntimeError, ValueError):
+            selected = None
+        if selected is None or not selected.is_dir() or not any(
+            selected == root or root in selected.parents for root in roots
+        ):
+            return "Чистка: отмена — папка не является временной."
+        targets = [selected]
     total_removed, total_freed = 0, 0
     for d in targets:
+        if total_removed >= limit:
+            break
         r, f = _safe_clean(d, max_age_sec, limit - total_removed)
         total_removed += r
         total_freed += f
     if total_removed == 0:
         return f"Чистка: в временных папках нет файлов старше {max_age} дн — ничего не удалено."
+    from noah.home_widgets import invalidate_cleanup_summary
+    invalidate_cleanup_summary()
     return (f"Чистка: удалено {total_removed} временных файлов (~{_fmt(total_freed)}) "
-            f"из {max_age} дн в: {', '.join(targets)}.")
+            f"из {max_age} дн в: {', '.join(map(str, targets))}.")
 
 
 def cleanup_crash(keep: int = 10) -> str:
     """Ротационная очистка crash-отчётов (confirm)."""
-    keep = max(0, min(int(keep or 10), 100))
+    keep = max(0, min(int(10 if keep is None else keep), 100))
     d = _crash_dir()
     if not os.path.isdir(d):
         return "Чистка crash: папки нет — ничего не удалено."
@@ -210,6 +230,8 @@ def cleanup_crash(keep: int = 10) -> str:
             pass
     if removed == 0:
         return f"Чистка crash: отчётов {len(files)} — лимит {keep}, ничего удалять не нужно."
+    from noah.home_widgets import invalidate_cleanup_summary
+    invalidate_cleanup_summary()
     return (f"Чистка crash: удалено {removed} старых отчётов (осталось {len(files) - removed}, лимит {keep}).")
 
 

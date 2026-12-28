@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 import types
@@ -97,6 +98,7 @@ def test_cleanup_scan_and_weather_cache(tmp_path, monkeypatch):
     sample_dir.mkdir()
     f1 = sample_dir / "old.tmp"
     f1.write_bytes(b"a" * 2048)
+    os.utime(f1, (time.time() - 10 * 86400,) * 2)
 
     from noah.actions import cleanup as clmod
     monkeypatch.setattr(clmod, "_temp_dirs", lambda: [str(sample_dir)])
