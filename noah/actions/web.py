@@ -10,9 +10,11 @@
 или основной мозг.
 """
 import html
+import math
 import re
 import threading
 import time
+from urllib.parse import quote
 
 # v0.34.0 (пункт 3/4: минимизация нагрузки на старт): requests импортируется
 # лениво через proxy — без него цепочка старта noah.core экономит ~60-90 мс.
@@ -359,20 +361,37 @@ def _city_candidates(name: str) -> list[str]:
     return out
 
 
+def _weather_number(value, *, low=None, high=None) -> float | None:
+    try:
+        if isinstance(value, bool):
+            return None
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number) or (low is not None and number < low) or (high is not None and number > high):
+        return None
+    return number
+
+
 def _geocode(city: str) -> dict | None:
     """Геокодер Open-Meteo: «Новосибирске» → координаты + каноническое имя."""
     for cand in _city_candidates(city)[:4]:
         try:
             g = requests.get(
                 "https://geocoding-api.open-meteo.com/v1/search",
-                params={"name": cand, "count": 1, "language": "ru", "format": "json"},
+                params={"name": cand, "count": 5, "language": "ru", "format": "json"},
                 headers={"User-Agent": USER_AGENT}, timeout=8)
             g.raise_for_status()
-            res = (g.json().get("results") or [None])[0]
+            results = g.json().get("results") or []
+            for res in results:
+                if not isinstance(res, dict):
+                    continue
+                lat = _weather_number(res.get("latitude"), low=-90, high=90)
+                lon = _weather_number(res.get("longitude"), low=-180, high=180)
+                if lat is not None and lon is not None and isinstance(res.get("name"), str) and res["name"].strip():
+                    return {**res, "latitude": lat, "longitude": lon}
         except Exception:
-            res = None
-        if res:
-            return res
+            continue
     return None
 
 
@@ -392,19 +411,23 @@ def _open_meteo_now(lat: float, lon: float) -> dict | None:
             params={"latitude": lat, "longitude": lon,
                     "current": "temperature_2m,apparent_temperature,"
                                "relative_humidity_2m,wind_speed_10m,weather_code",
-                    "timezone": "auto"},
+                    "timezone": "auto", "wind_speed_unit": "ms"},
             headers={"User-Agent": USER_AGENT}, timeout=OM_TIMEOUT)
         w.raise_for_status()
         cur = w.json().get("current") or {}
-        if "temperature_2m" not in cur:
+        if not isinstance(cur, dict):
             return None
+        temp = _weather_number(cur.get("temperature_2m"))
+        if temp is None:
+            return None
+        code = _weather_number(cur.get("weather_code"))
+        wind = _weather_number(cur.get("wind_speed_10m"), low=0)
         return {
-            "desc": WMO.get(int(cur.get("weather_code", -1)),
-                            "погода без особых явлений"),
-            "temp": cur.get("temperature_2m"),
-            "feels": cur.get("apparent_temperature"),
-            "hum": cur.get("relative_humidity_2m"),
-            "wind": f"{cur.get('wind_speed_10m')} м/с",
+            "desc": WMO.get(code, "погода без особых явлений"),
+            "temp": temp,
+            "feels": _weather_number(cur.get("apparent_temperature")),
+            "hum": _weather_number(cur.get("relative_humidity_2m"), low=0, high=100),
+            "wind": f"{wind:g} м/с" if wind is not None else "",
             "time": cur.get("time", "?"),
             "src": "Open-Meteo",
             "name": "",
@@ -425,14 +448,16 @@ def _wttr_now(query: str) -> dict | None:
     русский текст явления — второй шанс вместо ошибки.
     """
     try:
-        r = requests.get(f"https://wttr.in/{query}",
+        r = requests.get(f"https://wttr.in/{quote(query, safe=',')}",
                          params={"format": "j1", "lang": "ru"},
                          headers={"User-Agent": USER_AGENT}, timeout=12)
         r.raise_for_status()
         d = r.json()
         cur = (d.get("current_condition") or [None])[0] or {}
-        if not cur:
+        temp = _weather_number(cur.get("temp_C"))
+        if temp is None:
             return None
+        wind = _weather_number(cur.get("windspeedKmph"), low=0)
         ru = ((cur.get("lang_ru") or [{}])[0].get("value") or "").strip()
         en = ((cur.get("weatherDesc") or [{}])[0].get("value") or "").strip()
         try:
@@ -448,10 +473,10 @@ def _wttr_now(query: str) -> dict | None:
                  [{}])[0].get("value") or "").strip()
         return {
             "desc": (ru or code_ru or en or "погода без особых явлений").lower(),
-            "temp": cur.get("temp_C"),
-            "feels": cur.get("FeelsLikeC"),
-            "hum": cur.get("humidity"),
-            "wind": f"{cur.get('windspeedKmph')} км/ч",
+            "temp": temp,
+            "feels": _weather_number(cur.get("FeelsLikeC")),
+            "hum": _weather_number(cur.get("humidity"), low=0, high=100),
+            "wind": f"{wind:g} км/ч" if wind is not None else "",
             "time": cur.get("localObsDateTime") or "?",
             "src": "wttr.in",
             "name": area,
@@ -498,7 +523,7 @@ def get_weather(city: str = "") -> str:
                 from noah.supervisor import pop_recent_whitelist_block, format_whitelist_blocked_message
                 blk = pop_recent_whitelist_block(max_age_s=10.0)
                 if blk is not None:
-                    return format_whitelist_blocked_message(
+                    return "Ошибка: " + format_whitelist_blocked_message(
                         str(blk.get("service") or blk.get("host") or ""),
                         url=str(blk.get("url") or ""),
                         reason=str(blk.get("reason") or ""),
@@ -510,7 +535,7 @@ def get_weather(city: str = "") -> str:
         place = cur.get("name") or city
     else:
         place = ", ".join(dict.fromkeys(
-            x for x in (res.get("name"), res.get("admin1"), res.get("country")) if x))
+            x for x in (res.get("name"), res.get("admin1"), res.get("country")) if isinstance(x, str) and x))
         cur = _open_meteo_now(res["latitude"], res["longitude"])
         if cur is None:
             cur = _wttr_now(f"{res['latitude']},{res['longitude']}")
@@ -519,7 +544,7 @@ def get_weather(city: str = "") -> str:
                 from noah.supervisor import pop_recent_whitelist_block, format_whitelist_blocked_message
                 blk = pop_recent_whitelist_block(max_age_s=10.0)
                 if blk is not None:
-                    return format_whitelist_blocked_message(
+                    return "Ошибка: " + format_whitelist_blocked_message(
                         str(blk.get("service") or blk.get("host") or ""),
                         url=str(blk.get("url") or ""),
                         reason=str(blk.get("reason") or ""),
@@ -531,13 +556,20 @@ def get_weather(city: str = "") -> str:
                     "и попробуйте ещё раз.")
     stamp = str(cur.get("time") or "").strip()
     when = f" (местное время {stamp})" if stamp and stamp != "?" else ""
-    return (
-        f"Погода сейчас — {place}{when}:\n"
-        f"- {cur['desc']}, температура {cur['temp']}°C, "
-        f"ощущается как {cur['feels']}°C\n"
-        f"- влажность {cur['hum']}%, ветер {cur['wind']}\n"
-        f"(источник: {cur['src']}, бесплатный, без ключей; "
-        "в запросе ушло только название города)")
+    details = [f"{cur['desc']}, температура {cur['temp']:g}°C"]
+    if cur.get("feels") is not None:
+        details.append(f"ощущается как {cur['feels']:g}°C")
+    extra = []
+    if cur.get("hum") is not None:
+        extra.append(f"влажность {cur['hum']:g}%")
+    if cur.get("wind"):
+        extra.append(f"ветер {cur['wind']}")
+    lines = [f"Погода сейчас — {place}{when}:", "- " + ", ".join(details)]
+    if extra:
+        lines.append("- " + ", ".join(extra))
+    lines.append(f"(источник: {cur['src']}, без ключей; запрос содержит город или его координаты)")
+    return "\n".join(lines)
+
 
 
 register(Action(
