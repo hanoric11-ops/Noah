@@ -114,3 +114,38 @@ def test_lan_upload_can_claim_last_slot_while_desktop_is_copying(shelf, tmp_path
     assert mobile.read_bytes() == b'phone'
     assert remote.save_share_bytes(mobile, b'other', exclusive=False, limit=1)[0] == 200
     assert mobile.read_bytes() == b'other'
+
+
+@pytest.mark.parametrize('failure_stage', ['write', 'close'])
+def test_failed_qr_upload_does_not_leave_partial_file(shelf, monkeypatch, failure_stage):
+    target = shelf / 'phone.txt'
+    original_open = Path.open
+
+    class InterruptedUpload:
+        def __enter__(self):
+            return self
+
+        def write(self, data):
+            self.stream.write(data[:1])
+            if failure_stage == 'write':
+                raise OSError('interrupted write')
+
+        def __exit__(self, *_):
+            self.stream.close()
+            if failure_stage == 'close':
+                raise OSError('interrupted close')
+
+    def interrupted_open(path, mode='r', *args, **kwargs):
+        stream = original_open(path, mode, *args, **kwargs)
+        if path == target and mode == 'xb':
+            interrupted = InterruptedUpload()
+            interrupted.stream = stream
+            return interrupted
+        return stream
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, 'open', interrupted_open)
+        assert remote.save_share_bytes(target, b'data', exclusive=True, limit=1)[0] == 500
+    assert not target.exists()
+    assert remote.save_share_bytes(target, b'data', exclusive=True, limit=1)[0] == 200
+    assert target.read_bytes() == b'data'
