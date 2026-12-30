@@ -37,3 +37,29 @@ def test_clear_reports_partial_failure_and_lists_remaining_file(shelf, monkeypat
     assert result['removed'] == 1
     assert result['errors'] == ['file is busy']
     assert [item['name'] for item in result['shelf']] == ['keep.txt']
+
+
+def test_stage_leaves_old_file_visible_until_copy_succeeds(shelf, tmp_path, monkeypatch):
+    import shutil
+
+    source = tmp_path / 'report.txt'
+    source.write_bytes(b'complete replacement')
+    old = shelf / source.name
+    old.write_bytes(b'previous version')
+    copy = shutil.copy2
+
+    def interrupted_copy(src, destination):
+        Path(destination).write_bytes(b'partial')
+        assert old.read_bytes() == b'previous version'
+        assert [item['name'] for item in remote.list_shared_files()] == [source.name]
+        raise OSError('interrupted copy')
+
+    monkeypatch.setattr(shutil, 'copy2', interrupted_copy)
+    assert not remote.stage_file_to_share(source)['ok']
+    assert list(shelf.iterdir()) == [old]
+    assert old.read_bytes() == b'previous version'
+
+    monkeypatch.setattr(shutil, 'copy2', copy)
+    assert remote.stage_file_to_share(source)['ok']
+    assert old.read_bytes() == source.read_bytes()
+    assert list(shelf.iterdir()) == [old]
