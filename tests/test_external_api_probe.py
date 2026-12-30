@@ -21,6 +21,9 @@ def api():
 
         def do_GET(self):
             events.append((self.path, self.headers.get('Authorization')))
+            if self.headers.get('Authorization') == 'Bearer revoked-test-key':
+                self.send_error(401)
+                return
             if self.path == '/redirect/v1/models':
                 self.send_response(302)
                 self.send_header('Location', '/v1/models')
@@ -31,6 +34,9 @@ def api():
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             events.append((self.path, self.headers.get('Authorization'), body['model']))
+            if body['model'] == 'restricted-model':
+                self.send_error(403)
+                return
             if body.get('stream'):
                 done = b'' if self.path.startswith('/truncated/') else b'data: [DONE]\n\n'
                 self.reply(b'data: {"choices":[{"delta":{"content":"READY"}}]}\n\n' + done,
@@ -70,3 +76,15 @@ def test_probe_refuses_cleartext_and_does_not_follow_redirect(api):
         check(base + '/redirect/v1', 'test-model', 'test-key', timeout=3, allow_loopback=True)
     assert caught.value.code == 302
     assert events == [('/redirect/v1/models', 'Bearer test-key')]
+
+
+def test_negative_probes_only_pass_for_expected_status(api):
+    base, _ = api
+    options = {'timeout': 3, 'allow_loopback': True}
+    assert check(base + '/v1', 'test-model', 'revoked-test-key', expect='key-denied', **options) == 401
+    assert check(base + '/v1', 'restricted-model', 'test-key', expect='model-denied', **options) == 403
+    with pytest.raises(ValueError, match='unexpectedly succeeded'):
+        check(base + '/v1', 'test-model', 'test-key', expect='key-denied', **options)
+    with pytest.raises(HTTPError) as caught:
+        check(base + '/redirect/v1', 'test-model', 'test-key', expect='key-denied', **options)
+    assert caught.value.code == 302
