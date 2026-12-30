@@ -378,7 +378,7 @@ def save_share_chunk(
     max_bytes: int = 25 * 1024 * 1024,
     mobile_scope: str = "",
 ) -> dict[str, Any]:
-    from noah.remote_share import _safe_share_name, _share_dir, list_shared_files, MAX_SHARE_FILES
+    from noah.remote_share import _safe_share_name, _share_dir, save_share_bytes, MAX_SHARE_FILES
 
     ok_name, clean_name, err = _safe_share_name(name)
     if not ok_name:
@@ -431,19 +431,9 @@ def save_share_chunk(
     if len(full) > max_bytes:
         return {"ok": False, "message": "Файл больше 25 МБ."}
 
-    if len(list_shared_files(skip_links=bool(mobile_scope))) >= MAX_SHARE_FILES:
-        return {"ok": False, "message": f"Лимит папки обмена ({MAX_SHARE_FILES} файлов)."}
-    target = _share_dir() / clean_name
-    if mobile_scope:
-        try:
-            with target.open("xb") as stream:
-                stream.write(full)
-        except FileExistsError:
-            return {"ok": False, "message": "Файл с таким именем уже существует."}
-        except OSError:
-            return {"ok": False, "message": "Не удалось сохранить файл."}
-    else:
-        target.write_bytes(full)
+    _, error = save_share_bytes(_share_dir() / clean_name, full, exclusive=bool(mobile_scope), limit=MAX_SHARE_FILES)
+    if error:
+        return {"ok": False, "message": error}
     return {
         "ok": True,
         "partial": False,

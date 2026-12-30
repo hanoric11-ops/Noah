@@ -71,6 +71,9 @@ from noah.remote_share import (
     _FORBIDDEN_STAGE_NAMES,
     _WIN_RESERVED_NAMES,
     _share_dir,
+    _SHARE_WRITE_LOCK,
+    shelf_at_capacity,
+    save_share_bytes,
     _safe_share_name,
     list_shared_files as _list_shared_files,
 )
@@ -272,9 +275,6 @@ def save_office_document(raw_path: str, *, rows: list | None = None, text: str |
         return {"ok": False, "message": f"Ошибка записи {p.name}: {type(exc).__name__}."}
 
 
-_SHELF_STAGE_LOCK = threading.Lock()
-
-
 def stage_file_to_share(src_path: str | Path) -> dict:
     """Безопасно положить локальный файл на полку PairDrop (data/share/)."""
     import shutil as _shutil
@@ -301,15 +301,10 @@ def stage_file_to_share(src_path: str | Path) -> dict:
     sdir = _share_dir()
     dest = sdir / clean_name
 
-    def at_capacity() -> bool:
-        return not dest.is_file() and sum(
-            p.is_file() and not p.name.startswith(".") for p in sdir.iterdir()
-        ) >= MAX_SHARE_FILES
-
     full = {"ok": False, "error": f"Полка обмена заполнена (лимит {MAX_SHARE_FILES} файлов)."}
     temporary = None
     try:
-        if at_capacity():
+        if shelf_at_capacity(dest, MAX_SHARE_FILES):
             return full
         if src != dest:
             with NamedTemporaryFile(dir=sdir, prefix=".stage-", delete=False) as stream:
@@ -318,8 +313,8 @@ def stage_file_to_share(src_path: str | Path) -> dict:
             sz = temporary.stat().st_size
             if sz > MAX_SHARE_BYTES:
                 return {"ok": False, "error": f"Файл «{src.name}» больше лимита {MAX_SHARE_BYTES // (1024 * 1024)} МБ."}
-            with _SHELF_STAGE_LOCK:
-                if at_capacity():
+            with _SHARE_WRITE_LOCK:
+                if shelf_at_capacity(dest, MAX_SHARE_FILES):
                     return full
                 temporary.replace(dest)
                 temporary = None
@@ -3972,9 +3967,6 @@ class _Handler(BaseHTTPRequestHandler):
             if not ok_name:
                 self._json(400, {"ok": False, "message": err})
                 return
-            if len(list_shared_files(skip_links=bool(getattr(self, "_paired_mobile_token", "")))) >= MAX_SHARE_FILES:
-                self._json(400, {"ok": False, "message": f"Лимит папки обмена ({MAX_SHARE_FILES} файлов)."})
-                return
             if "content_b64" in body and body.get("content_b64") is not None:
                 try:
                     raw = base64.b64decode(str(body.get("content_b64") or ""), validate=True)
@@ -3989,22 +3981,14 @@ class _Handler(BaseHTTPRequestHandler):
             if len(raw) > MAX_SHARE_BYTES:
                 self._json(413, {"ok": False, "message": "Файл больше 25 МБ."})
                 return
-            target = _share_dir() / clean_name
-            if getattr(self, "_paired_mobile_token", ""):
-                if len(raw) > 360 * 1024:
-                    self._json(413, {"ok": False, "message": "Лимит QR-сессии: 360 КБ на файл."})
-                    return
-                try:
-                    with target.open("xb") as stream:
-                        stream.write(raw)
-                except FileExistsError:
-                    self._json(409, {"ok": False, "message": "Файл с таким именем уже существует."})
-                    return
-                except OSError:
-                    self._json(500, {"ok": False, "message": "Не удалось сохранить файл."})
-                    return
-            else:
-                target.write_bytes(raw)
+            mobile = bool(getattr(self, "_paired_mobile_token", ""))
+            if mobile and len(raw) > 360 * 1024:
+                self._json(413, {"ok": False, "message": "Лимит QR-сессии: 360 КБ на файл."})
+                return
+            status, error = save_share_bytes(_share_dir() / clean_name, raw, exclusive=mobile, limit=MAX_SHARE_FILES)
+            if error:
+                self._json(status, {"ok": False, "message": error})
+                return
             self._json(200, {
                 "ok": True,
                 "name": clean_name,
