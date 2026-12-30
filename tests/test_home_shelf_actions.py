@@ -63,3 +63,32 @@ def test_stage_leaves_old_file_visible_until_copy_succeeds(shelf, tmp_path, monk
     assert remote.stage_file_to_share(source)['ok']
     assert old.read_bytes() == source.read_bytes()
     assert list(shelf.iterdir()) == [old]
+
+
+def test_concurrent_staging_respects_capacity_and_allows_replacement(shelf, tmp_path, monkeypatch):
+    import shutil
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    monkeypatch.setattr(remote, 'MAX_SHARE_FILES', 1)
+    copy = shutil.copy2
+    copies_ready = Barrier(2)
+
+    def simultaneous_copy(src, dest):
+        copy(src, dest)
+        copies_ready.wait(timeout=5)
+
+    sources = [tmp_path / name for name in ('first.txt', 'second.txt')]
+    for source in sources:
+        source.write_bytes(b'original')
+    monkeypatch.setattr(shutil, 'copy2', simultaneous_copy)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(remote.stage_file_to_share, sources))
+    assert sum(result['ok'] for result in results) == 1
+    winner = next(source for source, result in zip(sources, results) if result['ok'])
+    assert list(shelf.iterdir()) == [shelf / winner.name]
+
+    monkeypatch.setattr(shutil, 'copy2', copy)
+    winner.write_bytes(b'replacement')
+    assert remote.stage_file_to_share(winner)['ok']
+    assert (shelf / winner.name).read_bytes() == b'replacement'
