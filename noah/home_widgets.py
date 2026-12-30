@@ -29,6 +29,10 @@ _MAX_NOTES = 120
 _MAX_PARKED = 40
 _MAX_TITLE_LEN = 240
 
+# Desktop, chat and the mobile deck construct independent store instances.
+# Serialize their read-modify-write operations within the core process.
+_WIDGETS_IO_LOCK = threading.Lock()
+
 
 _CLEANUP_CACHE_LOCK = threading.Lock()
 _CLEANUP_CACHE: dict[str, object] = {"ts": 0.0, "data": None}
@@ -72,7 +76,7 @@ class HomeWidgetsStore:
         self._profile = _sanitize_profile(profile)
         fname = "home_widgets.json" if self._profile == "default" else f"home_widgets_{self._profile}.json"
         self._path = self._dir / fname
-        self._lock = threading.Lock()
+        self._lock = _WIDGETS_IO_LOCK
 
     @property
     def path(self) -> Path:
@@ -87,10 +91,15 @@ class HomeWidgetsStore:
             return {"version": 1, "tasks": [], "notes": [], "parked": []}
         if not isinstance(raw, dict):
             return {"version": 1, "tasks": [], "notes": [], "parked": []}
-        tasks = [t for t in (raw.get("tasks") or []) if isinstance(t, dict) and t.get("title")]
-        notes = [n for n in (raw.get("notes") or []) if isinstance(n, dict) and n.get("text")]
-        parked = [p for p in (raw.get("parked") or []) if isinstance(p, dict) and p.get("title")]
-        return {"version": 1, "tasks": tasks[:_MAX_TASKS], "notes": notes[:_MAX_NOTES], "parked": parked[:_MAX_PARKED]}
+        def read_list(key: str, required: str, limit: int) -> list[dict]:
+            values = raw.get(key)
+            if not isinstance(values, list):
+                return []
+            return [value for value in values if isinstance(value, dict) and value.get(required)][:limit]
+
+        return {"version": 1, "tasks": read_list("tasks", "title", _MAX_TASKS),
+                "notes": read_list("notes", "text", _MAX_NOTES),
+                "parked": read_list("parked", "title", _MAX_PARKED)}
 
     def _save_unlocked(self, data: dict) -> None:
         from noah.atomic_io import atomic_write_json
@@ -275,8 +284,6 @@ class HomeWidgetsStore:
                     if it.get("status", "parked") == "parked":
                         target = it
                         break
-                if target is None and parked:
-                    target = parked[0]
             if target is None:
                 return {"ok": False, "error": "Отложенных задач пока нет.", **self._build_snapshot(data)}
             target["status"] = "resumed"
@@ -325,27 +332,25 @@ class HomeWidgetsStore:
     def rename_profile(cls, data_dir: Path | str | None, old: str, new: str) -> bool:
         src = cls.profile_path(data_dir, old)
         dst = cls.profile_path(data_dir, new)
-        if src == dst or not src.is_file():
-            return False
-        try:
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            if dst.is_file():
-                dst.unlink()
-            src.replace(dst)
-            return True
-        except Exception:
-            return False
+        with _WIDGETS_IO_LOCK:
+            if src == dst or not src.is_file() or dst.exists():
+                return False
+            try:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                src.replace(dst)
+                return True
+            except OSError:
+                return False
 
     @classmethod
     def delete_profile(cls, data_dir: Path | str | None, name: str) -> bool:
         p = cls.profile_path(data_dir, name)
-        if not p.is_file():
-            return False
-        try:
-            p.unlink()
-            return True
-        except Exception:
-            return False
+        with _WIDGETS_IO_LOCK:
+            try:
+                p.unlink()
+                return True
+            except OSError:
+                return False
 
 
 def _safe_metric_float(val: object, default: float | None = 0.0) -> float | None:

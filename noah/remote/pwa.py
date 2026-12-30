@@ -195,25 +195,25 @@ def execute_remote_deck_action(
         act = str(body.get("action") or "snapshot").strip().lower()
         if act == "task_add":
             r = store.add_task(str(body.get("title") or ""))
-            return (200 if r.get("ok") else 400), {**r, "home": store.snapshot()}
+            return (200 if r.get("ok") else 400), {**r, "home": store._build_snapshot(r)}
         if act == "task_toggle":
             r = store.toggle_task(str(body.get("id") or ""))
-            return (200 if r.get("ok") else 404), {**r, "home": store.snapshot()}
+            return (200 if r.get("ok") else 404), {**r, "home": store._build_snapshot(r)}
         if act == "task_delete":
             r = store.delete_task(str(body.get("id") or ""))
-            return (200 if r.get("ok") else 404), {**r, "home": store.snapshot()}
+            return (200 if r.get("ok") else 404), {**r, "home": store._build_snapshot(r)}
         if act == "tasks_clear_done":
             r = store.clear_done_tasks()
-            return 200, {**r, "home": store.snapshot()}
+            return 200, {**r, "home": store._build_snapshot(r)}
         if act == "note_add":
             r = store.add_note(str(body.get("text") or ""), category=str(body.get("category") or "note"))
-            return (200 if r.get("ok") else 400), {**r, "home": store.snapshot()}
+            return (200 if r.get("ok") else 400), {**r, "home": store._build_snapshot(r)}
         if act == "note_toggle":
             r = store.toggle_note(str(body.get("id") or ""))
-            return (200 if r.get("ok") else 404), {**r, "home": store.snapshot()}
+            return (200 if r.get("ok") else 404), {**r, "home": store._build_snapshot(r)}
         if act == "note_delete":
             r = store.delete_note(str(body.get("id") or ""))
-            return (200 if r.get("ok") else 404), {**r, "home": store.snapshot()}
+            return (200 if r.get("ok") else 404), {**r, "home": store._build_snapshot(r)}
         return 200, {"ok": True, "home": store.snapshot()}
 
     if path == "/api/workflows/run":
