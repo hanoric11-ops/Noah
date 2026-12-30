@@ -30,7 +30,13 @@ def handle_home_shelf(message: dict, act: str, *, path_class: Any) -> dict | Non
             elif isinstance(raw_paths, (str, Path)):
                 raw_paths = [raw_paths]
             added, errors = [], []
+            if not isinstance(raw_paths, (list, tuple)):
+                raw_paths = []
+                errors.append("Ожидался список путей к файлам")
             for p in raw_paths:
+                if not isinstance(p, (str, Path)) or not str(p).strip():
+                    errors.append("Некорректный путь к файлу")
+                    continue
                 sr = stage_file_to_share(p)
                 if sr.get("ok"):
                     added.append(sr)
@@ -54,10 +60,15 @@ def handle_home_shelf(message: dict, act: str, *, path_class: Any) -> dict | Non
         if name:
             r = remove_shared_file(name)
             return {"ok": bool(r.get("ok")), "action": act, **r, "shelf": _host_shelf()}
-        removed = 0
+        removed, errors = 0, []
         for it in list_shared_files():
-            if remove_shared_file(str(it.get("name") or "")).get("ok"):
+            filename = str(it.get("name") or "")
+            result = remove_shared_file(filename)
+            if result.get("ok"):
                 removed += 1
-        return {"ok": True, "action": act, "removed": removed, "shelf": _host_shelf()}
+            else:
+                errors.append(str(result.get("error") or filename))
+        return {"ok": not errors, "action": act, "removed": removed, "errors": errors,
+                "shelf": _host_shelf()}
 
     return None

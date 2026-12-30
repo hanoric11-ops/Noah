@@ -1,0 +1,39 @@
+from pathlib import Path
+
+import pytest
+
+from noah import remote
+from noah.core_home_shelf import handle_home_shelf
+
+
+@pytest.fixture
+def shelf(tmp_path, monkeypatch):
+    directory = tmp_path / 'share'
+    directory.mkdir()
+    monkeypatch.setattr(remote, '_share_dir', lambda: directory)
+    return directory
+
+
+def test_add_rejects_invalid_path_collection(shelf):
+    for paths in (42, {'report.txt': True}, [None, 7]):
+        result = handle_home_shelf({'paths': paths}, 'shelf_add', path_class=Path)
+        assert not result['ok'] and result['errors']
+        assert result['added'] == result['shelf'] == []
+
+
+def test_clear_reports_partial_failure_and_lists_remaining_file(shelf, monkeypatch):
+    for name in ('keep.txt', 'remove.txt'):
+        (shelf / name).write_text(name, encoding='utf-8')
+    remove = remote.remove_shared_file
+
+    def remove_with_failure(name):
+        if name == 'keep.txt':
+            return {'ok': False, 'error': 'file is busy'}
+        return remove(name)
+
+    monkeypatch.setattr(remote, 'remove_shared_file', remove_with_failure)
+    result = handle_home_shelf({}, 'shelf_clear', path_class=Path)
+    assert not result['ok']
+    assert result['removed'] == 1
+    assert result['errors'] == ['file is busy']
+    assert [item['name'] for item in result['shelf']] == ['keep.txt']
