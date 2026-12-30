@@ -272,6 +272,9 @@ def save_office_document(raw_path: str, *, rows: list | None = None, text: str |
         return {"ok": False, "message": f"Ошибка записи {p.name}: {type(exc).__name__}."}
 
 
+_SHELF_STAGE_LOCK = threading.Lock()
+
+
 def stage_file_to_share(src_path: str | Path) -> dict:
     """Безопасно положить локальный файл на полку PairDrop (data/share/)."""
     import shutil as _shutil
@@ -296,13 +299,18 @@ def stage_file_to_share(src_path: str | Path) -> dict:
         return {"ok": False, "error": f"Файл «{src.name}» больше лимита {MAX_SHARE_BYTES // (1024 * 1024)} МБ."}
 
     sdir = _share_dir()
-    existing = [p for p in sdir.iterdir() if p.is_file() and not p.name.startswith(".")]
-    if len(existing) >= MAX_SHARE_FILES:
-        return {"ok": False, "error": f"Полка обмена заполнена (лимит {MAX_SHARE_FILES} файлов)."}
-
     dest = sdir / clean_name
+
+    def at_capacity() -> bool:
+        return not dest.is_file() and sum(
+            p.is_file() and not p.name.startswith(".") for p in sdir.iterdir()
+        ) >= MAX_SHARE_FILES
+
+    full = {"ok": False, "error": f"Полка обмена заполнена (лимит {MAX_SHARE_FILES} файлов)."}
     temporary = None
     try:
+        if at_capacity():
+            return full
         if src != dest:
             with NamedTemporaryFile(dir=sdir, prefix=".stage-", delete=False) as stream:
                 temporary = Path(stream.name)
@@ -310,8 +318,11 @@ def stage_file_to_share(src_path: str | Path) -> dict:
             sz = temporary.stat().st_size
             if sz > MAX_SHARE_BYTES:
                 return {"ok": False, "error": f"Файл «{src.name}» больше лимита {MAX_SHARE_BYTES // (1024 * 1024)} МБ."}
-            temporary.replace(dest)
-            temporary = None
+            with _SHELF_STAGE_LOCK:
+                if at_capacity():
+                    return full
+                temporary.replace(dest)
+                temporary = None
     except OSError as exc:
         return {"ok": False, "error": f"Не удалось поместить файл на полку: {exc}"}
     finally:
