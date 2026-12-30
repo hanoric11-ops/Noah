@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import threading
 from pathlib import Path
 
 from noah.paths import app_data_dir
@@ -18,6 +19,45 @@ _WIN_RESERVED_NAMES = frozenset(
     | {f"COM{i}" for i in range(1, 10)}
     | {f"LPT{i}" for i in range(1, 10)}
 )
+
+
+_SHARE_WRITE_LOCK = threading.Lock()
+
+
+def shelf_at_capacity(target: Path, limit: int) -> bool:
+    return not target.is_file() and sum(
+        entry.is_file() and not entry.name.startswith(".") for entry in target.parent.iterdir()
+    ) >= limit
+
+
+def save_share_bytes(target: Path, data: bytes, *, exclusive: bool, limit: int) -> tuple[int, str]:
+    """Serialize capacity checks with desktop staging and other LAN uploads."""
+    from tempfile import NamedTemporaryFile
+
+    with _SHARE_WRITE_LOCK:
+        try:
+            if exclusive and (target.exists() or target.is_symlink()):
+                raise FileExistsError(target)
+            if shelf_at_capacity(target, limit):
+                return 400, f"Лимит папки обмена ({limit} файлов)."
+            if exclusive:
+                with target.open("xb") as stream:
+                    stream.write(data)
+            else:
+                temporary = None
+                try:
+                    with NamedTemporaryFile(dir=target.parent, prefix=".upload-", delete=False) as stream:
+                        temporary = Path(stream.name)
+                        stream.write(data)
+                    temporary.replace(target)
+                finally:
+                    if temporary is not None:
+                        temporary.unlink(missing_ok=True)
+        except FileExistsError:
+            return 409, "Файл с таким именем уже существует."
+        except OSError:
+            return 500, "Не удалось сохранить файл."
+    return 200, ""
 
 
 def _share_dir() -> Path:

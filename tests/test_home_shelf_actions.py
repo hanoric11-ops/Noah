@@ -92,3 +92,25 @@ def test_concurrent_staging_respects_capacity_and_allows_replacement(shelf, tmp_
     winner.write_bytes(b'replacement')
     assert remote.stage_file_to_share(winner)['ok']
     assert (shelf / winner.name).read_bytes() == b'replacement'
+
+
+def test_lan_upload_can_claim_last_slot_while_desktop_is_copying(shelf, tmp_path, monkeypatch):
+    import shutil
+
+    monkeypatch.setattr(remote, 'MAX_SHARE_FILES', 1)
+    source = tmp_path / 'desktop.txt'
+    source.write_bytes(b'desktop')
+    mobile = shelf / 'phone.txt'
+    copy = shutil.copy2
+
+    def upload_during_copy(src, dst):
+        copy(src, dst)
+        assert remote.save_share_bytes(mobile, b'phone', exclusive=True, limit=1)[0] == 200
+
+    monkeypatch.setattr(shutil, 'copy2', upload_during_copy)
+    assert not remote.stage_file_to_share(source)['ok']
+    assert list(shelf.iterdir()) == [mobile]
+    assert remote.save_share_bytes(mobile, b'other', exclusive=True, limit=1)[0] == 409
+    assert mobile.read_bytes() == b'phone'
+    assert remote.save_share_bytes(mobile, b'other', exclusive=False, limit=1)[0] == 200
+    assert mobile.read_bytes() == b'other'
