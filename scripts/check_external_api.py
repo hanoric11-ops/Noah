@@ -18,7 +18,7 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def check(base_url: str, model: str, key: str, *, timeout: float, allow_loopback=False):
+def check(base_url: str, model: str, key: str, *, timeout: float, allow_loopback=False, expect="success"):
     url = urlsplit(base_url)
     if (url.scheme != 'https' and not (allow_loopback and url.scheme == 'http' and
                                       url.hostname in {'localhost', '127.0.0.1', '::1'})):
@@ -37,11 +37,26 @@ def check(base_url: str, model: str, key: str, *, timeout: float, allow_loopback
             data = json.dumps(body).encode()
         return opener.open(Request(base + path, data=data, headers=headers), timeout=timeout)
 
+    body = {'model': model, 'messages': [{'role': 'user', 'content': 'Reply with the single word READY.'}]}
+    if expect != 'success':
+        path, payload, expected_status = {
+            'key-denied': ('/models', None, 401),
+            'model-denied': ('/chat/completions', body, 403),
+        }[expect]
+        try:
+            with request(path, payload):
+                pass
+        except HTTPError as exc:
+            with exc:
+                if exc.code == expected_status:
+                    return expected_status
+            raise
+        raise ValueError('Request unexpectedly succeeded.')
+
     with request('/models') as response:
         models = json.load(response)['data']
     if not any(item['id'] == model for item in models):
         raise ValueError('Requested model is not listed for this key.')
-    body = {'model': model, 'messages': [{'role': 'user', 'content': 'Reply with the single word READY.'}]}
     with request('/chat/completions', body) as response:
         content = json.load(response)['choices'][0]['message']['content']
     if not isinstance(content, str) or not content.strip():
@@ -79,18 +94,22 @@ def main():
     parser.add_argument('model')
     parser.add_argument('--timeout', type=float, default=90)
     parser.add_argument('--allow-loopback', action='store_true')
+    parser.add_argument('--expect', choices=('success', 'key-denied', 'model-denied'), default='success')
     args = parser.parse_args()
     key = os.environ.get('NOAH_API_KEY') or getpass.getpass('Noah API key: ')
     try:
         elapsed = check(args.base_url, args.model, key, timeout=args.timeout,
-                        allow_loopback=args.allow_loopback)
+                        allow_loopback=args.allow_loopback, expect=args.expect)
     except HTTPError as exc:
         print(f'API check failed: HTTP {exc.code}.', file=sys.stderr)
         return 1
     except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
         print('API check failed: connection or invalid API response.', file=sys.stderr)
         return 1
-    print(f'PASS: model catalog, chat completion and SSE. First SSE text: {elapsed} ms.')
+    if args.expect == 'success':
+        print(f'PASS: model catalog, chat completion and SSE. First SSE text: {elapsed} ms.')
+    else:
+        print(f'PASS: {args.expect} returned HTTP {elapsed}.')
     return 0
 
 
