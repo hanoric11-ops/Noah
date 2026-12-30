@@ -41,8 +41,17 @@ def save_share_bytes(target: Path, data: bytes, *, exclusive: bool, limit: int) 
             if shelf_at_capacity(target, limit):
                 return 400, f"Лимит папки обмена ({limit} файлов)."
             if exclusive:
-                with target.open("xb") as stream:
-                    stream.write(data)
+                stream = target.open("xb")
+                try:
+                    with stream:
+                        stream.write(data)
+                except OSError:
+                    # Only remove the entry if our exclusive open succeeded.
+                    try:
+                        target.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    raise
             else:
                 temporary = None
                 try:
