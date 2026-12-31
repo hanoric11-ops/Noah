@@ -333,13 +333,20 @@ def test_privacy_pause_stops_and_restores_capture_settings(monkeypatch):
         cfg_module = method_globals["cfgmod"]
         journal_module = method_globals["journal"]
         monkeypatch.setattr(cfg_module, "load", lambda: copy.deepcopy(state))
+        fail_save = False
+
         def _save(value):
+            if fail_save:
+                raise OSError("disk unavailable")
             state.clear()
             state.update(copy.deepcopy(value))
         monkeypatch.setattr(cfg_module, "save", _save)
         monkeypatch.setattr(journal_module, "log", lambda *a, **k: None)
         monkeypatch.setattr(journal_module, "error", lambda *a, **k: None)
 
+        warnings = []
+        monkeypatch.setitem(method_globals, "QMessageBox",
+                            SimpleNamespace(warning=lambda *args: warnings.append(args)))
         calls = []
         class _Bus:
             def send(self, payload):
@@ -355,11 +362,25 @@ def test_privacy_pause_stops_and_restores_capture_settings(monkeypatch):
             _refresh_access_overview=lambda: None,
             _listener=None,
         )
+        fail_save = True
+        mod.Panel._toggle_privacy_pause(panel)
+        assert panel._privacy_pause_snapshot is None
+        assert state["voice"]["wake_enabled"] is True
+        assert not calls
+        fail_save = False
         mod.Panel._toggle_privacy_pause(panel)
         assert state["voice"]["wake_enabled"] is False
         assert state["ui"]["voice_input"] is False
         assert state["screensense"]["enabled"] is False
         assert panel._privacy_pause_btn.text == "Возобновить микрофон и экран"
+        paused_calls = list(calls)
+        fail_save = True
+        mod.Panel._toggle_privacy_pause(panel)
+        assert panel._privacy_pause_snapshot == state["privacy"]["pause_restore"]
+        assert state["voice"]["wake_enabled"] is False
+        assert calls == paused_calls
+        assert len(warnings) == 2
+        fail_save = False
         mod.Panel._toggle_privacy_pause(panel)
         assert state["voice"]["wake_enabled"] is True
         assert state["ui"]["voice_input"] is True

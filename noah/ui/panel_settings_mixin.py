@@ -709,12 +709,12 @@ class _PanelSettingsMixin:
                 voice_cfg = cfg.get("voice") or {}
                 ui_cfg = cfg.get("ui") or {}
                 screen_cfg = cfg.get("screensense") or {}
-                self._privacy_pause_snapshot = {
+                next_snapshot = {
                     "wake_enabled": bool(voice_cfg.get("wake_enabled", True)),
                     "voice_input": bool(ui_cfg.get("voice_input", False)),
                     "screen_enabled": bool(screen_cfg.get("enabled", True)),
                 }
-                privacy_cfg["pause_restore"] = dict(self._privacy_pause_snapshot)
+                privacy_cfg["pause_restore"] = dict(next_snapshot)
                 cfg.setdefault("voice", {})["wake_enabled"] = False
                 cfg.setdefault("ui", {})["voice_input"] = False
                 cfg.setdefault("screensense", {})["enabled"] = False
@@ -725,9 +725,10 @@ class _PanelSettingsMixin:
                 cfg.setdefault("voice", {})["wake_enabled"] = snapshot["wake_enabled"]
                 cfg.setdefault("ui", {})["voice_input"] = snapshot["voice_input"]
                 cfg.setdefault("screensense", {})["enabled"] = snapshot["screen_enabled"]
-                self._privacy_pause_snapshot = None
+                next_snapshot = None
                 paused = False
             cfgmod.save(cfg)
+            self._privacy_pause_snapshot = next_snapshot
             if hasattr(self, "cb_wake"):
                 self.cb_wake.setChecked(bool(cfg.get("voice", {}).get("wake_enabled", True)))
             if hasattr(self, "cb_voice_in"):
