@@ -815,6 +815,26 @@ def _inject_ptok_into_app_html(raw_html: str, ptok: str) -> str:
     return re.sub(r"""\b(href|src)\s*=\s*(["'])([^"']+)\2""", _repl, raw_html, flags=re.IGNORECASE)
 
 
+_REMOTE_ICONS = {
+    "previous": '<path d="M5 5v14m14-14-11 7 11 7z"/>',
+    "play-pause": '<path d="M4 5v14l9-7zM16 6v12m4-12v12"/>',
+    "next": '<path d="M19 5v14M5 5l11 7-11 7z"/>',
+    "volume-down": '<path d="M3 9h4l5-4v14l-5-4H3zM16 12h5"/>',
+    "volume-up": '<path d="M3 9h4l5-4v14l-5-4H3zM16 12h5m-2.5-2.5v5"/>',
+    "mute": '<path d="M3 9h4l5-4v14l-5-4H3zM16 9l5 6m0-6-5 6"/>',
+    "music": '<path d="M9 18V5l11-2v13M9 8l11-2"/><ellipse cx="6" cy="18" rx="3" ry="2"/><ellipse cx="17" cy="16" rx="3" ry="2"/>',
+    "refresh": '<path d="M20 9a8 8 0 0 0-14-3L3 9m0-5v5h5m-4 6a8 8 0 0 0 14 3l3-3m0 5v-5h-5"/>',
+    "plus": '<path d="M12 5v14M5 12h14"/>',
+    "more": '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+}
+
+
+def _remote_icon(name: str) -> str:
+    return ('<svg class="remoteIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+            'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" '
+            'aria-hidden="true" focusable="false">' + _REMOTE_ICONS[name] + '</svg>')
+
+
 def _mobile_orb_style() -> str:
     # Keep the art inline so LAN, relay and Android use the same rendering.
     try:
@@ -900,6 +920,8 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
 .tag.auto{{background:rgba(52,211,153,.16);color:#6ee7b7}}
 .tag.custom{{background:rgba(167,139,250,.22);color:#ddd6fe}}
 #confirmBanner{{background:rgba(59,30,10,.92);border:1px solid var(--warn);border-radius:14px;padding:11px;margin-bottom:10px}}
+.remoteIcon{{width:17px;height:17px;flex:none;vertical-align:middle}}
+.iconLabel{{display:inline-flex;align-items:center;justify-content:center;gap:5px}}
 .mobileHero,.mobileMenu,.mobileNavIcon,.mobileSendIcon,.mobileMicIcon,.mobileChatOptions,.deckIntro,.deckMediaMark{{display:none}}
 @media (max-width: 600px){{
   :root{{--fg:#f5f5ff;--muted:#a6adc8;--border:#8795dc44;--acc2:#afbaff}}
@@ -967,7 +989,10 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
   #deckMediaTrack{{margin:0!important;overflow-wrap:anywhere;font-weight:650}}
   .deckMediaButtons{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}}
   #deck-tab .pill{{min-height:44px;padding:6px 8px;line-height:1.2}}
-  #deck-tab .deckMediaButtons .pill{{border-radius:13px;background:#1a243e}}
+  #deck-tab .deckMediaButtons .pill{{display:grid;justify-items:center;align-content:center;gap:4px;min-height:62px;
+    border-radius:13px;background:#1a243e}}
+  .deckMediaButtons .remoteIcon,.deckMediaMark .remoteIcon{{width:21px;height:21px}}
+  .mobileMenu button{{display:grid;place-items:center}}
   #deck-tab .deckMediaButtons .acc{{background:linear-gradient(135deg,#5268cf,#4e45ac)}}
   .deckTaskForm{{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px}}
   #deckTaskInput{{min-width:0;width:100%;font-size:16px}}
@@ -986,7 +1011,7 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
 <body style="{_mobile_orb_style()}">
 <div class="topbar">
   <h1 id="hdrTitle"><span class="desktopTitle">🧠 Ассистент Ной</span><span class="mobileTitle">Ной</span></h1>
-  <div class="mobileMenu"><span class="mobileStatus" id="mobileStatus" data-connected="pending" role="status">Подключение…</span><button type="button" aria-label="Другие разделы и настройки" aria-expanded="false" onclick="toggleMobileTools(this)">&#8943;</button></div>
+  <div class="mobileMenu"><span class="mobileStatus" id="mobileStatus" data-connected="pending" role="status">Подключение…</span><button type="button" aria-label="Другие разделы и настройки" aria-expanded="false" onclick="toggleMobileTools(this)">{_remote_icon("more")}</button></div>
   <div class="hdrTools">
     <button id="pwaInstallBtn" class="pill acc hidden" onclick="installPwaApp()">📲 PWA</button>
     <button id="guardChip" class="badge" onclick="showTab('guard-tab', document.getElementById('tab-btn-guard'))">🛡 Страж: …</button>
@@ -1267,16 +1292,16 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
   <div class="card deckMedia">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
       <b>🎵 Медиа-пульт ПК</b>
-      <button class="pill" onclick="loadRemoteDeck()">↻ Обновить</button>
+      <button class="pill iconLabel" onclick="loadRemoteDeck()">{_remote_icon("refresh")} Обновить</button>
     </div>
-    <div class="deckMediaStatus"><span class="deckMediaMark" aria-hidden="true">♫</span><div id="deckMediaTrack" style="margin-top:8px;font-size:13.5px;color:var(--acc2)">Нет активного трека</div></div>
+    <div class="deckMediaStatus"><span class="deckMediaMark" aria-hidden="true">{_remote_icon("music")}</span><div id="deckMediaTrack" style="margin-top:8px;font-size:13.5px;color:var(--acc2)">Нет активного трека</div></div>
     <div class="row deckMediaButtons">
-      <button class="pill" onclick="sendMediaCmd('prev')">⏮ Пред</button>
-      <button class="pill acc" onclick="sendMediaCmd('play_pause')">⏯ Пауза / Пуск</button>
-      <button class="pill" onclick="sendMediaCmd('next')">⏭ След</button>
-      <button class="pill" onclick="sendMediaCmd('volume_down')">🔉 -</button>
-      <button class="pill" onclick="sendMediaCmd('volume_up')">🔊 +</button>
-      <button class="pill" onclick="sendMediaCmd('mute')">Без звука</button>
+      <button class="pill" onclick="sendMediaCmd('prev')">{_remote_icon("previous")} <span>Назад</span></button>
+      <button class="pill acc" onclick="sendMediaCmd('play_pause')">{_remote_icon("play-pause")} <span>Пуск / пауза</span></button>
+      <button class="pill" onclick="sendMediaCmd('next')">{_remote_icon("next")} <span>Дальше</span></button>
+      <button class="pill" onclick="sendMediaCmd('volume_down')">{_remote_icon("volume-down")} <span>Тише</span></button>
+      <button class="pill" onclick="sendMediaCmd('volume_up')">{_remote_icon("volume-up")} <span>Громче</span></button>
+      <button class="pill" onclick="sendMediaCmd('mute')">{_remote_icon("mute")} <span>Без звука</span></button>
     </div>
   </div>
 
@@ -1284,7 +1309,7 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
     <b>✅ Командный центр · Задачи</b>
     <div class="row deckTaskForm">
       <input id="deckTaskInput" type="text" placeholder="Новая задача в Командный центр…" style="flex:1">
-      <button class="pill acc" onclick="deckAddTask()">+ Задача</button>
+      <button class="pill acc iconLabel" onclick="deckAddTask()">{_remote_icon("plus")} Задача</button>
     </div>
     <div id="deckTasksList" style="margin-top:8px"></div>
   </div>
