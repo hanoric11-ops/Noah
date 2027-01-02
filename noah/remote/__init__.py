@@ -815,14 +815,27 @@ def _inject_ptok_into_app_html(raw_html: str, ptok: str) -> str:
     return re.sub(r"""\b(href|src)\s*=\s*(["'])([^"']+)\2""", _repl, raw_html, flags=re.IGNORECASE)
 
 
+def _mobile_orb_style() -> str:
+    # Keep the art inline so LAN, relay and Android use the same rendering.
+    try:
+        data = (Path(__file__).resolve().parents[2] / "assets/noah-mobile-orb.webp").read_bytes()
+    except OSError:
+        return ""
+    return "--mobile-orb-art:url(data:image/webp;base64," + base64.b64encode(data).decode("ascii") + ");"
+
+
 def _html_page(token: str, *, paired: bool = False, transport: dict | None = None) -> str:
     """Полностью автономный мобильный клиент (работает по LAN, через VPS и внутри NoahMobile.apk)."""
     transport_json = json.dumps(transport or {}, ensure_ascii=True).replace("<", "\\u003c")
+    paired_style = (
+        ".tabs button:not(#tab-btn-chat):not(#tab-btn-sync):not(#tab-btn-share),"
+        "#sync-tab .card:not(:first-child),#sync-tab .card:first-child > .row{display:none}"
+    ) if paired else ""
     return f"""<!DOCTYPE html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#070b12">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -887,15 +900,81 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
 .tag.auto{{background:rgba(52,211,153,.16);color:#6ee7b7}}
 .tag.custom{{background:rgba(167,139,250,.22);color:#ddd6fe}}
 #confirmBanner{{background:rgba(59,30,10,.92);border:1px solid var(--warn);border-radius:14px;padding:11px;margin-bottom:10px}}
+.mobileHero,.mobileMenu,.mobileNavIcon,.mobileSendIcon,.mobileMicIcon,.mobileChatOptions{{display:none}}
+@media (max-width: 600px){{
+  :root{{--fg:#f5f5ff;--muted:#a6adc8;--border:#8795dc44;--acc2:#afbaff}}
+  body{{margin:0;max-width:none;padding:calc(16px + env(safe-area-inset-top)) 14px calc(90px + env(safe-area-inset-bottom));
+    background:radial-gradient(ellipse at 50% 29%,#253668 0%,transparent 44%),linear-gradient(160deg,#0b1020,#111a30 60%,#0b1020);min-height:100dvh}}
+  .topbar{{display:flex;flex-wrap:nowrap;padding:15px 16px;margin:0 0 14px;border-radius:23px;
+    background:linear-gradient(150deg,#1e2439,#151b2c);border:1px solid #788bd653;
+    box-shadow:0 5px 0 #30407763,0 9px 22px #05071397,inset 0 1px 0 #b6c4ff22}}
+  .topbar h1{{font-size:34px;line-height:1.1;letter-spacing:-.04em;background:none;-webkit-text-fill-color:#fff;color:#fff}}
+  .desktopTitle,.hdrTools,.statusRow{{display:none}}
+  .mobileMenu{{display:flex;align-items:center;gap:7px}}
+  .mobileStatus{{color:#def8e6;background:#24513e;border:1px solid #427951;border-radius:999px;padding:5px 9px;font-size:12px;white-space:nowrap}}
+  .mobileStatus:not([data-connected="true"]){{background:#343b55;border-color:#67708d;color:#e0e6fb}}
+  .mobileMenu button,.mobileTools summary{{color:#c0c9e8;background:#242e49;border:1px solid #8192cb50;border-radius:12px;cursor:pointer}}
+  .mobileMenu button{{width:34px;height:34px;font-size:19px}}
+  .topbar.tools-open{{flex-wrap:wrap}}
+  .topbar.tools-open .hdrTools{{display:flex;flex-basis:100%}}
+  .tabs{{position:fixed;z-index:10;left:0;right:0;bottom:0;margin:0;gap:9px;padding:8px 14px calc(8px + env(safe-area-inset-bottom));
+    background:#151a2a;border-top:1px solid #8593d55e;box-shadow:0 -4px 20px #7b85e326;overflow:visible}}
+  .tabs button{{display:none;flex:1 1 0;min-width:0;min-height:57px;padding:5px 2px;border-radius:18px;
+    background:transparent;border:1px solid transparent;font-size:13px;color:#b0b7d1}}
+  .tabs #tab-btn-chat,.tabs #tab-btn-share,.tabs #tab-btn-deck,.tabs #tab-btn-sync.paired-main{{display:grid;justify-items:center;align-content:center;gap:3px}}
+  .tabs button.active{{background:linear-gradient(150deg,#384f93,#323c71);color:#fff;border-color:#94a8ff89;
+    box-shadow:inset 0 0 10px #b4c0ff35,0 0 15px #6b81fa42}}
+  .mobileNavIcon,.mobileSendIcon{{display:block;width:22px;height:22px}}
+  .desktopNavLabel,.desktopSendLabel,.desktopMicLabel{{display:none}}
+  .mobileMicIcon{{display:block;width:20px;height:20px}}
+  .topbar.tools-open .mobileChatOptions{{display:inline-block}}
+  .tabs.tools-open{{flex-wrap:wrap}}
+  .tabs.tools-open button{{display:grid;justify-items:center;align-content:center;gap:3px;flex-basis:29%;white-space:normal}}
+  .card{{background:linear-gradient(150deg,#1c2439,#141a2a);border-radius:19px;backdrop-filter:none;
+    box-shadow:0 6px 16px #0507129c,inset 0 0 10px #8ea3ff12}}
+  .mobileHero{{display:grid;justify-items:center;gap:12px;margin:22px 0 20px;color:#c2cbed;font-size:19px;font-weight:600}}
+  .mobileOrb{{display:block;position:relative;width:clamp(104px,33vw,145px);aspect-ratio:1;border-radius:50%;
+    border:1px solid #c0c7ff;background:var(--mobile-orb-art,none) center / cover,radial-gradient(ellipse at 27% 20%,#d1daff 0%,#747dc5 7%,transparent 27%),
+    radial-gradient(ellipse at 54% 61%,#151e53 22%,transparent 50%),
+    conic-gradient(from 25deg,#0c1234,#293a8b,#8d8ffb,#26336e,#338cb1,#252b67,#0c1234);
+    box-shadow:inset 0 0 0 3px #879de06d,inset 0 0 20px #040822,0 0 22px #95aaff7a,0 13px 27px #010414b0}}
+  .mobileOrb::after{{content:'';position:absolute;inset:6% 10% 57%;border-radius:50%;
+    border-top:2px solid #dbe4ffbb;transform:rotate(-24deg);background:linear-gradient(#acc2ff35,transparent)}}
+  #chat-tab:not(.hidden){{display:flex;flex-direction:column;min-height:calc(100dvh - 181px - env(safe-area-inset-top) - env(safe-area-inset-bottom))}}
+  #chat{{display:flex;flex:1;flex-direction:column;padding:0;border:0;margin-bottom:0;background:none;box-shadow:none}}
+  #chat > .chatHeader{{display:none!important}}
+  .mobileTools .chatHeader{{margin:10px 0}}
+  #log{{flex:1;max-height:44dvh;margin:0 0 auto;gap:18px;padding:4px 1px 13px 0}}
+  #log .me,#log .noah{{white-space:pre-line;padding:13px 14px;border-radius:17px;box-shadow:0 4px 12px #0609159c,inset 0 0 8px #90a3ff20}}
+  #log .me{{background:linear-gradient(150deg,#273759,#1d2948);border:1px solid #7b8bd56b;font-weight:650}}
+  #log .noah{{margin-left:33px;max-width:calc(100% - 36px);position:relative;background:#181e30;border:1px solid #8999ec63}}
+  #log .noah::before{{content:'';position:absolute;left:-34px;top:2px;width:24px;aspect-ratio:1;border-radius:50%;
+    background:var(--mobile-orb-art,none) center / cover,radial-gradient(circle at 30% 25%,#d5e0ff,#455bb6 28%,#121842 57%,#778ceb);box-shadow:0 0 9px #6f8fea77}}
+  #chat .composer{{flex-wrap:nowrap;gap:7px;margin-top:12px;padding:6px 7px;border:1px solid #8795dc65;border-radius:32px;
+    background:#171c2d;box-shadow:0 6px 20px #040714a0,inset 0 0 9px #8d9fff22}}
+  #chat input#q{{min-width:0;width:0;padding:8px;border:0;border-radius:16px;background:transparent;font-size:16px}}
+  #chat button.sendBtn,#mic{{display:grid;place-items:center;flex:none;width:44px;height:44px;padding:0;border-radius:50%}}
+  #chat button.sendBtn{{background:linear-gradient(135deg,#6f84fa,#574bd3)}}
+  .mobileTools[open]{{margin-top:12px}}
+  .mobileTools summary{{display:none}}
+  button:focus-visible,summary:focus-visible{{outline:2px solid #cbd6ff;outline-offset:-2px}}
+}}
+@media (min-width: 601px){{
+  .mobileTitle,.mobileNavLabel,.mobileSendIcon,.mobileTools summary{{display:none}}
+  .mobileTools:not([open]) > :not(summary){{display:revert}}
+}}
 .hidden{{display:none}}
+{paired_style}
 </style>
 </head>
-<body>
+<body style="{_mobile_orb_style()}">
 <div class="topbar">
-  <h1 id="hdrTitle">🧠 Ассистент Ной</h1>
+  <h1 id="hdrTitle"><span class="desktopTitle">🧠 Ассистент Ной</span><span class="mobileTitle">Ной</span></h1>
+  <div class="mobileMenu"><span class="mobileStatus" id="mobileStatus" data-connected="pending" role="status">Подключение…</span><button type="button" aria-label="Другие разделы и настройки" aria-expanded="false" onclick="toggleMobileTools(this)">&#8943;</button></div>
   <div class="hdrTools">
     <button id="pwaInstallBtn" class="pill acc hidden" onclick="installPwaApp()">📲 PWA</button>
     <button id="guardChip" class="badge" onclick="showTab('guard-tab', document.getElementById('tab-btn-guard'))">🛡 Страж: …</button>
+    <button class="pill mobileChatOptions" onclick="openMobileChatOptions()">Настройки чата</button>
     <button id="langToggle" class="pill" onclick="toggleRemoteLang()">RU / EN</button>
     <button id="androidCfgBtn" class="pill hidden" onclick="window.NoahAndroid && window.NoahAndroid.openSettings()" title="Настройки подключения">⚙</button>
   </div>
@@ -909,27 +988,21 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
 <div id="confirmBanner" class="hidden"></div>
 
 <div class="tabs">
-  <button id="tab-btn-chat" class="active" onclick="showTab('chat-tab', this)">Диалог</button>
-  <button id="tab-btn-deck" onclick="showTab('deck-tab', this)">🎛 Пульт</button>
+  <button id="tab-btn-chat" class="active" aria-current="page" onclick="showTab('chat-tab', this)"><svg class="mobileNavIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 4v-4H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="M7 9h10M7 13h7"/></svg><span class="desktopNavLabel">Диалог</span><span class="mobileNavLabel">Чат</span></button>
+  <button id="tab-btn-deck" onclick="showTab('deck-tab', this)"><svg class="mobileNavIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/><circle cx="8" cy="6" r="2" fill="#232d4b"/><circle cx="16" cy="12" r="2" fill="#232d4b"/><circle cx="10" cy="18" r="2" fill="#232d4b"/></svg><span class="desktopNavLabel">🎛 Пульт</span><span class="mobileNavLabel">Пульт</span></button>
   <button id="tab-btn-heavy" onclick="showTab('heavy-tab', this)">Тяжёлые фичи</button>
-  <button id="tab-btn-sync" onclick="showTab('sync-tab', this)">Синхронизация ПК</button>
+  <button id="tab-btn-sync" class="{'paired-main' if paired else ''}" onclick="showTab('sync-tab', this)"><svg class="mobileNavIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h20v13H2zM8 21h8m-4-4v4"/></svg><span class="desktopNavLabel">Синхронизация ПК</span><span class="mobileNavLabel">ПК</span></button>
   <button id="tab-btn-guard" onclick="showTab('guard-tab', this)">🛡 Страж и Сеть</button>
   <button id="tab-btn-office" onclick="showTab('office-tab', this)">Офис (Univer)</button>
   <button id="tab-btn-apps" onclick="showTab('apps-tab', this)">Студия (Appgen)</button>
-  <button id="tab-btn-share" onclick="showTab('share-tab', this)">Файлы (PairDrop)</button>
+  <button id="tab-btn-share" onclick="showTab('share-tab', this)"><svg class="mobileNavIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h7l2 2h9v11H3zM3 7V4h7l2 2h9v3"/></svg><span class="desktopNavLabel">Файлы (PairDrop)</span><span class="mobileNavLabel">Файлы</span></button>
   <button id="tab-btn-actions" onclick="showTab('actions-tab', this)">Действия</button>
 </div>
 
 <div id="chat-tab">
-  <div class="card">
-    <div class="row" style="margin-top:0">
-      <select id="sessSel" style="flex:1"><option value="">Текущий диалог…</option></select>
-      <button class="pill acc" onclick="newSession()">+ Новый</button>
-      <button class="pill" onclick="loadSyncSnapshot()">↻ Синхр.</button>
-    </div>
-  </div>
+  <div class="mobileHero" aria-hidden="true"><span class="mobileOrb"></span><span id="mobileGreeting">Чем помочь?</span></div>
   <div class="card" id="chat">
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+    <div class="chatHeader" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
       <b>Диалог с ПК</b>
       <div style="display:flex;align-items:center;gap:8px">
         <label style="font-size:12px;opacity:.8"><input id="ttsAuto" type="checkbox"> 🔊 Озвучивать</label>
@@ -937,13 +1010,21 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
       </div>
     </div>
     <div id="log"><span style="opacity:.6">общая память с ПК — задайте вопрос…</span></div>
-    <div class="row">
+    <div class="row composer">
       <input id="q" type="text" placeholder="Спросите…" autocomplete="off">
-      <button id="mic" title="Голосовой ввод" onclick="startVoiceInput()">🎤</button>
-      <button class="sendBtn" onclick="send()">Отпр.</button>
+      <button id="mic" title="Голосовой ввод" onclick="startVoiceInput()"><span class="desktopMicLabel">🎤</span><svg class="mobileMicIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8"/></svg></button>
+      <button class="sendBtn" onclick="send()" aria-label="Отправить"><span class="desktopSendLabel">Отпр.</span><svg class="mobileSendIcon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M21 3 2 11l7 3 3 7 9-18ZM9 14l6-5"/></svg></button>
     </div>
   </div>
 
+  <details class="mobileTools" open><summary>Настройки диалога</summary>
+  <div class="card" id="chatSessions">
+    <div class="row" style="margin-top:0">
+      <select id="sessSel" style="flex:1"><option value="">Текущий диалог…</option></select>
+      <button class="pill acc" onclick="newSession()">+ Новый</button>
+      <button class="pill" onclick="loadSyncSnapshot()">↻ Синхр.</button>
+    </div>
+  </div>
   <div class="card">
     <b>Личность персонажа</b>
     <div class="row">
@@ -962,6 +1043,7 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
     <b>Общая память</b>
     <div id="memory" style="margin-top:6px">загрузка…</div>
   </div>
+  </details>
 </div>
 
 <div id="heavy-tab" class="hidden">
@@ -1228,14 +1310,55 @@ let profile = {{device: 'desktop'}};
 let _curSession = '';
 let _lastEvTs = 0;
 
+function openMobileChatOptions() {{
+  showTab('chat-tab', document.getElementById('tab-btn-chat'));
+  const options = document.querySelector('.mobileTools');
+  options.open = !options.open;
+  if (options.open) options.scrollIntoView({{block: 'nearest'}});
+}}
+
+function toggleMobileTools(button) {{
+  const expanded = button.getAttribute('aria-expanded') === 'true';
+  button.setAttribute('aria-expanded', String(!expanded));
+  document.querySelector('.topbar').classList.toggle('tools-open', !expanded);
+  document.querySelector('.tabs').classList.toggle('tools-open', !expanded);
+}}
+
+const narrowChat = matchMedia('(max-width: 600px)');
+function arrangeChatOptions() {{
+  const options = document.querySelector('.mobileTools');
+  const header = document.querySelector('.chatHeader');
+  const chat = document.getElementById('chat');
+  options.open = !narrowChat.matches;
+  const sessions = document.getElementById('chatSessions');
+  if (narrowChat.matches) options.querySelector('summary').after(header, sessions);
+  else {{
+    chat.before(sessions);
+    chat.prepend(header);
+  }}
+}}
+arrangeChatOptions();
+narrowChat.addEventListener('change', arrangeChatOptions);
+
+function setMobileConnection(connected) {{
+  const chip = document.getElementById('mobileStatus');
+  chip.dataset.connected = String(connected);
+  chip.textContent = connected ? (_uiLang === 'en' ? 'Online' : 'На связи') : (_uiLang === 'en' ? 'Offline' : 'Нет связи');
+}}
+
 function showTab(tabId, btn) {{
+  const menu = document.querySelector('.mobileMenu button');
+  if (menu.getAttribute('aria-expanded') === 'true') toggleMobileTools(menu);
   if (tabId !== 'sync-tab' && _liveVideo) stopMobileVideo();
   ['chat-tab', 'deck-tab', 'heavy-tab', 'sync-tab', 'guard-tab', 'office-tab', 'apps-tab', 'share-tab', 'actions-tab'].forEach(id => {{
     const el = document.getElementById(id);
     if (el) el.classList.toggle('hidden', id !== tabId);
   }});
-  document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
-  if (btn) btn.classList.add('active');
+  document.querySelectorAll('.tabs button').forEach(b => {{
+    b.classList.toggle('active', b === btn);
+    if (b === btn) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  }});
   if (tabId === 'deck-tab') loadRemoteDeck();
   if (tabId === 'heavy-tab') loadHeavyJobs();
   if (tabId === 'sync-tab') loadSyncSnapshot();
@@ -1321,16 +1444,17 @@ function addLog(text, cls) {{
     const spk = document.createElement('button');
     spk.className = 'pill';
     spk.style.cssText = 'padding:2px 7px;font-size:11px';
-    spk.textContent = '🔊';
+    spk.innerHTML = '<svg width=12 height=12 viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width=2 aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3zM15 9a4 4 0 0 1 0 6m3-9a8 8 0 0 1 0 12"/></svg>';
     spk.title = 'Озвучить ответ';
     spk.onclick = () => speakText(text);
     const cp = document.createElement('button');
     cp.className = 'pill';
     cp.style.cssText = 'padding:2px 7px;font-size:11px';
-    cp.textContent = '📋';
+    const copyIcon = '<svg width=12 height=12 viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width=2 aria-hidden="true"><rect x=8 y=8 width=12 height=12 rx=2/><path d="M16 5V4H4v12h1"/></svg>';
+    cp.innerHTML = copyIcon;
     cp.title = 'Копировать';
     cp.onclick = async () => {{
-      try {{ await navigator.clipboard.writeText(String(text)); cp.textContent = '✓'; setTimeout(() => cp.textContent = '📋', 1200); }} catch (e) {{}}
+      try {{ await navigator.clipboard.writeText(String(text)); cp.textContent = '✓'; setTimeout(() => cp.innerHTML = copyIcon, 1200); }} catch (e) {{}}
     }};
     tools.appendChild(spk);
     tools.appendChild(cp);
@@ -2197,10 +2321,18 @@ function applyRemoteLang() {{
   }};
   Object.entries(map).forEach(([id, txt]) => {{
     const el = document.getElementById(id);
-    if (el) el.textContent = txt;
+    if (el) (el.querySelector('.desktopNavLabel, .desktopTitle') || el).textContent = txt;
   }});
+  document.querySelector('.mobileTitle').textContent = en ? 'Noah' : 'Ной';
+  document.getElementById('mobileGreeting').textContent = en ? 'How can I help?' : 'Чем помочь?';
+  ['chat', 'deck', 'sync', 'share'].forEach((id, i) => {{
+    document.querySelector('#tab-btn-' + id + ' .mobileNavLabel').textContent =
+      (en ? ['Chat', 'Deck', 'PC', 'Files'] : ['Чат', 'Пульт', 'ПК', 'Файлы'])[i];
+  }});
+  const chip = document.getElementById('mobileStatus');
+  if (chip.dataset.connected !== 'pending') setMobileConnection(chip.dataset.connected === 'true');
   const qInp = document.getElementById('q');
-  if (qInp) qInp.placeholder = en ? 'Ask Noah…' : 'Спросите…';
+  if (qInp) qInp.placeholder = en ? 'Message Noah…' : 'Написать Ною…';
   const lt = document.getElementById('langToggle');
   if (lt) lt.textContent = en ? 'EN / RU' : 'RU / EN';
 }}
@@ -2519,6 +2651,7 @@ async function pollEventsLoop() {{
     const accessRequest = ++_mobileAccessRequested;
     const response = await fetch('/api/events?since=' + _lastEvTs, {{headers: _authHdr(), cache: 'no-store'}});
     if (!response.ok) {{
+      setMobileConnection(false);
       if (response.status < 500) {{
         if (PAIRED && response.status === 401) {{
           applyMobileScreenAccess({{screen_allowed:false, control_allowed:false}}, accessRequest);
@@ -2541,9 +2674,11 @@ async function pollEventsLoop() {{
       if (it.type === 'heavy.done') loadHeavyJobs();
     }});
     _pollBackoffMs = 4000;
+    setMobileConnection(true);
     const dot = document.querySelector('.dot');
     if (dot) dot.style.background = 'var(--ok)';
   }} catch (e) {{
+    setMobileConnection(false);
     _pollBackoffMs = Math.min(16000, _pollBackoffMs * 2);
     const dot = document.querySelector('.dot');
     if (dot) dot.style.background = 'var(--warn)';
@@ -2804,11 +2939,6 @@ class _Handler(BaseHTTPRequestHandler):
                              "node": self.headers.get("X-Noah-Node", ""),
                              "device": self.headers.get("X-Noah-Device-Id", "")}
             page = _html_page(mobile or self.state._token, paired=bool(mobile), transport=transport)
-            if mobile:
-                page = page.replace("</head>", "<style>"
-                    ".tabs button:not(#tab-btn-chat):not(#tab-btn-sync):not(#tab-btn-share),"
-                    "#sync-tab .card:not(:first-child),#sync-tab .card:first-child > .row"
-                    "{display:none}</style></head>", 1)
             self._html(200, page)
             return
         if parsed.path == "/office":
