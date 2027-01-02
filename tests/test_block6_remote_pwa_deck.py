@@ -213,3 +213,60 @@ def test_workflow_round_trip_from_desktop_to_mobile_http_and_back(tmp_path, monk
         assert mobile('/api/deck')['workflows'] == []
     finally:
         server.stop()
+
+
+def test_file_upload_recovers_after_a_network_error():
+    import shutil
+    import subprocess
+
+    import pytest
+
+    from noah.remote import _html_page
+
+    node = shutil.which('node')
+    if node is None:
+        pytest.skip('Node.js unavailable')
+    upload = _html_page('fixture').split('async function uploadSharedFile()', 1)[1].split(
+        '// ---------- Инициализация', 1
+    )[0]
+    harness = '''
+const assert = require('node:assert/strict');
+const input = {files: [{name: 'notes.txt', size: 4}], value: 'notes.txt', disabled: false};
+const button = {disabled: false};
+const note = {};
+const progress = {removeAttribute: () => {}, classList: {
+  add: () => { progress.hidden = true; }, remove: () => { progress.hidden = false; },
+}};
+const nodes = {shareFile: input, shareUpload: button, shareNote: note, shareProgress: progress};
+const document = {getElementById: id => nodes[id]};
+class FileReader {
+  readAsDataURL() { this.result = 'data:text/plain;base64,dGVzdA=='; this.onload(); }
+}
+let failed = true, calls = 0, refreshes = 0;
+async function api(path, payload) {
+  assert.equal(path, '/api/share/upload');
+  assert.equal(payload.content_b64, 'dGVzdA==');
+  assert.equal(button.disabled, true);
+  assert.equal(progress.hidden, false);
+  calls++;
+  if (failed) throw new Error('offline');
+  return {ok: true, message: 'Готово'};
+}
+async function loadSharedFiles() { refreshes++; }
+async function uploadSharedFile()''' + upload + '''
+(async () => {
+  await Promise.all([uploadSharedFile(), uploadSharedFile()]);
+  assert.equal(calls, 1);
+  assert.equal(input.value, 'notes.txt');
+  assert.equal(button.disabled, false);
+  assert.equal(progress.hidden, true);
+  assert.match(note.textContent, /Попробуйте ещё раз/);
+  failed = false;
+  await uploadSharedFile();
+  assert.equal(refreshes, 1);
+  assert.equal(input.value, '');
+  assert.equal(input.disabled, false);
+  assert.equal(progress.hidden, true);
+})().catch(err => { console.error(err); process.exitCode = 1; });
+'''
+    subprocess.run([node, '-e', harness], check=True, timeout=10)

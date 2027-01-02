@@ -1013,6 +1013,7 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
   #shareFile::file-selector-button{{min-height:44px;margin-right:7px;padding:6px 9px;
     border:1px solid var(--border);border-radius:10px;color:var(--fg);background:#263555}}
   #share-tab .pill,#shareList button{{min-height:44px}}
+  #share-tab button:disabled{{opacity:.55;cursor:wait}}
   #shareList .shareItem{{align-items:stretch;flex-direction:column;gap:8px}}
   .shareMeta{{display:flex;align-items:center;gap:9px;min-width:0}}
   .shareMetaText{{min-width:0;overflow-wrap:anywhere}}
@@ -1294,10 +1295,11 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
     <b>Обмен файлами</b>
     <div class="row shareControls">
       <input id="shareFile" type="file" style="font-size:13px">
-      <button class="pill acc iconLabel" onclick="uploadSharedFile()">{_remote_icon("upload")} Отправить на ПК</button>
+      <button id="shareUpload" class="pill acc iconLabel" onclick="uploadSharedFile()">{_remote_icon("upload")} Отправить на ПК</button>
       <button class="pill iconLabel" onclick="loadSharedFiles()">{_remote_icon("refresh")} Обновить</button>
     </div>
     <div id="shareNote" role="status" style="font-size:12px;opacity:.75;margin-top:6px">Файлы хранятся в data/share/ (до 25 МБ). Крупные файлы передаются чанками, есть отправка в Telegram.</div>
+    <progress id="shareProgress" class="hidden" aria-label="Ход отправки файла" style="width:100%;accent-color:var(--acc2)"></progress>
     <div id="shareList" aria-live="polite" style="margin-top:8px"><span style="opacity:.7">загрузка…</span></div>
   </div>
 </div>
@@ -2298,36 +2300,50 @@ async function loadSharedFiles() {{
 
 async function uploadSharedFile() {{
   const inp = document.getElementById('shareFile');
+  const button = document.getElementById('shareUpload');
+  const progress = document.getElementById('shareProgress');
   const note = document.getElementById('shareNote');
+  if (button.disabled) return;
   if (!inp.files || !inp.files.length) {{ note.textContent = 'Выберите файл для отправки.'; return; }}
   const f = inp.files[0];
   if (f.size > 25 * 1024 * 1024) {{ note.textContent = 'Файл больше 25 МБ — лимит обмена.'; return; }}
-  const reader = new FileReader();
-  reader.onload = async () => {{
-    const dataUrl = String(reader.result || '');
-    const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
+  inp.disabled = button.disabled = true;
+  progress.removeAttribute('value');
+  progress.classList.remove('hidden');
+  note.textContent = 'Чтение файла…';
+  try {{
+    const dataUrl = await new Promise((resolve, reject) => {{
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = reader.onabort = reject;
+      reader.readAsDataURL(f);
+    }});
+    const b64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
     const CHUNK = 480 * 1024;
-    if (b64.length <= CHUNK) {{
-      const r = await api('/api/share/upload', {{name: f.name, content_b64: b64}});
-      note.textContent = r.message || (r.ok ? 'Загружено' : 'Ошибка');
-      if (r.ok) {{ inp.value = ''; loadSharedFiles(); }}
-      return;
-    }}
-    const uid = rid();
-    const total = Math.ceil(b64.length / CHUNK);
+    const total = Math.max(1, Math.ceil(b64.length / CHUNK));
+    const uid = total > 1 ? rid() : null;
+    progress.max = total;
+    progress.value = 0;
+    let result;
     for (let i = 0; i < total; i++) {{
-      note.textContent = 'Передача чанка ' + (i + 1) + '/' + total + '…';
-      const part = b64.slice(i * CHUNK, (i + 1) * CHUNK);
-      const r = await api('/api/share/chunk', {{upload_id: uid, name: f.name, seq: i, total, data_b64: part}});
-      if (!r.ok) {{ note.textContent = r.message || 'Ошибка передачи'; return; }}
-      if (!r.partial) {{
-        note.textContent = r.message || 'Загружено';
-        inp.value = '';
-        loadSharedFiles();
-      }}
+      note.textContent = total === 1 ? 'Отправка файла…' : 'Отправка части ' + (i + 1) + ' из ' + total + '…';
+      result = total === 1
+        ? await api('/api/share/upload', {{name: f.name, content_b64: b64}})
+        : await api('/api/share/chunk', {{upload_id: uid, name: f.name, seq: i, total,
+                                         data_b64: b64.slice(i * CHUNK, (i + 1) * CHUNK)}});
+      if (!result.ok) {{ note.textContent = result.message || 'Не удалось отправить файл.'; return; }}
+      progress.value = i + 1;
     }}
-  }};
-  reader.readAsDataURL(f);
+    if (result.partial) {{ note.textContent = 'ПК не подтвердил завершение отправки. Попробуйте ещё раз.'; return; }}
+    note.textContent = result.message || 'Файл отправлен.';
+    inp.value = '';
+    await loadSharedFiles();
+  }} catch {{
+    note.textContent = 'Не удалось прочитать или отправить файл. Попробуйте ещё раз.';
+  }} finally {{
+    inp.disabled = button.disabled = false;
+    progress.classList.add('hidden');
+  }}
 }}
 
 // ---------- Инициализация и поллинг событий ----------
