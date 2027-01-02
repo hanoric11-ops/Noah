@@ -354,7 +354,23 @@ def test_privacy_pause_stops_and_restores_capture_settings(monkeypatch):
         class _Button:
             def setText(self, text):
                 self.text = text
+        class _Checkbox:
+            checked = True
+
+            def __init__(self, blocked=False):
+                self.blocked = blocked
+
+            def blockSignals(self, blocked):
+                previous, self.blocked = self.blocked, blocked
+                return previous
+
+            def setChecked(self, checked):
+                if self.checked != checked and not self.blocked:
+                    calls.append({"autosave": True})
+                self.checked = checked
+
         panel = SimpleNamespace(
+            cb_wake=_Checkbox(), cb_voice_in=_Checkbox(), cb_ss_on=_Checkbox(blocked=True),
             _privacy_pause_snapshot=None,
             _privacy_pause_btn=_Button(),
             bus=_Bus(),
@@ -386,6 +402,13 @@ def test_privacy_pause_stops_and_restores_capture_settings(monkeypatch):
         assert state["ui"]["voice_input"] is True
         assert state["screensense"]["enabled"] is True
         assert "pause_restore" not in state["privacy"]
+        assert panel.cb_wake.checked and panel.cb_voice_in.checked and panel.cb_ss_on.checked
+        assert not panel.cb_wake.blocked and not panel.cb_voice_in.blocked and panel.cb_ss_on.blocked
+        assert [event for event in calls if "type" in event] == [
+            {"type": "voice.wake_toggle", "enabled": False}, {"type": "config.updated"},
+            {"type": "voice.wake_toggle", "enabled": True}, {"type": "config.updated"},
+        ]
+        assert {"autosave": True} not in calls
 
 
 def test_bus_dispatch_has_one_handler_for_each_message_type():
