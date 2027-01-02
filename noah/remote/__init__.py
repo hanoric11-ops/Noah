@@ -815,6 +815,31 @@ def _inject_ptok_into_app_html(raw_html: str, ptok: str) -> str:
     return re.sub(r"""\b(href|src)\s*=\s*(["'])([^"']+)\2""", _repl, raw_html, flags=re.IGNORECASE)
 
 
+_REMOTE_ICONS = {
+    "previous": '<path d="M5 5v14m14-14-11 7 11 7z"/>',
+    "play-pause": '<path d="M4 5v14l9-7zM16 6v12m4-12v12"/>',
+    "next": '<path d="M19 5v14M5 5l11 7-11 7z"/>',
+    "volume-down": '<path d="M3 9h4l5-4v14l-5-4H3zM16 12h5"/>',
+    "volume-up": '<path d="M3 9h4l5-4v14l-5-4H3zM16 12h5m-2.5-2.5v5"/>',
+    "mute": '<path d="M3 9h4l5-4v14l-5-4H3zM16 9l5 6m0-6-5 6"/>',
+    "music": '<path d="M9 18V5l11-2v13M9 8l11-2"/><ellipse cx="6" cy="18" rx="3" ry="2"/><ellipse cx="17" cy="16" rx="3" ry="2"/>',
+    "refresh": '<path d="M20 9a8 8 0 0 0-14-3L3 9m0-5v5h5m-4 6a8 8 0 0 0 14 3l3-3m0 5v-5h-5"/>',
+    "plus": '<path d="M12 5v14M5 12h14"/>',
+    "file": '<path d="M6 2h8l5 5v15H6zM14 2v6h5M9 13h7m-7 4h7"/>',
+    "upload": '<path d="M12 16V3m-5 5 5-5 5 5M4 15v6h16v-6"/>',
+    "download": '<path d="M12 3v13m-5-5 5 5 5-5M4 16v5h16v-5"/>',
+    "send": '<path d="m22 2-7 20-4-9-9-4 20-7zM11 13 22 2"/>',
+    "trash": '<path d="M3 6h18M9 6V3h6v3m4 0-1 15H6L5 6m5 4v7m4-7v7"/>',
+    "more": '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+}
+
+
+def _remote_icon(name: str) -> str:
+    return ('<svg class="remoteIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+            'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" '
+            'aria-hidden="true" focusable="false">' + _REMOTE_ICONS[name] + '</svg>')
+
+
 def _mobile_orb_style() -> str:
     # Keep the art inline so LAN, relay and Android use the same rendering.
     try:
@@ -900,7 +925,10 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
 .tag.auto{{background:rgba(52,211,153,.16);color:#6ee7b7}}
 .tag.custom{{background:rgba(167,139,250,.22);color:#ddd6fe}}
 #confirmBanner{{background:rgba(59,30,10,.92);border:1px solid var(--warn);border-radius:14px;padding:11px;margin-bottom:10px}}
-.mobileHero,.mobileMenu,.mobileNavIcon,.mobileSendIcon,.mobileMicIcon,.mobileChatOptions{{display:none}}
+.remoteIcon{{width:17px;height:17px;flex:none;vertical-align:middle}}
+.shareActions{{display:flex;flex-wrap:wrap;gap:6px}}
+.iconLabel{{display:inline-flex;align-items:center;justify-content:center;gap:5px}}
+.mobileHero,.mobileMenu,.mobileNavIcon,.mobileSendIcon,.mobileMicIcon,.mobileChatOptions,.deckIntro,.deckMediaMark,.shareIntro{{display:none}}
 @media (max-width: 600px){{
   :root{{--fg:#f5f5ff;--muted:#a6adc8;--border:#8795dc44;--acc2:#afbaff}}
   body{{margin:0;max-width:none;padding:calc(16px + env(safe-area-inset-top)) 14px calc(90px + env(safe-area-inset-bottom));
@@ -957,6 +985,40 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
   #chat button.sendBtn{{background:linear-gradient(135deg,#6f84fa,#574bd3)}}
   .mobileTools[open]{{margin-top:12px}}
   .mobileTools summary{{display:none}}
+  .deckIntro{{display:block;margin:19px 2px 13px}}
+  .deckIntro h2{{font-size:25px;letter-spacing:-.035em;margin:0 0 4px}}
+  .deckIntro p{{margin:0;color:var(--muted);font-size:13px}}
+  .deckMedia{{background:radial-gradient(ellipse at 15% 5%,#343c70,transparent 65%),linear-gradient(160deg,#232c4e,#141a2e)}}
+  .deckMediaStatus{{display:flex;align-items:center;gap:12px;padding:12px 0 4px}}
+  .deckMediaMark{{display:grid;place-items:center;flex:none;width:42px;height:42px;border-radius:13px;
+    font-size:24px;background:#323f73;border:1px solid #94a8ff70;color:#cbd4ff;box-shadow:0 0 13px #7888e245}}
+  #deckMediaTrack{{margin:0!important;overflow-wrap:anywhere;font-weight:650}}
+  .deckMediaButtons{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}}
+  #deck-tab .pill{{min-height:44px;padding:6px 8px;line-height:1.2}}
+  #deck-tab .deckMediaButtons .pill{{display:grid;justify-items:center;align-content:center;gap:4px;min-height:62px;
+    border-radius:13px;background:#1a243e}}
+  .deckMediaButtons .remoteIcon,.deckMediaMark .remoteIcon{{width:21px;height:21px}}
+  .mobileMenu button{{display:grid;place-items:center}}
+  #deck-tab .deckMediaButtons .acc{{background:linear-gradient(135deg,#5268cf,#4e45ac)}}
+  .deckTaskForm{{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px}}
+  #deckTaskInput{{min-width:0;width:100%;font-size:16px}}
+  #deckTasksList .act > div{{min-width:0;overflow-wrap:anywhere}}
+  #deckTasksList .act button{{min-height:44px;flex:none}}
+  .shareIntro{{display:block;margin:19px 2px 13px}}
+  .shareIntro h2{{font-size:25px;letter-spacing:-.035em;margin:0 0 4px}}
+  .shareIntro p{{margin:0;color:var(--muted);font-size:13px}}
+  .shareControls{{display:grid;grid-template-columns:minmax(0,1fr) auto}}
+  #shareFile{{grid-column:1 / -1;width:100%;min-width:0;color:var(--muted);background:#11182b;
+    border:1px solid var(--border);border-radius:13px;padding:5px;overflow:hidden}}
+  #shareFile::file-selector-button{{min-height:44px;margin-right:7px;padding:6px 9px;
+    border:1px solid var(--border);border-radius:10px;color:var(--fg);background:#263555}}
+  #share-tab .pill,#shareList button{{min-height:44px}}
+  #shareList .shareItem{{align-items:stretch;flex-direction:column;gap:8px}}
+  .shareMeta{{display:flex;align-items:center;gap:9px;min-width:0}}
+  .shareMetaText{{min-width:0;overflow-wrap:anywhere}}
+  .shareMeta > .remoteIcon{{width:24px;height:24px;color:#b2c4ff}}
+  .shareActions{{display:flex;flex-wrap:wrap;gap:5px}}
+  #shareList .shareActions button{{padding-inline:8px}}
   button:focus-visible,summary:focus-visible{{outline:2px solid #cbd6ff;outline-offset:-2px}}
 }}
 @media (min-width: 601px){{
@@ -970,7 +1032,7 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
 <body style="{_mobile_orb_style()}">
 <div class="topbar">
   <h1 id="hdrTitle"><span class="desktopTitle">🧠 Ассистент Ной</span><span class="mobileTitle">Ной</span></h1>
-  <div class="mobileMenu"><span class="mobileStatus" id="mobileStatus" data-connected="pending" role="status">Подключение…</span><button type="button" aria-label="Другие разделы и настройки" aria-expanded="false" onclick="toggleMobileTools(this)">&#8943;</button></div>
+  <div class="mobileMenu"><span class="mobileStatus" id="mobileStatus" data-connected="pending" role="status">Подключение…</span><button type="button" aria-label="Другие разделы и настройки" aria-expanded="false" onclick="toggleMobileTools(this)">{_remote_icon("more")}</button></div>
   <div class="hdrTools">
     <button id="pwaInstallBtn" class="pill acc hidden" onclick="installPwaApp()">📲 PWA</button>
     <button id="guardChip" class="badge" onclick="showTab('guard-tab', document.getElementById('tab-btn-guard'))">🛡 Страж: …</button>
@@ -1227,15 +1289,16 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
 </div>
 
 <div id="share-tab" class="hidden">
+  <header class="shareIntro"><h2>Файлы</h2><p>Файловая полка Ноя</p></header>
   <div class="card">
-    <b>📦 Обмен файлами PairDrop (LAN · VPS-релей · Telegram)</b>
-    <div class="row">
+    <b>Обмен файлами</b>
+    <div class="row shareControls">
       <input id="shareFile" type="file" style="font-size:13px">
-      <button class="pill acc" onclick="uploadSharedFile()">Отправить на ПК</button>
-      <button class="pill" onclick="loadSharedFiles()">↻ Обновить</button>
+      <button class="pill acc iconLabel" onclick="uploadSharedFile()">{_remote_icon("upload")} Отправить на ПК</button>
+      <button class="pill iconLabel" onclick="loadSharedFiles()">{_remote_icon("refresh")} Обновить</button>
     </div>
-    <div id="shareNote" style="font-size:12px;opacity:.75;margin-top:6px">Файлы хранятся в data/share/ (до 25 МБ). Крупные файлы передаются чанками, есть отправка в Telegram.</div>
-    <div id="shareList" style="margin-top:8px"><span style="opacity:.7">загрузка…</span></div>
+    <div id="shareNote" role="status" style="font-size:12px;opacity:.75;margin-top:6px">Файлы хранятся в data/share/ (до 25 МБ). Крупные файлы передаются чанками, есть отправка в Telegram.</div>
+    <div id="shareList" aria-live="polite" style="margin-top:8px"><span style="opacity:.7">загрузка…</span></div>
   </div>
 </div>
 
@@ -1247,27 +1310,28 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
 </div>
 
 <div id="deck-tab" class="hidden">
-  <div class="card">
+  <header class="deckIntro"><h2>Пульт</h2><p>Медиа, задачи и быстрые действия на ПК</p></header>
+  <div class="card deckMedia">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
       <b>🎵 Медиа-пульт ПК</b>
-      <button class="pill" onclick="loadRemoteDeck()">↻ Обновить</button>
+      <button class="pill iconLabel" onclick="loadRemoteDeck()">{_remote_icon("refresh")} Обновить</button>
     </div>
-    <div id="deckMediaTrack" style="margin-top:8px;font-size:13.5px;color:var(--acc2)">Нет активного трека</div>
-    <div class="row">
-      <button class="pill" onclick="sendMediaCmd('prev')">⏮ Пред</button>
-      <button class="pill acc" onclick="sendMediaCmd('play_pause')">⏯ Пауза / Пуск</button>
-      <button class="pill" onclick="sendMediaCmd('next')">⏭ След</button>
-      <button class="pill" onclick="sendMediaCmd('volume_down')">🔉 -</button>
-      <button class="pill" onclick="sendMediaCmd('volume_up')">🔊 +</button>
-      <button class="pill" onclick="sendMediaCmd('mute')">🔇 Mute</button>
+    <div class="deckMediaStatus"><span class="deckMediaMark" aria-hidden="true">{_remote_icon("music")}</span><div id="deckMediaTrack" style="margin-top:8px;font-size:13.5px;color:var(--acc2)">Нет активного трека</div></div>
+    <div class="row deckMediaButtons">
+      <button class="pill" onclick="sendMediaCmd('prev')">{_remote_icon("previous")} <span>Назад</span></button>
+      <button class="pill acc" onclick="sendMediaCmd('play_pause')">{_remote_icon("play-pause")} <span>Пуск / пауза</span></button>
+      <button class="pill" onclick="sendMediaCmd('next')">{_remote_icon("next")} <span>Дальше</span></button>
+      <button class="pill" onclick="sendMediaCmd('volume_down')">{_remote_icon("volume-down")} <span>Тише</span></button>
+      <button class="pill" onclick="sendMediaCmd('volume_up')">{_remote_icon("volume-up")} <span>Громче</span></button>
+      <button class="pill" onclick="sendMediaCmd('mute')">{_remote_icon("mute")} <span>Без звука</span></button>
     </div>
   </div>
 
   <div class="card">
     <b>✅ Командный центр · Задачи</b>
-    <div class="row">
+    <div class="row deckTaskForm">
       <input id="deckTaskInput" type="text" placeholder="Новая задача в Командный центр…" style="flex:1">
-      <button class="pill acc" onclick="deckAddTask()">+ Задача</button>
+      <button class="pill acc iconLabel" onclick="deckAddTask()">{_remote_icon("plus")} Задача</button>
     </div>
     <div id="deckTasksList" style="margin-top:8px"></div>
   </div>
@@ -2188,32 +2252,42 @@ async function styleAppTheme(theme) {{
 
 // ---------- PairDrop (LAN + VPS чанками + Telegram) ----------
 async function loadSharedFiles() {{
-  const d = await apiGet('/api/share');
   const box = document.getElementById('shareList');
+  let d;
+  try {{
+    d = await apiGet('/api/share');
+    if (!Array.isArray(d.files)) throw new Error('Invalid file list');
+  }} catch {{
+    box.textContent = 'Не удалось загрузить список файлов. Нажмите «Обновить».';
+    return;
+  }}
   box.innerHTML = '';
   const items = d.files || [];
   if (!items.length) {{ box.innerHTML = '<span style="opacity:.7">Общая папка пуста.</span>'; return; }}
   items.forEach(f => {{
     const row = document.createElement('div');
-    row.className = 'act';
+    row.className = 'act shareItem';
     const meta = document.createElement('div');
-    meta.innerHTML = '<b></b><br><span></span>';
+    meta.className = 'shareMeta';
+    meta.innerHTML = '{_remote_icon("file")}<div class="shareMetaText"><b></b><br><span></span></div>';
     meta.querySelector('b').textContent = f.name;
-    meta.querySelector('span').textContent = (f.size / 1024).toFixed(1) + ' КБ';
+    meta.querySelector('.shareMetaText span').textContent = (f.size / 1024).toFixed(1) + ' КБ';
     const btns = document.createElement('div');
-    btns.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap';
+    btns.className = 'shareActions';
     const dl = document.createElement('button');
-    dl.textContent = 'Скачать';
+    dl.className = 'iconLabel';
+    dl.innerHTML = '{_remote_icon("download")} Скачать';
     dl.onclick = () => downloadWithToken('/api/share/' + encodeURIComponent(f.name), f.name);
     const tg = document.createElement('button');
-    tg.textContent = '📨 В TG';
+    tg.className = 'iconLabel';
+    tg.innerHTML = '{_remote_icon("send")} Telegram';
     tg.onclick = async () => {{
       const r = await api('/api/share/telegram', {{name: f.name}});
       document.getElementById('shareNote').textContent = r.message || (r.ok ? 'Отправлено' : 'Ошибка');
     }};
     const del = document.createElement('button');
-    del.textContent = 'Удалить';
-    del.className = 'danger';
+    del.innerHTML = '{_remote_icon("trash")} Удалить';
+    del.className = 'danger iconLabel';
     del.onclick = async () => {{ await api('/api/share/delete', {{name: f.name}}); loadSharedFiles(); }};
     btns.appendChild(dl);
     if (!PAIRED) {{ btns.appendChild(tg); btns.appendChild(del); }}

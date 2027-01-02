@@ -2,7 +2,7 @@
 import argparse
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from noah.remote import _html_page
 
@@ -51,6 +51,9 @@ setMobileConnection(true);
 </script></body>''', 1)
             self.reply(page, 'text/html')
             return
+        if path == '/api/share/' + quote('План на неделю.txt'):
+            self.reply('Пример файла с полки Ноя.', 'text/plain')
+            return
         samples = {
             '/api/sync': {'active_session': 'demo', 'sessions': [
                 {'session': 'demo', 'title': 'Сегодня', 'messages': 2}]},
@@ -58,8 +61,11 @@ setMobileConnection(true);
             '/api/confirms': {'items': []},
             '/api/hardware': {'profile': {'device': 'Демо', 'concise': True}},
             '/api/quick': {'quick': []},
-            '/api/deck': {'home': {'tasks': [{'id': 'demo', 'title': 'Проверить планы на сегодня'}]}},
-            '/api/share': {'files': []},
+            '/api/deck': {
+                'media': {'title': 'Northern Lights', 'artist': 'Демо-трек', 'status': 'paused'},
+                'home': {'tasks': [{'id': 'demo', 'title': 'Проверить планы на сегодня'}]},
+            },
+            '/api/share': {'files': [{'name': 'План на неделю.txt', 'size': 31}]},
         }
         if path in samples:
             self.reply(json.dumps({'ok': True, **samples[path]}))

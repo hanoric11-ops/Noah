@@ -75,7 +75,7 @@ def test_combined_and_standalone_builds_use_same_read_only_android_candidate():
 
     candidate = workflow('build_apk_candidate.yml')
     assert set(candidate['on']) == {'workflow_call'}
-    assert candidate['permissions'] == {'contents': 'read'}
+    assert candidate['permissions'] == {'contents': 'read', 'actions': 'read'}
     assert set(candidate['jobs']) == {'build'}
     assert 'permissions' not in candidate['jobs']['build']
     assert 'gh release create' not in (ROOT / 'build_apk_candidate.yml').read_text(encoding='utf-8')
@@ -104,15 +104,18 @@ def test_read_only_candidate_builds_verify_before_upload_and_native_tests_before
 def test_android_artifact_roundtrip_is_read_only_and_can_be_skipped():
     text = (ROOT / 'build_apk_candidate.yml').read_text(encoding='utf-8')
     wf = yaml.load(text, Loader=yaml.BaseLoader)
-    assert wf['permissions'] == {'contents': 'read'}
+    assert wf['permissions'] == {'contents': 'read', 'actions': 'read'}
     steps = wf['jobs']['build']['steps']
     upload, download, verify = steps[-3:]
     assert upload['with']['name'] == 'NoahMobile-apk'
     assert upload['id'] == 'apk_upload'
-    assert download['with']['artifact-ids'] == '${{ steps.apk_upload.outputs.artifact-id }}'
-    assert 'name' not in download['with']
-    assert download['with']['merge-multiple'] == 'true'
-    assert download['with']['path'] == verify['env']['DOWNLOADED_APK_DIR']
+    assert download['env']['APK_ARTIFACT_ID'] == '${{ steps.apk_upload.outputs.artifact-id }}'
+    assert download['env']['DOWNLOADED_APK_DIR'] == verify['env']['DOWNLOADED_APK_DIR']
+    assert 'actions/artifacts/$APK_ARTIFACT_ID/zip' in download['run']
+    assert 'for attempt in 1 2 3 4' in download['run']
+    for filename, job in [('build_apk.yml', 'build'), ('build_exe.yml', 'build_apk')]:
+        caller = yaml.load((ROOT / filename).read_text(encoding='utf-8'), Loader=yaml.BaseLoader)
+        assert caller['jobs'][job]['permissions'] == {'contents': 'read', 'actions': 'read'}
     assert all(step['if'] == 'inputs.upload_artifacts' for step in (upload, download, verify))
     assert 'verify android' in verify['run'] and 'apksigner' in verify['run']
     for action in ROOT.parent.glob('actions/*/action.yml'):

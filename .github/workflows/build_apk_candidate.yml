@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build:
@@ -333,11 +334,24 @@ jobs:
 
       - name: Download the uploaded APK for a read-only round-trip check
         if: inputs.upload_artifacts
-        uses: ./.github/actions/download-artifact
-        with:
-          artifact-ids: ${{ steps.apk_upload.outputs.artifact-id }}
-          merge-multiple: true
-          path: ${{ runner.temp }}/noah-apk-roundtrip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APK_ARTIFACT_ID: ${{ steps.apk_upload.outputs.artifact-id }}
+          DOWNLOADED_APK_DIR: ${{ runner.temp }}/noah-apk-roundtrip
+        run: |
+          [[ "$APK_ARTIFACT_ID" =~ ^[0-9]+$ ]]
+          archive=$(mktemp)
+          trap 'rm -f -- "$archive"' EXIT
+          mkdir -p "$DOWNLOADED_APK_DIR"
+          for attempt in 1 2 3 4; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$APK_ARTIFACT_ID/zip" > "$archive" && unzip -tq "$archive"; then
+              unzip -oq "$archive" NoahMobile.apk android-candidate.json -d "$DOWNLOADED_APK_DIR"
+              exit 0
+            fi
+            sleep "$((attempt * 3))"
+          done
+          echo '::error::The uploaded APK artifact could not be read back by ID.'
+          exit 1
 
       - name: Verify the downloaded APK matches the checkout
         if: inputs.upload_artifacts
