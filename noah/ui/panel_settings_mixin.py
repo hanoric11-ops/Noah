@@ -729,12 +729,20 @@ class _PanelSettingsMixin:
                 paused = False
             cfgmod.save(cfg)
             self._privacy_pause_snapshot = next_snapshot
-            if hasattr(self, "cb_wake"):
-                self.cb_wake.setChecked(bool(cfg.get("voice", {}).get("wake_enabled", True)))
-            if hasattr(self, "cb_voice_in"):
-                self.cb_voice_in.setChecked(bool(cfg.get("ui", {}).get("voice_input", False)))
-            if hasattr(self, "cb_ss_on"):
-                self.cb_ss_on.setChecked(bool(cfg.get("screensense", {}).get("enabled", True)))
+            # The settings are already saved as one change. Reflect them without
+            # firing the checkbox autosave handlers and sending partial updates.
+            for attr, section, key, default in (
+                ("cb_wake", "voice", "wake_enabled", True),
+                ("cb_voice_in", "ui", "voice_input", False),
+                ("cb_ss_on", "screensense", "enabled", True),
+            ):
+                checkbox = getattr(self, attr, None)
+                if checkbox is not None:
+                    was_blocked = checkbox.blockSignals(True)
+                    try:
+                        checkbox.setChecked(bool(cfg.get(section, {}).get(key, default)))
+                    finally:
+                        checkbox.blockSignals(was_blocked)
             self._set_ears_state(bool(cfg.get("voice", {}).get("wake_enabled", True)))
             if hasattr(self, "bus"):
                 self.bus.send({"type": "voice.wake_toggle",
