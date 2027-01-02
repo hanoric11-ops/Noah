@@ -183,6 +183,8 @@ const assert = require('node:assert/strict');
 const PAIRED = true;
 const _authHdr = () => ({});
 const classes = new Map();
+const connection = [];
+function setMobileConnection(connected) { connection.push(connected); }
 const document = {
   querySelector: () => null,
   getElementById: id => ({classList: {
@@ -219,6 +221,8 @@ let _pollBackoffMs = 4000;
   await pollEventsLoop();
   assert.equal(reconnects, 1);
   assert.equal(scheduled, 7);
+  assert.equal(connection.filter(Boolean).length, 1);
+  assert.equal(connection.at(-1), false);
   assert.equal(accessUpdates, 3);
   assert.equal(classes.get('pairedSessionUnavailable'), false);
 })().catch(e => { console.error(e); process.exitCode = 1; });
