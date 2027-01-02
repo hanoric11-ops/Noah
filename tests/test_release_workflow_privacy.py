@@ -111,6 +111,7 @@ def test_android_artifact_roundtrip_is_read_only_and_can_be_skipped():
     assert upload['id'] == 'apk_upload'
     assert download['with']['artifact-ids'] == '${{ steps.apk_upload.outputs.artifact-id }}'
     assert 'name' not in download['with']
+    assert download['with']['merge-multiple'] == 'true'
     assert download['with']['path'] == verify['env']['DOWNLOADED_APK_DIR']
     assert all(step['if'] == 'inputs.upload_artifacts' for step in (upload, download, verify))
     assert 'verify android' in verify['run'] and 'apksigner' in verify['run']

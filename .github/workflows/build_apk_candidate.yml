@@ -336,6 +336,7 @@ jobs:
         uses: ./.github/actions/download-artifact
         with:
           artifact-ids: ${{ steps.apk_upload.outputs.artifact-id }}
+          merge-multiple: true
           path: ${{ runner.temp }}/noah-apk-roundtrip
 
       - name: Verify the downloaded APK matches the checkout
