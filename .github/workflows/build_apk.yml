@@ -33,6 +33,9 @@ permissions:
 
 jobs:
   build:
+    permissions:
+      actions: read
+      contents: read
     if: inputs.run_emulator_test || inputs.publish_release
     uses: ./.github/workflows/build_apk_candidate.yml
     with:

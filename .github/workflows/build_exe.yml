@@ -429,6 +429,9 @@ jobs:
           if-no-files-found: error
 
   build_apk:
+    permissions:
+      actions: read
+      contents: read
     if: ${{ !inputs.tag_preflight_only && !inputs.audit_release_only && (inputs.include_apk || inputs.publish_prerelease) }}
     uses: ./.github/workflows/build_apk_candidate.yml
     with:
