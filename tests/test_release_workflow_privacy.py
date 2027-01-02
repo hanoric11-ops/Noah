@@ -107,7 +107,10 @@ def test_android_artifact_roundtrip_is_read_only_and_can_be_skipped():
     assert wf['permissions'] == {'contents': 'read'}
     steps = wf['jobs']['build']['steps']
     upload, download, verify = steps[-3:]
-    assert upload['with']['name'] == download['with']['name'] == 'NoahMobile-apk'
+    assert upload['with']['name'] == 'NoahMobile-apk'
+    assert upload['id'] == 'apk_upload'
+    assert download['with']['artifact-ids'] == '${{ steps.apk_upload.outputs.artifact-id }}'
+    assert 'name' not in download['with']
     assert download['with']['path'] == verify['env']['DOWNLOADED_APK_DIR']
     assert all(step['if'] == 'inputs.upload_artifacts' for step in (upload, download, verify))
     assert 'verify android' in verify['run'] and 'apksigner' in verify['run']
