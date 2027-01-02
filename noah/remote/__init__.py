@@ -900,7 +900,7 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
 .tag.auto{{background:rgba(52,211,153,.16);color:#6ee7b7}}
 .tag.custom{{background:rgba(167,139,250,.22);color:#ddd6fe}}
 #confirmBanner{{background:rgba(59,30,10,.92);border:1px solid var(--warn);border-radius:14px;padding:11px;margin-bottom:10px}}
-.mobileHero,.mobileMenu,.mobileNavIcon,.mobileSendIcon,.mobileMicIcon,.mobileChatOptions{{display:none}}
+.mobileHero,.mobileMenu,.mobileNavIcon,.mobileSendIcon,.mobileMicIcon,.mobileChatOptions,.deckIntro,.deckMediaMark{{display:none}}
 @media (max-width: 600px){{
   :root{{--fg:#f5f5ff;--muted:#a6adc8;--border:#8795dc44;--acc2:#afbaff}}
   body{{margin:0;max-width:none;padding:calc(16px + env(safe-area-inset-top)) 14px calc(90px + env(safe-area-inset-bottom));
@@ -957,6 +957,22 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
   #chat button.sendBtn{{background:linear-gradient(135deg,#6f84fa,#574bd3)}}
   .mobileTools[open]{{margin-top:12px}}
   .mobileTools summary{{display:none}}
+  .deckIntro{{display:block;margin:19px 2px 13px}}
+  .deckIntro h2{{font-size:25px;letter-spacing:-.035em;margin:0 0 4px}}
+  .deckIntro p{{margin:0;color:var(--muted);font-size:13px}}
+  .deckMedia{{background:radial-gradient(ellipse at 15% 5%,#343c70,transparent 65%),linear-gradient(160deg,#232c4e,#141a2e)}}
+  .deckMediaStatus{{display:flex;align-items:center;gap:12px;padding:12px 0 4px}}
+  .deckMediaMark{{display:grid;place-items:center;flex:none;width:42px;height:42px;border-radius:13px;
+    font-size:24px;background:#323f73;border:1px solid #94a8ff70;color:#cbd4ff;box-shadow:0 0 13px #7888e245}}
+  #deckMediaTrack{{margin:0!important;overflow-wrap:anywhere;font-weight:650}}
+  .deckMediaButtons{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}}
+  #deck-tab .pill{{min-height:44px;padding:6px 8px;line-height:1.2}}
+  #deck-tab .deckMediaButtons .pill{{border-radius:13px;background:#1a243e}}
+  #deck-tab .deckMediaButtons .acc{{background:linear-gradient(135deg,#5268cf,#4e45ac)}}
+  .deckTaskForm{{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px}}
+  #deckTaskInput{{min-width:0;width:100%;font-size:16px}}
+  #deckTasksList .act > div{{min-width:0;overflow-wrap:anywhere}}
+  #deckTasksList .act button{{min-height:44px;flex:none}}
   button:focus-visible,summary:focus-visible{{outline:2px solid #cbd6ff;outline-offset:-2px}}
 }}
 @media (min-width: 601px){{
@@ -1247,25 +1263,26 @@ iframe.preview{{width:100%;height:340px;border:1px solid var(--border);border-ra
 </div>
 
 <div id="deck-tab" class="hidden">
-  <div class="card">
+  <header class="deckIntro"><h2>Пульт</h2><p>Медиа, задачи и быстрые действия на ПК</p></header>
+  <div class="card deckMedia">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
       <b>🎵 Медиа-пульт ПК</b>
       <button class="pill" onclick="loadRemoteDeck()">↻ Обновить</button>
     </div>
-    <div id="deckMediaTrack" style="margin-top:8px;font-size:13.5px;color:var(--acc2)">Нет активного трека</div>
-    <div class="row">
+    <div class="deckMediaStatus"><span class="deckMediaMark" aria-hidden="true">♫</span><div id="deckMediaTrack" style="margin-top:8px;font-size:13.5px;color:var(--acc2)">Нет активного трека</div></div>
+    <div class="row deckMediaButtons">
       <button class="pill" onclick="sendMediaCmd('prev')">⏮ Пред</button>
       <button class="pill acc" onclick="sendMediaCmd('play_pause')">⏯ Пауза / Пуск</button>
       <button class="pill" onclick="sendMediaCmd('next')">⏭ След</button>
       <button class="pill" onclick="sendMediaCmd('volume_down')">🔉 -</button>
       <button class="pill" onclick="sendMediaCmd('volume_up')">🔊 +</button>
-      <button class="pill" onclick="sendMediaCmd('mute')">🔇 Mute</button>
+      <button class="pill" onclick="sendMediaCmd('mute')">Без звука</button>
     </div>
   </div>
 
   <div class="card">
     <b>✅ Командный центр · Задачи</b>
-    <div class="row">
+    <div class="row deckTaskForm">
       <input id="deckTaskInput" type="text" placeholder="Новая задача в Командный центр…" style="flex:1">
       <button class="pill acc" onclick="deckAddTask()">+ Задача</button>
     </div>

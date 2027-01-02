@@ -58,7 +58,10 @@ setMobileConnection(true);
             '/api/confirms': {'items': []},
             '/api/hardware': {'profile': {'device': 'Демо', 'concise': True}},
             '/api/quick': {'quick': []},
-            '/api/deck': {'home': {'tasks': [{'id': 'demo', 'title': 'Проверить планы на сегодня'}]}},
+            '/api/deck': {
+                'media': {'title': 'Northern Lights', 'artist': 'Демо-трек', 'status': 'paused'},
+                'home': {'tasks': [{'id': 'demo', 'title': 'Проверить планы на сегодня'}]},
+            },
             '/api/share': {'files': []},
         }
         if path in samples:
