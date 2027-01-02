@@ -321,6 +321,7 @@ jobs:
             --summary "$GITHUB_STEP_SUMMARY"
 
       - name: Артефакт NoahMobile.apk
+        id: apk_upload
         if: inputs.upload_artifacts
         uses: ./.github/actions/upload-artifact
         with:
@@ -334,7 +335,8 @@ jobs:
         if: inputs.upload_artifacts
         uses: ./.github/actions/download-artifact
         with:
-          name: NoahMobile-apk
+          artifact-ids: ${{ steps.apk_upload.outputs.artifact-id }}
+          merge-multiple: true
           path: ${{ runner.temp }}/noah-apk-roundtrip
 
       - name: Verify the downloaded APK matches the checkout
