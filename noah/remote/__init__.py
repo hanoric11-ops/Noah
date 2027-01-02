@@ -1343,7 +1343,10 @@ narrowChat.addEventListener('change', arrangeChatOptions);
 function setMobileConnection(connected) {{
   const chip = document.getElementById('mobileStatus');
   chip.dataset.connected = String(connected);
-  chip.textContent = connected ? (_uiLang === 'en' ? 'Online' : 'На связи') : (_uiLang === 'en' ? 'Offline' : 'Нет связи');
+  const en = _uiLang === 'en';
+  chip.textContent = connected
+    ? (PAIRED ? (en ? 'Connected via QR' : 'Подключено по QR') : (en ? 'Online' : 'На связи'))
+    : (en ? 'Offline' : 'Нет связи');
 }}
 
 function showTab(tabId, btn) {{
